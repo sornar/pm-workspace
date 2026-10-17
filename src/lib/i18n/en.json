@@ -498,5 +498,7 @@
   "สมาชิกที่ PM อนุมัติสามารถสร้าง แก้ไข และลบ KPI ทั้งหมด": "Approved PM Workspace members can create, edit, and delete all KPIs",
   "กำลังโหลด": "Loading",
   "ทบทวนโปรเจกต์รายสัปดาห์": "Weekly project review",
-  "ข้อมูลล่าสุดและชั่วโมง FTE ของสัปดาห์ที่เลือก": "Latest facts and FTE hours for the selected week"
+  "ข้อมูลล่าสุดและชั่วโมง FTE ของสัปดาห์ที่เลือก": "Latest facts and FTE hours for the selected week",
+  "งานประจำตามรอบ": "Recurring BAU",
+  "ดูตัวอย่างและสร้าง Task โดยกด Confirm เท่านั้น": "Preview recurring work; Tasks are created only after Confirm."
 }

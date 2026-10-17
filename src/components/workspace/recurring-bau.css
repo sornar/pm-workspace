@@ -8,7 +8,7 @@
 .bau-filters,.bau-form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));align-items:end;gap:.75rem}
 .bau-filters select,.bau-form-grid input,.bau-form-grid select,.bau-create textarea,.bau-detail input{max-width:100%;width:100%}
 .bau-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:1rem}
-.bau-card{display:grid;align-content:start;gap:.7rem;min-width:0}
+.bau-card{display:grid;align-content:start;gap:.7rem;min-width:0;padding:1rem}
 .bau-card p{margin:0;overflow-wrap:anywhere}
 .bau-actions{display:flex;align-items:end;flex-wrap:wrap;gap:.7rem}
 .bau-actions button{flex-shrink:0}
@@ -27,10 +27,24 @@
 .bau-edit-panel>p,.bau-edit-panel header p{margin:.2rem 0}
 .bau-edit-panel textarea,.bau-edit-panel input,.bau-edit-panel select{max-width:100%;min-width:0}
 .bau-future-preview{display:grid;gap:.6rem;padding:.8rem;border:1px dashed #b9c3d0;border-radius:.6rem}
-.bau-owner-filter{display:grid;grid-template-columns:minmax(160px,1fr) auto;align-items:end;gap:.4rem}
-.bau-owner-filter input{width:100%}
+/* Each filter owns its column; actions wrap on their own row. */
+.bau-list-filters{padding:1rem;align-items:start;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+.bau-list-filters>.form-field{min-width:0}
+.bau-list-filters select{min-width:0}
+.bau-filter-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:.75rem;flex-wrap:wrap}
+.main-content:has(.bau-workspace) .page-heading{margin-bottom:1rem}
+.bau-heading>p{flex:1 1 20rem;max-width:65ch}
 .bau-preview-window{padding:.75rem}
 .bau-preview-summary{padding:.75rem;border:1px solid #b9c3d0;border-radius:.6rem}
 .bau-occurrence-title{max-width:min(100%,270px);overflow-wrap:anywhere}
 .bau-pagination{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap}
 @media(max-width:600px){.bau-heading{align-items:stretch}.bau-heading>button{width:100%}.bau-occurrence{display:grid;grid-template-columns:1fr auto}.bau-occurrence label{grid-column:1/-1}.bau-actions button{flex-grow:1}.bau-detail,.bau-create{max-height:75vh}.bau-form-grid{grid-template-columns:1fr}}
+
+/* Keep creation actions visible while long fields and preview scroll independently. */
+.bau-create{display:flex;flex-direction:column;gap:0;max-height:min(75dvh,790px);overflow:hidden;padding:0}
+.bau-create-body{min-height:0;overflow:auto;display:grid;gap:1rem;padding:1rem;scroll-padding:1rem}
+.bau-create>.bau-actions{flex-shrink:0;border-top:1px solid var(--line);background:var(--surface);padding:.75rem 1rem;align-items:center}
+.bau-create input,.bau-create select,.bau-create textarea{scroll-margin-block:3rem}
+.bau-field-error{color:var(--danger);font-size:var(--font-size-sm,13px)}
+.bau-create [aria-invalid="true"]{border-color:var(--danger);outline-color:var(--danger)}
+@media(max-width:600px){.bau-filter-actions>.button{width:100%}.bau-create>.bau-actions>.button{flex:1 1 100%}.bau-create-body{padding:.75rem}.bau-create fieldset{padding:.75rem}}

@@ -3,8 +3,11 @@ import {shiftCalendarDate} from './work-calendar.ts';
 
 export const bauWeekdays={en:['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'],
  th:['อาทิตย์','จันทร์','อังคาร','พุธ','พฤหัสบดี','ศุกร์','เสาร์']} as const;
+export function bauBangkokToday(now=new Date()):string{
+ return new Date(now.getTime()+7*3600000).toISOString().slice(0,10);
+}
 export function bauDefaultWindow(now=new Date()):{start:string;endExclusive:string}{
- const today=new Date(now.getTime()+7*3600000).toISOString().slice(0,10);
+ const today=bauBangkokToday(now);
  return {start:shiftCalendarDate(today,-7),endExclusive:shiftCalendarDate(today,84)};
 }
 export function describeBauRule(rule:BauRecurrenceRule,language:string):string{
