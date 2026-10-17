@@ -1,0 +1,8 @@
+{
+  "name": "smartkpi-integrated",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test tests/*.test.cjs"
+  }
+}

@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium,expect as baseExpect} from '@playwright/test';
+import {postgresBrowserHarness} from './support/postgres-browser-harness.ts';
+const expect=baseExpect.configure({timeout:12000}),day=(offset:number)=>new Date(Date.now()+7*3600000+offset*86400000).toISOString().slice(0,10);
+
+test('BA1 Team PM This/Skip/Future are explicitly previewed before versioned writes, with original keys intact',{timeout:480000},async t=>{
+ const h=await postgresBrowserHarness({recurringBau:true,allowBauWrites:true});
+ const browser=await chromium.launch({headless:true,executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE});
+ const context=await browser.newContext({viewport:{width:1280,height:900}}),page=await context.newPage();
+ const commandTypes:string[]=[];
+ page.on('request',request=>{if(new URL(request.url()).pathname==='/api/recurring-bau/commands')
+  commandTypes.push((request.postDataJSON() as {command:{type:string}}).command.type);});
+ await context.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ await context.route('**/*',async route=>{const url=new URL(route.request().url());
+  if(url.origin===h.origin||['blob:','data:'].includes(url.protocol))await route.continue();
+  else await route.abort('blockedbyclient');});
+ t.after(async()=>{try{await browser.close();}finally{await h.close();}});
+ await page.goto(h.origin+'/__test/session/charlie');
+ await page.goto(h.origin+'/tasks/recurring?schedule=bau-visible');
+ const dialog=page.getByRole('dialog',{name:'Recurring schedule'});
+ await expect(dialog).toBeVisible();
+ const row=(nominal:string)=>dialog.getByTestId('bau-occurrence').filter({
+  has:page.getByRole('checkbox',{name:'Select occurrence '+nominal})});
+ const initial=h.metrics.browserMutations;
+ await row(day(-1)).getByRole('button',{name:'Edit this occurrence'}).click();
+ const thisForm=dialog.getByRole('region',{name:'This occurrence'});
+ await expect(thisForm).toBeVisible();
+ await thisForm.getByLabel('Task title', {exact:true}).fill('Special synthetic BAU cycle');
+ await thisForm.getByLabel('Reason', {exact:true}).fill('Synthetic This override acceptance');
+ await thisForm.getByRole('button',{name:'Preview This'}).click();
+ await expect(thisForm).toContainText('Special synthetic BAU cycle');
+ assert.equal(h.metrics.browserMutations,initial);
+ await thisForm.getByRole('button',{name:'Save This'}).click();
+ await expect(dialog).toContainText('Version 3');
+ await expect(row(day(-1))).toContainText('Special synthetic BAU cycle');
+ await row(day(-2)).getByRole('button',{name:'Skip occurrence'}).click();
+ const skipForm=dialog.getByRole('region',{name:'Skip this occurrence'});
+ await skipForm.getByLabel('Reason',{exact:true}).fill('Synthetic skipped cycle');
+ await skipForm.getByRole('button',{name:'Confirm Skip'}).click();
+ await expect(dialog).toContainText('Version 4');
+ await expect(row(day(-2))).toContainText('SKIPPED');
+ await dialog.getByRole('button',{name:'Edit Future'}).click();
+ const futureForm=dialog.getByRole('region',{name:'Future changes'});
+ await futureForm.getByLabel('Effective from',{exact:true}).fill(day(1));
+ await futureForm.getByLabel('Task title',{exact:true}).fill('Future synthetic BAU cycle');
+ await futureForm.getByLabel('Reason',{exact:true}).fill('Synthetic future version');
+ const beforeFuture=h.metrics.browserMutations;
+ await futureForm.getByRole('button',{name:'Preview Future'}).click();
+ await expect(futureForm).toContainText('Future synthetic BAU cycle');
+ assert.equal(h.metrics.browserMutations,beforeFuture);
+ await futureForm.getByRole('button',{name:'Save Future'}).click();
+ await expect(dialog).toContainText('Version 5');
+ assert.deepEqual(commandTypes,['OVERRIDE_BAU_OCCURRENCE','SKIP_BAU_OCCURRENCE','CHANGE_BAU_FUTURE']);
+ await dialog.getByRole('button',{name:'Version history'}).click();
+ await expect(dialog.getByRole('region',{name:'Schedule history'})).toContainText('Version 5');
+ await expect(row(day(-1))).toContainText('Special synthetic BAU cycle');
+});

@@ -1,0 +1,16 @@
+# Project task hierarchy and supplied UI components
+
+Task List and Board now group matching tasks by project. Gantt has project section headers, including groups for undated tasks. Tasks without a project remain in a Routine / No project group. Parent tasks precede their subtasks where both match the active filters; excluded tasks are not added back to My Tasks or filtered results.
+
+Open a task and choose Add subtask. Its project is inherited and locked; owner, workstream, priority, deadline and review settings follow existing permissions. The parent owner and PM can add subtasks to open tasks. Subtasks can contain subtasks, link back to their parent, and retain their own independent statuses. Parent progress shows direct children completed/total. Dashboard and project task totals continue counting individual tasks; they are not weighted parent rollups. Moving a task with a parent or children to a different project is blocked to keep the hierarchy consistent.
+
+Parent relationships are materialized in the PM relational task-hierarchy state and CREATE_SUBTASK remains part of immutable audit history. The row change, audit metadata and request receipt commit through the same PostgreSQL command transaction. Server checks include parent permissions/version, project consistency, closed/archived parents and safe retries. No existing task records are reassigned or reseeded.
+
+The user-supplied roadmap style is available from the Roadmap view button on task pages, or /tasks?view=roadmap. Its cards, timeline markers, status tabs, expandable project groups and Show more controls display real task data and open the existing task detail drawer. It uses the existing six task statuses and Thai/English translations rather than demo release terminology. The original List, Board and Gantt views remain available.
+
+The supplied Account Menu is connected to the signed-in user, dashboard/team/settings routes, logout and persisted Light/Dark/System appearance. System appearance follows operating-system changes while selected. Notification channels are visibly unavailable because email, push and SMS services are not configured.
+
+Shared components live in src/components/ui with shadcn aliases in components.json. Tailwind 4 theme/animation mappings are in src/app/globals.css; brand-specific styling is in src/app/brand.css. Original supplied Radix wrappers are retained, and compatible dependencies were installed without upgrading Next.js. npm audit reported zero vulnerabilities.
+
+Validation: 81 backend tests passed (.data/subtasks-tests.log). The combined browser run passed 19 checks; after correcting the project input's accessible name and adding the required Origin header to test setup, all three focused subtask/roadmap/account tests passed (.data/roadmap-account-targeted.log). Existing Gantt tests count task rows separately from project headings. This was isolated local demo verification, not live Google OAuth or notification delivery testing.
+Final validation: 81 backend/localization tests passed again, production build and TypeScript passed. Live Chrome screenshots verified real project timeline cards and the account dropdown. The final English All-tab translation and distinct Roadmap icon were included in the final build. Existing demo data was preserved.

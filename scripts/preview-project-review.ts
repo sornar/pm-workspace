@@ -1,0 +1,12 @@
+import {postgresBrowserHarness} from '../tests/support/postgres-browser-harness.ts';
+const raw=process.argv.find(value=>value.startsWith('--duration='))?.split('=')[1]??'600';
+const seconds=Number(raw);
+if(!Number.isSafeInteger(seconds)||seconds<5||seconds>3600)throw Error('Preview duration must be 5..3600 seconds.');
+const harness=await postgresBrowserHarness();
+console.log('Acceptance preview: '+harness.origin+'/__test - isolated PostgreSQL, simulated sessions, synthetic data only.');
+console.log('Automatic shutdown after '+seconds+' seconds. No production or Google sign-in.');
+let stopping=false;
+const stop=async()=>{if(stopping)return;stopping=true;clearTimeout(timer);await harness.close();process.exit(0);};
+const timer=setTimeout(()=>void stop(),seconds*1000);
+process.on('SIGINT',()=>void stop());process.on('SIGTERM',()=>void stop());
+process.on('message',message=>{if(message==='stop')void stop();});

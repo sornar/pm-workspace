@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium,expect as playwrightExpect} from '@playwright/test';
+import {postgresBrowserHarness} from './support/postgres-browser-harness.ts';
+
+const expect=playwrightExpect.configure({timeout:15000});
+
+test('KP1 closed cycle amendment needs an explicit editor request and independent manager decision',{timeout:180000},async t=>{
+ const harness=await postgresBrowserHarness({kpiPeriods:true,allowKpiPeriodWrites:true});
+ const launching=chromium.launch({headless:true,executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE});
+ t.after(async()=>{try{await (await launching).close();}finally{await harness.close();}});
+ const page=await (await launching).newPage({viewport:{width:1280,height:900}});
+ await page.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ const posts:Array<{requestId:string;cycleId:string;command:{type:string;version:number;changes?:unknown[];approved?:boolean;reason?:string}}>= [];
+ page.on('request',request=>{
+  if(request.method()==='POST'&&new URL(request.url()).pathname==='/api/kpi-periods/commands')posts.push(request.postDataJSON());
+ });
+ await page.goto(harness.origin+'/__test/session/alice');
+ await page.goto(harness.origin+'/kpi/periods?month=2026-09&period=period-closed');
+ const dialog=page.getByRole('dialog',{name:'KPI period 2026-09'});
+ await expect(dialog).toContainText('Published revision 1');
+ await dialog.getByRole('button',{name:'Input editor',exact:true}).click();
+ const editor=dialog.getByRole('region',{name:'KPI input editor'});
+ const slot=editor.getByRole('group',{name:'monthly measurement'});
+ await slot.getByRole('button',{name:'Request correction'}).click();
+ await slot.getByRole('textbox',{name:'Value'}).fill('4');
+ await slot.getByRole('textbox',{name:'Source key'}).fill('amended-source-period-closed');
+ await slot.getByRole('textbox',{name:'Evidence reference'}).fill('https://example.invalid/certified-revision');
+ await slot.getByRole('textbox',{name:'SHA-256 content hash'}).fill('b'.repeat(64));
+ await slot.getByRole('textbox',{name:'Correction reason'}).fill('Correct certified September source data');
+ await slot.getByRole('checkbox',{name:'I attest this source'}).check();
+ assert.equal(harness.metrics.browserMutations,0,'Draft editing never publishes');
+ await slot.getByRole('button',{name:'Request amendment'}).click();
+ await expect(dialog).toContainText('An amendment is pending publication');
+ const pending=await (await page.request.get(harness.origin+'/api/kpi-periods/period-closed')).json();
+ assert.equal(pending.status,'CLOSED');assert.equal(pending.published.revision,1);assert.equal(pending.version,6);
+ assert.equal(posts.length,1);assert.equal(posts[0].command.type,'REQUEST_KPI_AMENDMENT');
+ assert.equal(posts[0].command.version,5);assert.equal(posts[0].command.changes?.length,1);
+ assert.ok(posts[0].requestId);
+ await page.goto(harness.origin+'/__test/session/pm');
+ await page.goto(harness.origin+'/kpi/periods?month=2026-09&period=period-closed');
+ const manager=page.getByRole('dialog',{name:'KPI period 2026-09'});
+ await manager.getByRole('button',{name:'Input editor',exact:true}).click();
+ const review=manager.getByRole('region',{name:'KPI input editor'});
+ await expect(review).toContainText('Pending amendment');
+ await review.getByRole('textbox',{name:'Decision reason'}).fill('Verified by independent manager');
+ await review.getByRole('button',{name:'Approve amendment'}).click();
+ await expect(manager).toContainText('Open · Version 7');
+ const reopened=await (await page.request.get(harness.origin+'/api/kpi-periods/period-closed')).json();
+ assert.equal(reopened.status,'OPEN');assert.equal(reopened.published.revision,1);assert.equal(reopened.version,7);
+ assert.equal(reopened.rows[0].aggregate.actual,4);
+ assert.equal(posts.length,2);assert.equal(posts[1].command.type,'DECIDE_KPI_AMENDMENT');
+ assert.equal(posts[1].command.approved,true);assert.equal(posts[1].command.version,6);
+ assert.equal(harness.metrics.browserMutations,2);
+ await page.reload();
+ await expect(page.getByRole('dialog',{name:'KPI period 2026-09'})).toContainText('Published revision 1');
+ assert.equal(harness.metrics.browserMutations,2,'Reload never resends amendment or decision');
+});

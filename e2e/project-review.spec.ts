@@ -1,0 +1,115 @@
+import {test,expect,type Page} from '@playwright/test';
+import {readFile} from 'node:fs/promises';
+import type {ProjectReviewPage} from '../src/domain/project-review';
+
+const week='2026-09-14';
+function reviewPage(id='fixture-project',partial=false):ProjectReviewPage {
+ const checkedAt='2026-10-04T10:00:00.000Z';
+ return {query:{projectId:id,weekStart:week},project:{id,title:'Fixture project '+id,archived:false,ownerId:'demo_pm',ownerName:'Pakkad · Demo PM'},weekStart:week,latestStateCheckedAt:checkedAt,
+  facts:{total:3,done:1,open:2,blocked:1,overdue:1,review:0,unscheduled:0,progress:33},weeklyHours:partial?null:{plannedHours:8,actualHours:2,planEntryCount:1,actualEntryCount:1},
+  sources:{pm:{status:'ready',checkedAt},fte:{status:partial?'unavailable':'ready',checkedAt,window:{from:week,to:'2026-09-20'}},outcomes:{status:'ready',checkedAt}},outcomes:[],
+  items:[{id:'task:fixture-blocked',sourceKind:'TASK',sourceId:'fixture-blocked',title:'Current blocked task',reasons:['BLOCKED','OVERDUE'],ownerId:'demo_mali',ownerName:'Mali · Demo',dueDate:'2026-10-03',canAct:false,href:'/tasks?task=fixture-blocked'}]
+ };
+}
+async function login(page:Page,member='Pakkad · Demo PM') {
+ await page.addInitScript(()=>{if(!localStorage.getItem('pm-language'))localStorage.setItem('pm-language','en');});
+ await page.goto('/project-review?project=fixture-project&weekStart='+week);
+ await page.getByRole('button',{name:new RegExp(member)}).click();
+ await expect(page.getByTestId('desktop-sidebar')).toBeAttached();
+}
+const review=(page:Page)=>page.getByRole('region',{name:'Weekly project review',exact:true});
+
+test('latest-state review separates the past FTE week, permitted source links and user-only print/download',async({page})=>{
+ let commands=0;page.on('request',request=>{if(new URL(request.url()).pathname==='/api/commands')commands++;});
+ await page.route('**/api/project-review?*',route=>route.fulfill({json:reviewPage()}));
+ await login(page,'Mali · Demo');const region=review(page);
+ await expect(region.getByText('Latest state checked at',{exact:true})).toBeVisible();
+ await expect(region.getByText('FTE week',{exact:true})).toBeVisible();await expect(region).toContainText(week);
+ const item=region.getByRole('article');await expect(item).toContainText('Blocked');await expect(item).toContainText('Past due date');await expect(item).toContainText('Read only');
+ await expect(item.getByRole('link',{name:'Open source',exact:true})).toHaveAttribute('href','/tasks?task=fixture-blocked');
+ await page.evaluate(()=>{(window as any).__printCount=0;window.print=()=>{(window as any).__printCount++;};});
+ await region.getByRole('button',{name:'Print review',exact:true}).click();expect(await page.evaluate(()=>(window as any).__printCount)).toBe(1);
+ const download=page.waitForEvent('download');await region.getByRole('button',{name:'Download review CSV',exact:true}).click();
+ const file=await download,content=await readFile((await file.path())!,'utf8');
+ expect(content).toContain('Latest state');expect(content).toContain(week);expect(content).toContain('2026-10-04T10:00:00.000Z');expect(content).toContain('Current blocked task');expect(content).not.toContain('PRIVATE');
+ expect(commands).toBe(0);
+});
+
+test('loading, partial source failure and Retry keep successful facts distinct from empty data',async({page})=>{
+ let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
+ await page.route('**/api/project-review?*',async route=>{await gate;return route.fulfill({json:reviewPage('fixture-project',true)});});
+ await login(page);const region=review(page);
+ await expect(region.getByRole('status')).toContainText('Loading review');await expect(region.getByRole('button',{name:'Print review',exact:true})).toBeDisabled();
+ release();await expect(region).toContainText('Current blocked task');await expect(region).toContainText('FTE unavailable');await expect(region.getByLabel('Weekly review hours')).not.toContainText('0h');
+ await page.unroute('**/api/project-review?*');
+ let retryRelease!:()=>void;const retryGate=new Promise<void>(resolve=>{retryRelease=resolve;});
+ await page.route('**/api/project-review?*',async route=>{await retryGate;return route.fulfill({json:reviewPage()});});
+ await region.getByRole('button',{name:'Retry FTE',exact:true}).click();await expect(region).toContainText('Current blocked task');retryRelease();
+ await expect(region.getByLabel('Weekly review hours')).toContainText('8h');await expect(region.getByLabel('Weekly review hours')).toContainText('2h');
+});
+
+test('all-failed reads offer Retry and empty review is shown only after a successful response',async({page})=>{
+ await page.route('**/api/project-review?*',route=>route.fulfill({status:503,json:{error:{code:'DEPENDENCY_UNAVAILABLE',message:'Review temporarily unavailable'}}}));
+ await login(page);const region=review(page);
+ await expect(region.getByRole('alert')).toContainText('Review temporarily unavailable');await expect(region.getByRole('heading',{name:'No items need attention',exact:true})).toHaveCount(0);
+ await expect(region.getByRole('button',{name:'Download review CSV',exact:true})).toBeDisabled();
+ await page.unroute('**/api/project-review?*');const empty=reviewPage();empty.items=[];empty.facts={total:0,done:0,open:0,blocked:0,overdue:0,review:0,unscheduled:0,progress:null};empty.weeklyHours={plannedHours:0,actualHours:0,planEntryCount:0,actualEntryCount:0};
+ await page.route('**/api/project-review?*',route=>route.fulfill({json:empty}));await region.getByRole('button',{name:'Retry review',exact:true}).click();
+ await expect(region.getByRole('heading',{name:'No items need attention',exact:true})).toBeVisible();await expect(region).toContainText('No Plan or Actual entries recorded this week');
+});
+
+test('mobile Thai review, keyboard disclosure, reload and back keep selected week without writes',async({page})=>{
+ await page.setViewportSize({width:390,height:844});let writes=0;
+ page.on('request',request=>{if(new URL(request.url()).pathname==='/api/commands')writes++;});
+ await page.route('**/api/project-review?*',route=>{const url=new URL(route.request().url()),value=reviewPage();value.weekStart=url.searchParams.get('weekStart')!;value.query.weekStart=value.weekStart;value.sources.fte.window={from:value.weekStart,to:value.weekStart};return route.fulfill({json:value});});
+ await login(page);await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ const region=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์',exact:true});await expect(region).toContainText('ข้อมูลล่าสุด ณ เวลาตรวจ');
+ await region.getByLabel('สัปดาห์ FTE เริ่มวันจันทร์').fill('2026-09-21');await expect(page).toHaveURL(/weekStart=2026-09-21/);
+ await page.reload();await expect(region).toContainText('2026-09-21');
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ await page.goto('/projects');await page.goBack();await expect(page).toHaveURL(/weekStart=2026-09-21/);await expect(region).toBeVisible();expect(writes).toBe(0);
+});
+
+test('superseded project responses never render old facts or enable an old export',async({page})=>{
+ let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
+ await page.route('**/api/project-review?*',async route=>{
+  const url=new URL(route.request().url()),id=url.searchParams.get('project')!;
+  if(id==='slow-project')await gate;
+  return route.fulfill({json:reviewPage(id)});
+ });
+ await login(page);await expect(review(page)).toContainText('Fixture project fixture-project');
+ await page.evaluate(()=>window.history.pushState(null,'','/project-review?project=slow-project&weekStart=2026-09-14'));
+ await expect(review(page).getByRole('button',{name:'Print review',exact:true})).toBeDisabled();
+ await page.evaluate(()=>window.history.pushState(null,'','/project-review?project=new-project&weekStart=2026-09-14'));
+ await expect(review(page)).toContainText('Fixture project new-project');release();
+ await expect(review(page)).not.toContainText('Fixture project slow-project');
+});
+
+test('Projects entry reads the real local memory review without aggregate reads or business writes',async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ await page.goto('/projects');await page.getByRole('button',{name:/Mali · Demo/}).click();
+ const card=page.locator('.project-card').first(),title=await card.getByRole('heading').first().innerText();
+ let aggregates=0,commands=0;page.on('request',request=>{if(new URL(request.url()).pathname==='/api/commands')commands++;});
+ await page.route('**/api/data',route=>{aggregates++;return route.abort();});
+ await card.getByRole('link',{name:'Weekly review',exact:true}).click();
+ const region=review(page);await expect(region.getByRole('heading',{name:title,exact:true})).toBeVisible();
+ await expect(region.getByRole('button',{name:'Print review',exact:true})).toBeEnabled();
+ await region.getByLabel('FTE week starting Monday').fill(week);await expect(region).toContainText(week);
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();await expect(region.getByRole('button',{name:'Download review CSV',exact:true})).toBeEnabled();
+ expect(aggregates).toBe(0);expect(commands).toBe(0);
+});
+
+test('print retains every source status and independent check time when optional sources fail',async({page},testInfo)=>{
+ const partial=reviewPage('fixture-project',true);
+ partial.sources.fte.checkedAt='2026-10-04T10:03:00.000Z';
+ partial.sources.outcomes={status:'unavailable',checkedAt:'2026-10-04T10:07:00.000Z'};partial.outcomes=null;
+ await page.route('**/api/project-review?*',route=>route.fulfill({json:partial}));await login(page);
+ const checks=review(page).getByRole('region',{name:'Source checks',exact:true});
+ await expect(checks).toBeVisible();await expect(checks.getByText('Unavailable',{exact:true})).toHaveCount(2);
+ for(const source of Object.values(partial.sources))await expect(checks.locator(`time[datetime="${source.checkedAt}"]`)).toBeVisible();
+ await page.setViewportSize({width:320,height:844});await page.emulateMedia({media:'print'});
+ await expect(review(page).locator('.project-review-controls')).not.toBeVisible();await expect(page.locator('.mobile-topbar')).not.toBeVisible();
+ await expect(checks).toBeVisible();await expect(checks.getByText('Unavailable',{exact:true})).toHaveCount(2);
+ await expect(review(page).getByText('Current blocked task',{exact:true})).toBeVisible();
+ await page.screenshot({path:testInfo.outputPath('review-print-partial-en.png'),fullPage:true});
+});

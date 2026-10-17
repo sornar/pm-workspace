@@ -1,0 +1,26 @@
+import {test,expect} from '@playwright/test';
+test('signup is visible and account timestamps, language preference and version are available',async({page})=>{
+ await page.goto('/settings');
+ await expect(page.getByRole('button',{name:'สมัครสมาชิก',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await expect(page.locator('.member-dates').first()).toBeVisible();
+ const response=await page.request.get('/api/data');expect(response.ok()).toBe(true);
+ const body=await response.json();const actor=body.data.members.find((m:{id:string})=>m.id===body.session.actor.id);
+ expect(Number.isFinite(Date.parse(actor.lastLoginAt))).toBe(true);
+ const member=page.locator('.member-row').filter({has:page.getByText(actor.email,{exact:true})});
+ await expect(member.locator('time')).toHaveCount(2);
+ await expect(member.locator('time').first()).toHaveAttribute('datetime',actor.createdAt);
+ await expect(member.locator('time').last()).toHaveAttribute('datetime',actor.lastLoginAt);
+ await page.getByRole('button',{name:'English',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Workspace settings',exact:true})).toBeVisible();
+ await expect(member).toContainText('Last login');
+ const about=page.getByRole('region',{name:'About',exact:true});
+ await expect(about).toContainText('Changelog');
+ await expect(page.getByTestId('app-version')).toHaveText('2.0.0');
+ await expect(about).toContainText('Production persistence on Supabase PostgreSQL');
+ await expect(page.getByRole('heading',{name:'Data storage',exact:true}).locator('..')).toContainText('Local demo data');
+ await page.reload();await expect(page.getByRole('heading',{name:'Workspace settings',exact:true})).toBeVisible();
+ await expect(page.locator('html')).toHaveAttribute('lang','en');
+ await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'ตั้งค่าพื้นที่ทำงาน',exact:true})).toBeVisible();
+});

@@ -1,0 +1,75 @@
+.kpi-section-nav{display:flex;gap:1.5rem;border-bottom:1px solid var(--line);margin-bottom:1.5rem;flex-wrap:wrap}
+.kpi-section-nav a{padding:.75rem .15rem;color:var(--muted);text-decoration:none;border-bottom:2px solid transparent}
+.kpi-section-nav a[aria-current=page]{color:var(--text);border-bottom-color:var(--text);font-weight:600}
+.kpi-section-nav a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.kpi-period-workspace{display:grid;gap:1.25rem;min-width:0}
+.kpi-period-heading h2{font-size:1.25rem;margin:0 0 .5rem}
+.kpi-period-heading p{margin:0;max-width:65rem}
+.kpi-period-filters{display:flex;gap:1rem;padding:1.25rem;align-items:flex-end;flex-wrap:wrap}
+.kpi-period-filters .form-field{min-width:12rem;flex:1;margin:0}
+.kpi-period-filters input,.kpi-period-filters select{width:100%;min-height:2.75rem}
+.kpi-period-toolbar,.kpi-period-pagination{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.kpi-period-toolbar p{margin:0}
+.kpi-period-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,22rem),1fr));gap:1rem}
+.kpi-period-card{padding:1.5rem;min-width:0}
+.kpi-period-card header{display:flex;align-items:flex-start;gap:.75rem}
+.kpi-period-card h3{margin:0;font-size:1.2rem}
+.kpi-period-card header p{margin:.25rem 0;overflow-wrap:anywhere}
+.kpi-period-state{margin-left:auto;font-size:.8rem;white-space:nowrap;padding:.2rem .45rem;background:var(--surface-soft);border-radius:4px}
+.kpi-period-card dl{display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin:1.5rem 0}
+.kpi-period-card dt,.kpi-period-value dt{color:var(--muted);font-size:.8rem;line-height:1.5}
+.kpi-period-card dd,.kpi-period-value dd{margin:.25rem 0 0;font-weight:600;overflow-wrap:anywhere}
+.kpi-period-card>.button{width:100%;justify-content:space-between}
+.kpi-period-dialog{padding:1.5rem;display:grid;gap:1.25rem;min-width:0}
+.kpi-period-dialog h3,.kpi-period-dialog h4{margin:0 0 .5rem}
+.kpi-period-dialog p{margin:.25rem 0;overflow-wrap:anywhere}
+.kpi-period-detail-meta{display:flex;justify-content:space-between;gap:.75rem;flex-wrap:wrap;color:var(--muted);font-size:.85rem}
+.kpi-period-publication{border-left:3px solid var(--line);padding:.75rem 1rem;background:var(--surface-soft)}
+.kpi-period-publication strong{font-size:1.25rem}
+.kpi-period-values{display:grid;gap:1rem;min-width:0}
+.kpi-period-value{padding:1rem 0;border-top:1px solid var(--line)}
+.kpi-period-value h4{font-size:1rem;overflow-wrap:anywhere}
+.kpi-period-value dl{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.8rem;margin:.75rem 0}
+.kpi-period-history{border-top:1px solid var(--line);padding-top:1rem;display:grid;gap:1.5rem}
+.kpi-period-history>article{min-width:0}
+.kpi-period-dialog>.button{justify-self:start}
+.kpi-period-input-editor{display:grid;gap:1rem;padding:1rem;border:1px solid var(--line);border-radius:var(--radius);min-width:0}
+.kpi-period-input-row{display:grid;gap:.6rem}
+.kpi-period-input-slot{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.25rem .75rem;border-top:1px solid var(--line);padding:.65rem 0;overflow-wrap:anywhere}
+.kpi-period-input-slot p{grid-column:1/-1}
+.kpi-period-input-slot>.kpi-period-measurement-form{grid-column:1/-1;min-width:0}
+.kpi-period-measurement-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.75rem;min-width:0;padding:1rem 0}
+.kpi-period-measurement-fields .form-field{min-width:0;margin:0}
+.kpi-period-measurement-fields input:not([type=checkbox]){width:100%;min-height:2.75rem}
+.kpi-period-measurement-fields>.kpi-period-submit{grid-column:1/-1}
+.kpi-period-amendment{display:grid;gap:.75rem;padding:1rem;border:1px solid var(--line);border-radius:var(--radius);min-width:0}
+.kpi-period-amendment .form-field{min-width:0;margin:0}
+.kpi-period-amendment input{min-height:2.75rem;width:100%}
+.kpi-period-amendment-actions{display:flex;flex-wrap:wrap;gap:1rem}
+.kpi-period-backfill{display:grid;gap:1rem;padding:1.25rem;min-width:0}
+.kpi-period-backfill h3,.kpi-period-backfill h4{margin:0}
+.kpi-period-backfill-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.75rem;min-width:0}
+.kpi-period-backfill-fields .form-field{min-width:0;margin:0}
+.kpi-period-backfill-fields input,.kpi-period-backfill-fields select{width:100%;min-height:2.75rem}
+.kpi-period-backfill-attest{display:flex;align-items:center;gap:.6rem;min-height:2.5rem}
+.kpi-period-backfill-actions{display:flex;gap:.75rem;flex-wrap:wrap}
+.kpi-period-backfill-result{display:grid;gap:.65rem;padding:1rem;border:1px solid var(--line);border-radius:var(--radius);min-width:0}
+.kpi-period-backfill-result p{overflow-wrap:anywhere}
+.kpi-period-create{display:grid;gap:1rem;padding:1.25rem;min-width:0}
+.kpi-period-create h3,.kpi-period-create h4{margin:0}
+.kpi-period-create-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.75rem}
+.kpi-period-create-fields .form-field{min-width:0;margin:0}
+.kpi-period-create-fields input,.kpi-period-create-fields select{width:100%;min-height:2.75rem}
+.kpi-period-create-definition{min-width:0;border:1px solid var(--line);border-radius:var(--radius);padding:1rem}
+.kpi-period-create-definition legend{overflow-wrap:anywhere}
+.kpi-period-create-choice{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;padding:.5rem 0;border-bottom:1px solid var(--line)}
+@media(max-width:640px){
+ .kpi-period-filters{padding:1rem;align-items:stretch}
+ .kpi-period-filters .form-field{flex-basis:100%;min-width:0}
+ .kpi-period-card{padding:1.1rem}
+ .kpi-period-toolbar{align-items:flex-start}
+ .kpi-period-dialog{padding:1rem}
+ .kpi-period-value dl{grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+ .kpi-period-value dl>div:last-child{grid-column:1/-1}
+ .kpi-period-detail-meta{display:grid}
+}
