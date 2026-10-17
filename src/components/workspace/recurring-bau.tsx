@@ -6,7 +6,7 @@ import type {WorkspaceBootstrap} from '@/lib/client';
 import type {SessionInfo} from '@/domain/model';
 import type {BauScheduleDefinition,BauStatus} from '@/domain/bau-model';
 import type {BauPreviewRow} from '@/domain/bau-view';
-import {bauDefaultWindow,describeBauRule} from '@/domain/bau-presentation';
+import {bauBangkokToday,bauDefaultWindow,describeBauRule} from '@/domain/bau-presentation';
 import {parseBauDefinition} from '@/domain/bau-envelope';
 import {getRecurringBau,getRecurringBauEditor,getRecurringBauDetail,getRecurringBauHistory,getRecurringBauPreview,previewRecurringBauDefinition} from '@/lib/recurring-bau-client';
 import {useI18n} from '@/lib/i18n/provider';
@@ -49,37 +49,45 @@ function RecurringPage({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstrap;refr
  const session=bootstrap.session,scopeStamp=JSON.stringify([session.workspaceId??session.mode,session.actor.id,bootstrap.actorScope]);
  const [createOpen,setCreateOpen]=useState(false);
  const teamId=params?.get('teamId')??'',status=params?.get('status')??'',workstream=params?.get('workstream')??'',ownerId=params?.get('ownerId')??'',offset=Math.max(0,Number(params?.get('offset')??0)||0),selected=params?.get('schedule')??'';
- const [ownerDraft,setOwnerDraft]=useState(ownerId);
  const {revision,refresh}=useBauRefresh(refreshKey);
  const listRead=useCallback((signal:AbortSignal)=>getRecurringBau({...(teamId?{teamId}:{}),...(status?{status:status as BauStatus}:{}),...(workstream?{workstream}:{}),...(ownerId?{ownerId}:{}),limit:20,offset},signal),[teamId,status,workstream,ownerId,offset]);
  const {data:page,error,loading}=useBauRead(JSON.stringify([teamId,status,workstream,ownerId,offset,scopeStamp]),listRead,revision);
- useEffect(()=>{setOwnerDraft(ownerId);},[ownerId]);
  const writer=useBauWriter(session,scopeStamp);
  const managedTeams=bootstrap.teams.filter(row=>bootstrap.actorScope.workspaceRole==='WORKSPACE_ADMIN'||bootstrap.actorScope.teamRoles.some(scope=>scope.teamId===row.id&&scope.role==='TEAM_PM'));
  const mayManage=managedTeams.length>0;
  const manageTeam=managedTeams.find(row=>row.id===teamId)?.id||managedTeams[0]?.id||'';
+ const visibleTeams=bootstrap.teams.filter(row=>bootstrap.actorScope.workspaceRole==='WORKSPACE_ADMIN'||bootstrap.actorScope.visibleTeamIds.includes(row.id));
+ const ownerTeamKey=JSON.stringify(visibleTeams.filter(row=>!teamId||row.id===teamId).map(row=>row.id));
+ const ownersRead=useCallback(async(signal:AbortSignal)=>{
+  const contexts=await Promise.all((JSON.parse(ownerTeamKey) as string[]).map(id=>getRecurringBauEditor(id,signal)));
+  return [...new Map(contexts.flatMap(context=>context.owners).map(owner=>[owner.id,owner])).values()].sort((a,b)=>a.name.localeCompare(b.name));
+ },[ownerTeamKey]);
+ const owners=useBauRead(ownerTeamKey,ownersRead,revision);
+ const hasFilters=Boolean(teamId||status||workstream||ownerId);
+ const clearFilters=()=>updateQuery({teamId:'',status:'',workstream:'',ownerId:'',offset:'',schedule:''});
  return <section className="bau-workspace" role="region" aria-label={th?'งานประจำตามรอบ':'Recurring BAU'}>
-  <header className="bau-heading"><div><h2>{th?'งานประจำตามรอบ':'Recurring BAU'}</h2>
-   <p className="muted">{th?'แสดงตารางงานตามสิทธิ์ Preview ไม่สร้าง Task จนกว่าจะกด Confirm':'Scope-limited schedules. Preview never creates Tasks; only explicit Confirm does.'}</p></div>
+  <header className="bau-heading"><p className="muted">{th?'ดูตารางงานตามสิทธิ์ การดูตัวอย่างยังไม่สร้าง Task จนกว่าจะกด Confirm':'View schedules within your access. Preview does not create Tasks; explicit Confirm is required.'}</p>
    {mayManage&&<button type="button" className="button primary" disabled={writer.blocked||!manageTeam} onClick={()=>setCreateOpen(true)}>{th?'สร้างตารางงานใหม่':'New recurring schedule'}</button>}
   </header>
   <RecurringBauPendingRecovery session={session} scopeStamp={scopeStamp}/>
-  <div className="panel bau-filters">
-   <Field label={th?'ทีม':'Team'}><select aria-label={th?'ทีม':'Team'} value={teamId} onChange={event=>{setOwnerDraft('');updateQuery({teamId:event.target.value,workstream:'',ownerId:'',offset:'',schedule:''});}}><option value="">{th?'ทีมที่เข้าถึงได้ทั้งหมด':'All accessible teams'}</option>{bootstrap.teams.filter(row=>bootstrap.actorScope.visibleTeamIds.includes(row.id)||bootstrap.actorScope.workspaceRole==='WORKSPACE_ADMIN').map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>
+  <div className="panel bau-filters bau-list-filters">
+   <Field label={th?'ทีม':'Team'}><select aria-label={th?'ทีม':'Team'} value={teamId} onChange={event=>updateQuery({teamId:event.target.value,workstream:'',ownerId:'',offset:'',schedule:''})}><option value="">{th?'ทีมที่เข้าถึงได้ทั้งหมด':'All accessible teams'}</option>{bootstrap.teams.filter(row=>bootstrap.actorScope.visibleTeamIds.includes(row.id)||bootstrap.actorScope.workspaceRole==='WORKSPACE_ADMIN').map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>
    <Field label={th?'กลุ่มงาน':'Workstream'}><select aria-label="Workstream" value={workstream} onChange={event=>updateQuery({workstream:event.target.value,offset:'',schedule:''})}>
     <option value="">{th?'ทุกกลุ่มงานที่มองเห็น':'All accessible workstreams'}</option>
     {bootstrap.workstreams.filter(row=>(!teamId||row.teamId===teamId)&&(bootstrap.actorScope.workspaceRole==='WORKSPACE_ADMIN'||bootstrap.actorScope.visibleTeamIds.includes(row.teamId))).map(row=><option key={row.id} value={row.id}>{row.name}</option>)}
    </select></Field>
    <Field label={th?'สถานะ':'Status'}><select aria-label={th?'สถานะ':'Status'} value={status} onChange={event=>updateQuery({status:event.target.value,offset:'',schedule:''})}><option value="">{th?'ทุกสถานะ':'All statuses'}</option>{statuses.map(value=><option key={value} value={value}>{label(value,th)}</option>)}</select></Field>
-   <form className="bau-owner-filter" onSubmit={event=>{event.preventDefault();updateQuery({ownerId:ownerDraft.trim(),offset:'',schedule:''});}}>
-    <Field label={th?'รหัสเจ้าของตารางงาน':'Schedule owner ID'} hint={th?'กรองด้วยรหัส Member ที่ได้รับอนุญาต':'Exact authorized member ID'}><input type="text" value={ownerDraft} maxLength={120} onChange={event=>setOwnerDraft(event.target.value)}/></Field>
-    <button type="submit" className="button secondary">{th?'กรองเจ้าของ':'Filter owner'}</button>
-   </form>
-   <button type="button" className="button secondary" onClick={()=>{setOwnerDraft('');updateQuery({teamId:'',status:'',workstream:'',ownerId:'',offset:'',schedule:''});}}>{th?'ล้างตัวกรอง':'Clear filters'}</button>
-   <button type="button" className="button secondary" onClick={refresh}>{th?'รีเฟรชรายการ':'Refresh schedules'}</button>
+   <Field label={th?'เจ้าของตารางงาน':'Schedule owner'} hint={owners.loading?(th?'กำลังอ่านรายชื่อที่เข้าถึงได้…':'Loading accessible owners…'):owners.error?(th?'อ่านรายชื่อไม่ได้ กรุณารีเฟรชเพื่อลองอีกครั้ง':'Owners unavailable. Refresh to try again.'):(th?'แสดงเฉพาะสมาชิกที่เข้าถึงได้ในทีมที่เลือก':'Only accessible members in the selected teams')}>
+    <select aria-label={th?'เจ้าของตารางงาน':'Schedule owner'} value={ownerId} disabled={owners.loading||Boolean(owners.error)} onChange={event=>updateQuery({ownerId:event.target.value,offset:'',schedule:''})}>
+     <option value="">{th?'เจ้าของที่เข้าถึงได้ทั้งหมด':'All accessible owners'}</option>
+     {ownerId&&!owners.data?.some(owner=>owner.id===ownerId)&&<option value={ownerId} disabled>{th?'เจ้าของที่เลือกไม่พร้อมใช้งาน':'Selected owner unavailable'}</option>}
+     {owners.data?.map(owner=><option key={owner.id} value={owner.id}>{owner.name}</option>)}
+    </select>
+   </Field>
+   <div className="bau-filter-actions"><button type="button" className="button secondary" disabled={!hasFilters} onClick={clearFilters}>{th?'ล้างตัวกรอง':'Clear filters'}</button></div>
   </div>
   <Message error={error} loading={loading} retry={refresh} th={th}/>
-  {!loading&&!error&&page?.items.length===0&&<Empty title={th?'ไม่มีตารางงานตรงกับตัวกรอง':'No schedules match your filters'}/>}
+  {!loading&&!error&&page?.items.length===0&&<Empty title={hasFilters?(th?'ไม่มีตารางงานตรงกับตัวกรอง':'No schedules match your filters'):(th?'ยังไม่มีตารางงานประจำในขอบเขตที่เข้าถึงได้':'No recurring schedules in your accessible teams yet')} description={hasFilters?(th?'ลองเปลี่ยนหรือล้างตัวกรองเพื่อดูตารางงานอื่น':'Change or clear the filters to see other schedules'):mayManage?(th?'เริ่มจากปุ่มสร้างตารางงานใหม่ แล้วตรวจตัวอย่างก่อนบันทึกแบบร่าง':'Start with New recurring schedule, then preview before saving a draft.'):(th?'ตารางงานที่คุณมีสิทธิ์จะปรากฏที่นี่เมื่อพร้อมใช้งาน':'Schedules you can access will appear here when available.')}/>}
   {!error&&<div className="bau-grid">{page?.items.map(row=><article className="panel bau-card" data-testid="bau-schedule-card" key={row.id}>
    <div className="bau-card-heading"><h3>{row.title}</h3><span className="count-pill">{label(row.status,th)}</span></div>
    <p className="muted">{row.workstreamName??(th?'Workstream ไม่พร้อมใช้งาน':'Workstream unavailable')} · {row.ownerName??(th?'ไม่พร้อมใช้งาน':'Unavailable')}</p>
@@ -195,7 +203,7 @@ function BauDetail({id,session,scopeStamp,refreshKey,close,refreshList}:{id:stri
  </Dialog>;
 }
 function newBauDefinition(teamId:string):BauScheduleDefinition{
- const today=bauDefaultWindow().start;
+ const today=bauBangkokToday();
  return {id:'bau-'+crypto.randomUUID(),teamId,ownerId:'',task:{title:'',description:'',workstream:'',projectId:'',ownerId:'',priority:'NORMAL',estimatedHours:1,requiresReview:false},
   rule:{kind:'DAILY',anchor:today,interval:1},dueRule:{kind:'CALENDAR_DAYS',offset:0}};
 }
@@ -204,6 +212,7 @@ function BauCreate({teamId,teams,session,scopeStamp,close,created}:{teamId:strin
  const [definition,setDefinition]=useState(()=>newBauDefinition(teamId));
  const [preview,setPreview]=useState<Awaited<ReturnType<typeof previewRecurringBauDefinition>>|null>(null);
  const [previewError,setPreviewError]=useState(''),[previewBusy,setPreviewBusy]=useState(false),[dirty,setDirty]=useState(false);
+ const [fieldErrors,setFieldErrors]=useState<Record<string,string>>({});
  const writer=useBauWriter(session,scopeStamp);
  const allowClose=useBauDraftGuard(dirty,writer.busy||previewBusy,th?'ทิ้งแบบร่างตารางงานที่ยังไม่บันทึก?':'Discard unsaved recurring schedule draft?');
  const exit=()=>{if(allowClose())close();};
@@ -224,15 +233,22 @@ function BauCreate({teamId,teams,session,scopeStamp,close,created}:{teamId:strin
   if(result&&!Array.isArray(result)){setDirty(false);created(result.id);}
  };
  return <Dialog title={th?'สร้างตารางงานใหม่':'New recurring schedule'} wide onClose={exit} closeDisabled={writer.busy||previewBusy}>
-  <form className="bau-create" onSubmit={event=>{event.preventDefault();void previewDraft();}}>
-   <Field label={th?'ทีม':'Team'}><select value={definition.teamId} onChange={event=>edit({...definition,teamId:event.target.value,ownerId:'',task:{...definition.task,ownerId:'',workstream:''}})}>{teams.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>
+  <form className="bau-create" noValidate onChange={event=>{
+   const input=event.target;
+   if((input instanceof HTMLInputElement||input instanceof HTMLSelectElement||input instanceof HTMLTextAreaElement)&&input.validity.valid&&fieldErrors[input.name])setFieldErrors(current=>{const next={...current};delete next[input.name];return next;});
+  }} onSubmit={event=>{
+   event.preventDefault();
+   const invalid=Array.from(event.currentTarget.elements).filter((element):element is HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement=>(element instanceof HTMLInputElement||element instanceof HTMLSelectElement||element instanceof HTMLTextAreaElement)&&!element.validity.valid);
+   setFieldErrors(Object.fromEntries(invalid.map(input=>[input.name,input.validity.valueMissing?(th?'กรุณาระบุข้อมูลในช่องนี้':'This field is required.'):(th?'กรุณาตรวจสอบค่าที่ระบุในช่องนี้':'Check the value in this field.')])));
+   if(invalid.length){invalid[0].focus({preventScroll:true});invalid[0].scrollIntoView({block:'center'});return;}
+   void previewDraft();
+  }}>
+   <div className="bau-create-body">
+   <Field label={th?'ทีม':'Team'}><select value={definition.teamId} onChange={event=>{setFieldErrors({});edit({...definition,teamId:event.target.value,ownerId:'',task:{...definition.task,ownerId:'',workstream:''}});}}>{teams.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>
    <Message th={th} loading={context.loading} error={context.error} retry={retryContext}/>
-   {context.data&&<BauTemplateFields context={context.data} definition={definition} onChange={edit}/>}
-   <div className="bau-actions">
-    <button type="submit" className="button secondary" disabled={previewBusy||!context.data||context.loading||!!context.error}>{th?'ดูตัวอย่างตารางงาน':'Preview schedule'}</button>
-    <button type="button" className="button primary" disabled={!preview||writer.blocked||previewBusy} onClick={()=>void save()}>{th?'บันทึกแบบร่าง':'Save draft'}</button>
-    <button type="button" className="button secondary" disabled={writer.busy} onClick={exit}>{th?'ยกเลิก':'Cancel'}</button>
-   </div>
+   {Object.keys(fieldErrors).length>0&&<p role="alert" className="bau-field-error">{th?'กรุณาตรวจสอบช่องที่ระบุด้านล่างก่อนดูตัวอย่าง':'Check the highlighted fields before previewing.'}</p>}
+   {context.data&&<BauTemplateFields context={context.data} definition={definition} onChange={edit} errors={fieldErrors}/>}
+
    {previewBusy&&<p role="status">{th?'กำลังคำนวณตัวอย่าง…':'Preparing preview…'}</p>}
    {previewError&&<p role="alert">{previewError}</p>}
    {writer.error&&<p role="alert">{writer.error}</p>}
@@ -241,6 +257,12 @@ function BauCreate({teamId,teams,session,scopeStamp,close,created}:{teamId:strin
     <Occurrences items={preview.items} selected={[]} th={th} onToggle={()=>{}}/>
     <p>{th?'ตรวจแล้วกดบันทึกแบบร่างเพื่อดำเนินการต่อ':'Review before saving this draft.'}</p>
    </section>}
+   </div>
+   <div className="bau-actions">
+    <button type="submit" className="button secondary" disabled={previewBusy||!context.data||context.loading||!!context.error}>{th?'ดูตัวอย่างตารางงาน':'Preview schedule'}</button>
+    <button type="button" className="button primary" disabled={!preview||writer.blocked||previewBusy} onClick={()=>void save()}>{th?'บันทึกแบบร่าง':'Save draft'}</button>
+    <button type="button" className="button secondary" disabled={writer.busy} onClick={exit}>{th?'ยกเลิก':'Cancel'}</button>
+   </div>
   </form>
  </Dialog>;
 }

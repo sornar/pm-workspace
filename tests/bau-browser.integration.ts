@@ -145,3 +145,78 @@ test('BA1 Tasks surface uses real scoped PostgreSQL previews, explicit Confirm a
    metrics:harness.metrics,commands,errors,external,viewports:[1440,390]},null,2));
  }catch(error){await page.screenshot({path:join(artifacts,'failure.png'),fullPage:true}).catch(()=>{});throw error;}
 });
+
+test('BAU UX matrix keeps scoped filters, creation dates and validation usable in Desktop/Mobile TH/EN',{timeout:480000},async t=>{
+ const harness=await postgresBrowserHarness({recurringBau:true});
+ const browser=await chromium.launch({headless:true,executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE});
+ const matrix:Array<{language:string;width:number;checks:string[]}>=[];
+ await mkdir(artifacts,{recursive:true});
+ t.after(async()=>{try{await browser.close();}finally{await harness.close();}});
+ for(const width of [1440,390])for(const language of ['en','th']){
+  await t.test(language+' '+width+'px',async()=>{
+   const th=language==='th',context=await browser.newContext({viewport:{width,height:width===390?844:960}});
+   await context.addInitScript(language=>localStorage.setItem('pm-language',language),language);
+   const page=await context.newPage(),errors:string[]=[],external:string[]=[];
+   page.on('pageerror',error=>errors.push(error.message));
+   await context.route('**/*',async route=>{
+    const url=new URL(route.request().url());if(url.origin===harness.origin||['data:','blob:'].includes(url.protocol))await route.continue();else{external.push(url.hostname);await route.abort('blockedbyclient');}
+   });
+   try{
+    await page.goto(harness.origin+'/__test/session/charlie');await page.goto(harness.origin+'/tasks/recurring');
+    const root=page.getByRole('region',{name:th?'งานประจำตามรอบ':'Recurring BAU',exact:true});
+    await expect(page).toHaveTitle('PM Workspace | Supply Chain Development');
+    await expect(page.getByRole('heading',{level:1})).toHaveText(th?'งานประจำตามรอบ':'Recurring BAU');
+    await expect(root.getByTestId('bau-schedule-card')).toHaveCount(1);
+    const owners=root.getByRole('combobox',{name:th?'เจ้าของตารางงาน':'Schedule owner',exact:true});
+    await expect(owners).toBeEnabled();await expect(owners.locator('option[value="alice"]')).toHaveText('alice [SIMULATED TEST]');
+    await expect(owners).not.toContainText(/bob|HIDDEN|PRIVATE|DO_NOT_RENDER/);
+    await expect(page.getByRole('button',{name:th?'รีเฟรช':'Refresh',exact:true})).toHaveCount(1);
+    const bounds=await root.locator('.bau-list-filters > *').evaluateAll(elements=>elements.map(element=>{const r=element.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height};}));
+    for(let i=0;i<bounds.length;i++)for(let j=i+1;j<bounds.length;j++){const a=bounds[i],b=bounds[j];assert.ok(Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x)<=1||Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y)<=1,'filter controls must not overlap');}
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await page.screenshot({path:join(artifacts,'ux-list-'+language+'-'+width+'.png'),fullPage:true});
+    await owners.selectOption('charlie');
+    await expect(page).toHaveURL(/ownerId=charlie/);await expect(root).toContainText(th?'ไม่มีตารางงานตรงกับตัวกรอง':'No schedules match your filters');
+    await root.getByRole('button',{name:th?'ล้างตัวกรอง':'Clear filters',exact:true}).click();await expect(root.getByTestId('bau-schedule-card')).toHaveCount(1);
+    const emptyRoute='**/api/recurring-bau?*';
+    await page.route(emptyRoute,async route=>{const response=await route.fetch();const value=await response.json();await route.fulfill({response,json:{...value,items:[],total:0}});});
+    await page.getByRole('button',{name:th?'รีเฟรช':'Refresh',exact:true}).click();
+    await expect(root).toContainText(th?'ยังไม่มีตารางงานประจำในขอบเขตที่เข้าถึงได้':'No recurring schedules in your accessible teams yet');
+    await expect(root).not.toContainText(th?'ไม่มีตารางงานตรงกับตัวกรอง':'No schedules match your filters');await page.unroute(emptyRoute);
+    await root.getByRole('button',{name:th?'สร้างตารางงานใหม่':'New recurring schedule',exact:true}).click();
+    const form=page.getByRole('dialog',{name:th?'สร้างตารางงานใหม่':'New recurring schedule',exact:true});
+    const title=form.getByRole('textbox',{name:th?'ชื่องาน':'Task title',exact:true});
+    const preview=form.getByRole('button',{name:th?'ดูตัวอย่างตารางงาน':'Preview schedule',exact:true});
+    await expect(title).toBeVisible();await expect(preview).toBeEnabled();
+    await expect(form.getByLabel(th?'วันเริ่มอ้างอิง':'Anchor date',{exact:true})).toHaveValue(day());
+    const footer=await preview.boundingBox();assert.ok(footer&&footer.y>=0&&footer.y+footer.height<=(width===390?844:960),'preview action must remain visible without scrolling through fields');
+    await preview.click();await expect(title).toBeFocused();await expect(title).toHaveAttribute('aria-invalid','true');
+    const descriptionId=await title.getAttribute('aria-describedby');assert.ok(descriptionId);
+    await expect(form.locator('#'+descriptionId)).toHaveText(th?'กรุณาระบุข้อมูลในช่องนี้':'This field is required.');
+    assert.ok(await title.evaluate(element=>{const label=element.closest('label')!,scroll=element.closest('.bau-create-body')!,a=label.getBoundingClientRect(),b=scroll.getBoundingClientRect();return a.top>=b.top&&a.top<b.bottom;}),'focused invalid field label must remain visible');
+    await page.screenshot({path:join(artifacts,'ux-validation-'+language+'-'+width+'.png'),fullPage:false});
+    await title.fill('Synthetic UX check');await form.getByLabel('Workstream',{exact:true}).selectOption('MASTER_DATA');
+    await form.getByLabel(th?'เจ้าของตารางงาน':'Schedule owner',{exact:true}).selectOption('alice');await form.getByLabel(th?'เจ้าของ Task':'Task owner',{exact:true}).selectOption('alice');
+    const due=form.getByLabel(th?'จำนวนวันหลังเริ่ม':'Days after start',{exact:true});
+    await due.fill('');await preview.click();await expect(due).toBeFocused();await expect(due).toHaveAttribute('aria-invalid','true');
+    await expect(form.locator('#'+await due.getAttribute('aria-describedby'))).toHaveText(th?'กรุณาระบุข้อมูลในช่องนี้':'This field is required.');
+    await due.fill('-1');await preview.click();await expect(due).toHaveAttribute('aria-invalid','true');await due.fill('0');
+    await form.getByLabel(th?'ความถี่':'Frequency').selectOption('YEARLY');
+    const month=form.getByLabel(th?'เดือน 1–12':'Month 1–12',{exact:true}),date=form.getByLabel(th?'วันที่ 1–31':'Day 1–31',{exact:true}),count=form.getByLabel(th?'จำนวนรอบสูงสุด (ไม่บังคับ)':'Maximum occurrence count (optional)',{exact:true});
+    await month.fill('13');await date.fill('32');await count.fill('0');await preview.click();await expect(month).toBeFocused();
+    for(const input of [month,date,count]){await expect(input).toHaveAttribute('aria-invalid','true');const id=await input.getAttribute('aria-describedby');assert.ok(id);await expect(form.locator('#'+id)).toHaveText(th?'กรุณาตรวจสอบค่าที่ระบุในช่องนี้':'Check the value in this field.');}
+    await month.fill('1');await date.fill('1');await count.fill('');await form.getByLabel(th?'ความถี่':'Frequency').selectOption('DAILY');
+    await preview.click();await expect(form.getByRole('region',{name:th?'ตัวอย่างแบบร่าง':'Draft preview',exact:true})).toBeVisible();
+    await expect(form.getByRole('button',{name:th?'บันทึกแบบร่าง':'Save draft',exact:true})).toBeEnabled();
+    const axe=await new AxeBuilder({page}).include('.bau-create').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+    assert.deepEqual(axe.violations.map(row=>({id:row.id,impact:row.impact})),[]);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));assert.equal(harness.metrics.browserMutations,0);
+    await page.screenshot({path:join(artifacts,'ux-preview-'+language+'-'+width+'.png'),fullPage:false});
+    page.once('dialog',dialog=>dialog.accept());await form.getByRole('button',{name:th?'ยกเลิก':'Cancel',exact:true}).click();await expect(form).not.toBeVisible();
+    assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+    matrix.push({language,width,checks:['identity','localized header','non-overlapping filters','scoped named owners','distinct empty states','Bangkok-today anchor','visible actions','inline validation and focus','read-only preview','axe','no browser errors','no external requests','no business mutations']});
+   }catch(error){await page.screenshot({path:join(artifacts,'ux-failure-'+language+'-'+width+'.png'),fullPage:true}).catch(()=>{});throw error;}finally{await context.close();}
+  });
+ }
+ await writeFile(join(artifacts,'ux-matrix-evidence.json'),JSON.stringify({matrix,metrics:harness.metrics,browserPath:'Existing repository Playwright; Browser plugin skill is absent; user explicitly requested Desktop/Mobile TH/EN verification.',syntheticOnly:true,productionTouched:false},null,2));
+});

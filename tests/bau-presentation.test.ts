@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {describeBauRule,describeBauDueRule,bauDefaultWindow,switchBauRuleKind} from '../src/domain/bau-presentation.ts';
+import {describeBauRule,describeBauDueRule,bauDefaultWindow,bauBangkokToday,switchBauRuleKind} from '../src/domain/bau-presentation.ts';
 import {parseBauRule} from '../src/domain/bau-recurrence.ts';
 import type {BauRecurrenceRule} from '../src/domain/bau-recurrence.ts';
 
@@ -33,4 +33,12 @@ test('BA1 frequency changes preserve common anchor and nominal limits without ca
  assert.deepEqual(switchBauRuleKind(source,'YEARLY'),{kind:'YEARLY',anchor:'2028-02-29',count:4,until:'2029-01-01',
   extraDates:['2028-03-01'],excludeDates:['2028-04-01'],interval:1,month:2,day:29});
  assert.deepEqual(source.weekdays,[2]);
+});
+
+// A new schedule starts today; the existing read-only preview window still includes catch-up dates.
+test('new BAU anchor uses the Bangkok calendar day without inheriting the seven-day preview lookback',()=>{
+ for(const [utc,expected] of [['2026-10-17T16:59:59Z','2026-10-17'],['2026-10-17T17:00:00Z','2026-10-18'],['2026-12-31T18:00:00Z','2027-01-01']]){
+  const now=new Date(utc);assert.equal(bauBangkokToday(now),expected);assert.notEqual(bauDefaultWindow(now).start,expected);
+ }
+ assert.deepEqual(bauDefaultWindow(new Date('2026-10-17T12:00:00Z')),{start:'2026-10-10',endExclusive:'2027-01-09'});
 });

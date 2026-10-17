@@ -46,6 +46,7 @@ function browserSecurityHeaders(){
 const config:NextConfig={
  poweredByHeader:false,
  reactStrictMode:true,
+ transpilePackages:['three'],
  outputFileTracingIncludes,
  env:{
   NEXT_PUBLIC_BUILD_SHA:buildSha,
