@@ -31,6 +31,31 @@ test('readiness probes actual schemas through separate least-privilege runtime l
   await t.test('missing PM table fails while liveness need not access data',async()=>{
    await f.admin.query('alter table pm_workspace.pm_tasks rename to pm_tasks_unavailable');assert.equal(await check('table',()=>{}),false);await f.admin.query('alter table pm_workspace.pm_tasks_unavailable rename to pm_tasks');
   });
+  await t.test('each absent BAU and KPI period table makes its runtime connection unready',async()=>{
+   for(const [dependency,tables] of [
+    ['pm',['bau_schedules','bau_schedule_versions','bau_occurrences','bau_receipts']],
+    ['kpi',['kpi_period_cycles','kpi_period_measurements','kpi_period_publications','kpi_period_receipts','kpi_period_audit']],
+   ] as const){
+    for(const table of tables){
+     await f.admin.query(`alter table pm_workspace.${table} rename to ${table}_unavailable`);
+     try{
+      const evidence:Record<string,unknown>[]=[];
+      assert.equal(await check('sidecar-missing',entry=>evidence.push(entry)),false,table);
+      assert.ok(evidence.some(entry=>entry.dependency===dependency&&entry.errorCode==='MIGRATION_REQUIRED'),table);
+     }finally{await f.admin.query(`alter table pm_workspace.${table}_unavailable rename to ${table}`);}
+    }
+   }
+  });
+  await t.test('KPI runtime requires SELECT privileges on every authority lookup',async()=>{
+   for(const table of ['pm_members','pm_workspace_roles','pm_team_memberships','pm_project_teams','pm_access_cutover']){
+    await f.admin.query(`revoke select on pm_workspace.${table} from pm_kpi_server`);
+    try{
+     const evidence:Record<string,unknown>[]=[];
+     assert.equal(await check('authority-denied',entry=>evidence.push(entry)),false,table);
+     assert.ok(evidence.some(entry=>entry.dependency==='kpi'&&entry.errorCode==='42501'),table);
+    }finally{await f.admin.query(`grant select on pm_workspace.${table} to pm_kpi_server`);}
+   }
+  });
   await t.test('either dependency refusing connections is unready',async()=>{
    const unavailable=new URL(f.runtimeUrl);unavailable.port='1';
    assert.equal(await createReadiness({...cfg,controlUrl:unavailable.href},factory)('pm-down',()=>{}),false);
