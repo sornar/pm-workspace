@@ -96,3 +96,81 @@ export const SMARTKPI_RELEASE_POLICY={
  dependencyRemediationRequired:true,
  productionAliasEvidenceRequired:true,
 } as const;
+/** REL-01: compare independently observed Git objects and raw selected-file hashes.
+ * Git hashes identify committed objects; the 64-character aggregate is SHA-256 of selected raw file bytes.
+ * A dirty snapshot is never called an immutable candidate. Historical receipts are not direct observations.
+ */
+export interface ReleaseProvenanceEvidence {
+ candidateCommitSha:string;
+ candidateTreeSha:string;
+ selectedSourceSha256:string;
+ actualCommitSha:string;
+ actualTreeSha:string;
+ actualSourceSha256:string;
+ selectedExpected:number;
+ selectedVerified:number;
+ excludedExpected:number;
+ excludedInTree:number;
+ gitWorktreeDirty:boolean;
+}
+export function evaluateReleaseProvenance(input:ReleaseProvenanceEvidence):ReleaseLintDecision {
+ const reasons:string[]=[];
+ const gitSha=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{40}$/i.test(s);
+ const sourceSha=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{64}$/i.test(s);
+ if(!gitSha(input.candidateCommitSha)||!gitSha(input.actualCommitSha)
+  ||input.candidateCommitSha.toLowerCase()!==input.actualCommitSha.toLowerCase())
+  reasons.push('GIT_COMMIT_IDENTITY_MISMATCH');
+ if(!gitSha(input.candidateTreeSha)||!gitSha(input.actualTreeSha)
+  ||input.candidateTreeSha.toLowerCase()!==input.actualTreeSha.toLowerCase())
+  reasons.push('GIT_TREE_IDENTITY_MISMATCH');
+ if(!sourceSha(input.selectedSourceSha256)||!sourceSha(input.actualSourceSha256)
+  ||input.selectedSourceSha256.toLowerCase()!==input.actualSourceSha256.toLowerCase())
+  reasons.push('SELECTED_SOURCE_HASH_MISMATCH');
+ if(!Number.isSafeInteger(input.selectedExpected)||input.selectedExpected<=0
+  ||!Number.isSafeInteger(input.selectedVerified)||input.selectedVerified!==input.selectedExpected)
+  reasons.push('SELECTED_FILE_COUNT_MISMATCH');
+ if(!Number.isSafeInteger(input.excludedExpected)||input.excludedExpected<0
+  ||!Number.isSafeInteger(input.excludedInTree)||input.excludedInTree!==0)
+  reasons.push('EXCLUDED_FILES_PRESENT');
+ if(input.gitWorktreeDirty!==false)reasons.push('GIT_CANDIDATE_WORKTREE_DIRTY');
+ return {pass:reasons.length===0,reasons};
+}
+
+/** REL-02: exact-candidate, stage-separated evidence; only independently validated references are trusted. */
+export type ReleaseEvidenceStage='LOCAL'|'HOSTED_CI'|'PM_UAT'|'PRODUCTION';
+export type ReleaseEvidenceStatus='PASS'|'FAIL'|'SKIPPED'|'NOT_RUN'|'UNVERIFIED';
+export interface ReleaseEvidenceRow {
+ stage:ReleaseEvidenceStage;
+ check:string;
+ candidateSha:string;
+ status:ReleaseEvidenceStatus;
+ /** Set only by the trusted server-side verifier after validating the receipt. */
+ verified:boolean;
+ evidenceReference?:string;
+}
+export function evaluateReleaseEvidenceMatrix(
+ candidateSha:string,
+ provided:readonly ReleaseEvidenceRow[],
+ required:readonly {stage:ReleaseEvidenceStage;check:string}[],
+):{pass:boolean;reasons:string[];rows:ReleaseEvidenceRow[]} {
+ const reasons:string[]=[],rows:ReleaseEvidenceRow[]=[],seen=new Set<string>();
+ const sha=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{40}$/i.test(s);
+ if(!sha(candidateSha))reasons.push('EVIDENCE_CANDIDATE_NOT_FROZEN');
+ for(const requirement of required){
+  const key=requirement.stage+'/'+requirement.check;
+  if(seen.has(key)){reasons.push('DUPLICATE_REQUIRED_CHECK:'+key);continue;}
+  seen.add(key);
+  const matches=provided.filter(row=>row.stage===requirement.stage&&row.check===requirement.check);
+  if(matches.length>1)reasons.push('DUPLICATE_EVIDENCE:'+key);
+  if(!matches.length){rows.push({...requirement,candidateSha,status:'NOT_RUN',verified:false});reasons.push('MISSING_EVIDENCE:'+key);continue;}
+  const row=matches[0];
+  const trusted=matches.length===1&&sha(row.candidateSha)&&sha(candidateSha)
+   &&row.candidateSha.toLowerCase()===candidateSha.toLowerCase()
+   &&row.verified===true&&proof(row.evidenceReference);
+  const status:ReleaseEvidenceStatus=row.status==='PASS'&&!trusted?'UNVERIFIED':row.status;
+  rows.push({...row,status});
+  if(status!=='PASS')reasons.push('EVIDENCE_NOT_PASS:'+key+':'+status);
+ }
+ for(const row of provided){if(!seen.has(row.stage+'/'+row.check))reasons.push('UNEXPECTED_EVIDENCE:'+row.stage+'/'+row.check);}
+ return {pass:reasons.length===0,reasons,rows};
+}

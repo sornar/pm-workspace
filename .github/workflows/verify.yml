@@ -29,19 +29,38 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm test
-      - run: npm --prefix integrations/smartkpi test
+      - id: unit
+        run: npm test
+      - id: kpi
+        run: npm --prefix integrations/smartkpi test
       - run: npm run lint
+        id: lint
       - run: npm run typecheck
+        id: typecheck
       - run: npm run build
-      - run: npm run test:postgres
-      - run: npx playwright test e2e/data-transfer.spec.ts --grep 'KPI CSV import' --repeat-each=10
-      - run: npm run test:e2e
+        id: build
+      - id: postgres
+        run: npm run test:postgres
+      - id: csv
+        run: npx playwright test e2e/data-transfer.spec.ts --grep 'KPI CSV import' --repeat-each=10
+      - id: e2e
+        run: npm run test:e2e
+      - name: Record CI receipt
+        if: always()
+        env:
+          UNIT_OUTCOME: ${{ steps.unit.outcome }}
+          KPI_OUTCOME: ${{ steps.kpi.outcome }}
+          LINT_OUTCOME: ${{ steps.lint.outcome }}
+          TYPECHECK_OUTCOME: ${{ steps.typecheck.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          POSTGRES_OUTCOME: ${{ steps.postgres.outcome }}
+          CSV_OUTCOME: ${{ steps.csv.outcome }}
+          E2E_OUTCOME: ${{ steps.e2e.outcome }}
+        run: node --experimental-strip-types scripts/write-ci-release-evidence.ts
       - uses: actions/upload-artifact@v4
-        if: failure()
+        if: always()
         with:
-          name: playwright-failure
-          path: |
-            test-results/
-            playwright-report/
-          retention-days: 7
+          name: ci-release-evidence
+          path: release-evidence.ci.json
+          if-no-files-found: error
+          retention-days: 14
