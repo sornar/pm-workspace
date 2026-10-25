@@ -1,9 +1,12 @@
-import {readFileSync} from 'node:fs';
+import {readFileSync,realpathSync,statSync} from 'node:fs';
+import {isAbsolute,relative,resolve,sep} from 'node:path';
+import {assembleTrustedReleaseEvidence} from '../server/release-evidence.ts';
+import {collectHostedCi,getHostedCiEvidence} from '../server/hosted-ci-provenance.ts';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {evaluateReleaseProvenance,evaluateReleaseEvidenceMatrix,REQUIRED_PM_UAT_DIMENSIONS,type ReleaseEvidenceRow,type ReleaseEvidenceStage} from '../src/domain/release-acceptance.ts';
+import {evaluateReleaseProvenance,evaluateReleaseEvidenceMatrix,MANDATORY_RELEASE_EVIDENCE,type ReleaseEvidenceRow} from '../src/domain/release-acceptance.ts';
 
-/** Read-only REL-01/REL-02 audit. Never writes to Git, the manifest, or production. */
+/** Read-only observations with enforced CD-04 exit status. --audit is diagnostic only. */
 type Entry={path:string;selected:boolean;bytes:number;sha256:string};
 type Manifest={
  source:{candidateCommitSha:string;candidateTreeSha:string};
@@ -14,10 +17,17 @@ type Manifest={
 const digest=(b:Buffer)=>createHash('sha256').update(b).digest('hex');
 const fail=(code:string):never=>{throw new Error(code);};
 
-function run():void {
+async function run():Promise<void> {
  // Both inputs are explicit: a clean checkout cannot silently inspect the old deployed snapshot.
- const [manifestPath,repo]=process.argv.slice(2);
- if(!manifestPath||!repo||process.argv.length!==4)fail('RELEASE_INPUTS_REQUIRED');
+ const [manifestPath,repo,...options]=process.argv.slice(2);
+ if(!manifestPath||!repo)fail('RELEASE_INPUTS_REQUIRED');
+ let audit=false,bundlePath:string|undefined,hostedPath:string|undefined;
+ for(let i=0;i<options.length;i++){
+  if(options[i]==='--audit'&&!audit)audit=true;
+  else if(options[i]==='--evidence'&&!bundlePath&&options[i+1]&&!options[i+1].startsWith('--'))bundlePath=options[++i];
+  else if(options[i]==='--hosted-ci'&&!hostedPath&&options[i+1]&&!options[i+1].startsWith('--'))hostedPath=options[++i];
+  else fail('RELEASE_OPTIONS_INVALID');
+ }
  const manifest:Manifest=(()=>{
   try{return JSON.parse(readFileSync(manifestPath,'utf8')) as Manifest;}
   catch(error){return fail(error instanceof SyntaxError?'MANIFEST_PARSE_FAILED':'MANIFEST_READ_FAILED');}
@@ -81,30 +91,58 @@ function run():void {
  if(selected.length!==manifest.selection.selectedFiles||excluded.length!==manifest.selection.excludedFiles)
   decision.reasons.push('MANIFEST_SELECTION_COUNT_MISMATCH');
  decision.pass=decision.reasons.length===0;
- const required:{stage:ReleaseEvidenceStage;check:string}[]=[
-  {stage:'LOCAL',check:'PROVENANCE'},{stage:'LOCAL',check:'UNIT'},{stage:'LOCAL',check:'TYPECHECK'},
-  {stage:'LOCAL',check:'BUILD'},{stage:'HOSTED_CI',check:'VERIFY'},
-  ...REQUIRED_PM_UAT_DIMENSIONS.map(check=>({stage:'PM_UAT' as const,check})),
-  {stage:'PRODUCTION',check:'ALIAS'},
- ];
+ const readJson=(path:string):unknown=>{
+  if(statSync(path).size>1024*1024)fail('EVIDENCE_FILE_TOO_LARGE');
+  return JSON.parse(readFileSync(path,'utf8')) as unknown;
+ };
+ let hostPolicy:unknown=null,bundle:unknown=null;
+ const trustFile=process.env.SMARTKPI_RELEASE_TRUST_FILE;
+ const within=(parent:string,child:string)=>{
+  const path=relative(parent,child);return path===''||(path!=='..'&&!path.startsWith('..'+sep)&&!isAbsolute(path));
+ };
+ try{
+  if(trustFile){
+   if(!isAbsolute(trustFile))fail('TRUST_FILE_MUST_BE_ABSOLUTE');
+   const realTrustFile=realpathSync(trustFile);
+   // A candidate/bundle must not appoint its own PM or verification authority.
+   if(within(realpathSync(resolve(repo)),realTrustFile)||within(realpathSync(process.cwd()),realTrustFile))
+    fail('TRUST_FILE_INSIDE_SOURCE_REJECTED');
+   if(bundlePath&&realTrustFile===realpathSync(bundlePath))fail('TRUST_FILE_IS_BUNDLE');
+   hostPolicy=readJson(realTrustFile);
+  }
+  if(bundlePath)bundle=readJson(bundlePath);
+ }catch(error){
+  const message=error instanceof Error?error.message:'';
+  fail(/^(TRUST_|EVIDENCE_FILE_)[A-Z_]+$/.test(message)?message:'EVIDENCE_INPUT_READ_OR_PARSE_FAILED');
+ }
+ const assembled=assembleTrustedReleaseEvidence(commit,bundle,hostPolicy);
+ const policy=hostPolicy&&typeof hostPolicy==='object'&&!Array.isArray(hostPolicy)
+  ?(hostPolicy as Record<string,unknown>).hostedCi:null;
+ let locator:unknown=null;
+ if(hostedPath){try{locator=readJson(hostedPath);}catch{fail('HOSTED_LOCATOR_READ_OR_PARSE_FAILED');}}
+ const hosted=await collectHostedCi(commit,policy,locator);
+ const hostedRow=getHostedCiEvidence(hosted);
  const supplied:ReleaseEvidenceRow[]=[{
   stage:'LOCAL',check:'PROVENANCE',candidateSha:commit,
   status:decision.pass?'PASS':'FAIL',verified:decision.pass,evidenceReference:decision.pass?'git:'+commit:undefined,
- }];
- const matrix=evaluateReleaseEvidenceMatrix(commit,supplied,required);
+ },...assembled.rows,...(hostedRow?[hostedRow]:[])];
+ const matrix=evaluateReleaseEvidenceMatrix(commit,supplied,MANDATORY_RELEASE_EVIDENCE);
+ const releaseReady=decision.pass&&assembled.pass&&hosted.pass&&matrix.pass;
  console.log(JSON.stringify({
-  schema:'smartkpi.rel01-rel02.readonly.v1',
+  schema:'smartkpi.release-verification.v3',mode:audit?'audit':'enforce',
   provenance:{...decision,gitCommitSha:commit,gitTreeSha:tree,selectedSourceSha256:actualSourceSha256,
    selectedCount:selected.length,verifiedCount:verified,excludedCount:excluded.length,
    excludedInTree,unmanifestedPaths:extras.length,dirtyCandidateRepository:dirty,
    // No raw file contents, private signature images, or credentials are emitted.
    mismatchedPathCount:mismatches.length},
-  evidenceMatrix:matrix,releaseReady:decision.pass&&matrix.pass,
+  trustedEvidence:{pass:assembled.pass,reasons:assembled.reasons,acceptedCount:assembled.rows.length},
+  hostedCi:hosted,
+  evidenceMatrix:matrix,releaseReady,
   note:'Local provenance does not establish hosted CI, signed PM UAT, or canonical Production approval.',
  }));
- if(!decision.pass)process.exitCode=1;
+ if(!decision.pass||(!audit&&!releaseReady))process.exitCode=1;
 }
-try{run();}catch(error){
+try{await run();}catch(error){
  console.error(JSON.stringify({status:'FAIL',code:error instanceof Error?error.message:'UNKNOWN_VERIFICATION_ERROR'}));
  process.exitCode=1;
 }

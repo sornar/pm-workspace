@@ -30,20 +30,28 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - id: unit
+        name: Verify UNIT
         run: npm test
       - id: kpi
+        name: Verify KPI
         run: npm --prefix integrations/smartkpi test
       - run: npm run lint
         id: lint
+        name: Verify LINT
       - run: npm run typecheck
         id: typecheck
+        name: Verify TYPECHECK
       - run: npm run build
         id: build
+        name: Verify BUILD
       - id: postgres
+        name: Verify POSTGRES
         run: npm run test:postgres
       - id: csv
+        name: Verify CSV_REPEAT
         run: npx playwright test e2e/data-transfer.spec.ts --grep 'KPI CSV import' --repeat-each=10
       - id: e2e
+        name: Verify E2E
         run: npm run test:e2e
       - name: Record CI receipt
         if: always()
@@ -60,7 +68,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ci-release-evidence
+          name: ci-release-evidence-attempt-${{ github.run_attempt }}
           path: release-evidence.ci.json
           if-no-files-found: error
           retention-days: 14

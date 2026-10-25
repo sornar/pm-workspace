@@ -49,7 +49,7 @@ export interface TrustedPmUatContext {
 }
 const proof=(value:unknown)=>typeof value==='string'&&value.trim().length>0&&value.length<=2000;
 const validSha=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{40}$/i.test(value);
-const signedTimestamp=(value:unknown)=>{
+export const signedTimestamp=(value:unknown)=>{
  if(typeof value!=='string')return false;
  const match=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(value);
  if(!match)return false;
@@ -148,12 +148,29 @@ export interface ReleaseEvidenceRow {
  verified:boolean;
  evidenceReference?:string;
 }
+
+export type ReleaseGate='G1'|'G2'|'G3'|'G4'|'G5';
+/** CD-04: release callers cannot supply a reduced mandatory set. This is policy, not evidence. */
+export const MANDATORY_RELEASE_EVIDENCE:readonly Readonly<{gate:ReleaseGate;stage:ReleaseEvidenceStage;check:string}>[]=Object.freeze([
+ {gate:'G1',stage:'LOCAL',check:'G1_SCOPE'},
+ {gate:'G2',stage:'LOCAL',check:'G2_MANUAL_PREVIEW_CONFIRM'},
+ {gate:'G3',stage:'LOCAL',check:'G3_UTF8_CSV'},
+ ...['PROVENANCE','UNIT','KPI','LINT','TYPECHECK','BUILD','POSTGRES','CSV_REPEAT','E2E','DEPENDENCIES']
+  .map(check=>({gate:'G4' as const,stage:'LOCAL' as const,check})),
+ {gate:'G4',stage:'HOSTED_CI',check:'VERIFY'},
+ ...REQUIRED_PM_UAT_DIMENSIONS.map(check=>({gate:'G4' as const,stage:'PM_UAT' as const,check})),
+ ...['ALIAS','LIVE_SOURCE','BUILD_ROOT','DB_COMPATIBILITY','ROLLBACK_SMOKE','EXACT_APPROVAL']
+  .map(check=>({gate:'G5' as const,stage:'PRODUCTION' as const,check})),
+].map(row=>Object.freeze(row)) as {gate:ReleaseGate;stage:ReleaseEvidenceStage;check:string}[]);
+
 export function evaluateReleaseEvidenceMatrix(
  candidateSha:string,
  provided:readonly ReleaseEvidenceRow[],
  required:readonly {stage:ReleaseEvidenceStage;check:string}[],
 ):{pass:boolean;reasons:string[];rows:ReleaseEvidenceRow[]} {
  const reasons:string[]=[],rows:ReleaseEvidenceRow[]=[],seen=new Set<string>();
+ if(!Array.isArray(required)||required.length===0)return {pass:false,reasons:['MANDATORY_EVIDENCE_SET_EMPTY'],rows};
+ if(!Array.isArray(provided))return {pass:false,reasons:['EVIDENCE_ROWS_INVALID'],rows};
  const sha=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{40}$/i.test(s);
  if(!sha(candidateSha))reasons.push('EVIDENCE_CANDIDATE_NOT_FROZEN');
  for(const requirement of required){

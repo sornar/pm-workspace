@@ -15,6 +15,8 @@
     "cutover": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/kpi-cutover.ts",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "release:evidence": "node --experimental-strip-types scripts/verify-release-evidence.ts",
+    "release:verify": "node --experimental-strip-types scripts/verify-release-evidence.ts",
+    "release:hosted-ci": "node --experimental-strip-types scripts/verify-hosted-ci.ts",
     "lint": "eslint \"src/**/*.{ts,tsx}\" \"server/**/*.ts\" \"tests/**/*.ts\" \"e2e/**/*.ts\" \"scripts/**/*.ts\" \"*.ts\"",
     "typecheck": "next typegen && tsc --noEmit",
     "db:migrate": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/migrate-to-postgres.ts",
