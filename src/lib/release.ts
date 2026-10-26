@@ -15,9 +15,9 @@ export interface ReleaseMetadata {
  releases:ReleaseNote[];
 }
 
-const current:ReleaseNote={
- version:manifest.version,
- date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+const platform:ReleaseNote={
+ version:'2.0.0',
+ date:null,
  th:[
   'สิทธิ์แบบ Workspace Admin, Team PM และ Team Member พร้อม Team-scoped access',
   'Project Team scope และ read model แบบ database-native สำหรับ Tasks, Actions, Search และ Portfolio',
@@ -34,6 +34,13 @@ const current:ReleaseNote={
  ]
 };
 
+const current:ReleaseNote={
+ version:manifest.version,
+ date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['Scheduled automation ยังคงตรวจสิทธิ์บนโดเมนของ production deployment','ตรวจสอบ migration ได้โดยไม่เปลี่ยน pending requests หรือสร้าง backup'],
+ en:['Scheduled automation remains authenticated across production deployment URLs','Migration validation leaves pending requests and backups unchanged']
+};
+
 const history:ReleaseNote[]=[
  {version:'1.5.0',date:'2026-09-19',th:['Workflow Automation พร้อมเงื่อนไข Due/Overdue/Action Center','Notification แบบส่วนตัวและ signed webhook outbox พร้อม retry/dead-letter','Automation ปิดไว้เป็นค่าเริ่มต้นและบริหารผ่าน Settings'],en:['Workflow Automation for due, overdue and Action Center conditions','Private notifications and a signed webhook outbox with retry/dead-letter handling','Automation rules are disabled by default and administered through Settings']},
  {version:'1.4.0',date:'2026-09-19',th:['Connected Outcomes เชื่อม KPI กับ Project และ Task แบบ explicit','Portfolio แสดงความเชื่อมโยงผลลัพธ์โดยไม่อนุมานจากชื่อหรือทีม','Search รวม KPI และ PM workspace โดยยังคงขอบเขตสิทธิ์'],en:['Connected Outcomes explicitly link KPI records to Projects and Tasks','Portfolio surfaces delivery relationships without inferring links from names or Teams','Search combines KPI and PM workspace results while preserving authorization boundaries']},
@@ -48,5 +55,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,...history]
+ releases:[current,platform,...history]
 };

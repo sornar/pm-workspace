@@ -17,8 +17,10 @@ export function loadConfig(args=process.argv.slice(2),env:Record<string,string|u
  const loopback=['localhost','127.0.0.1','[::1]'].includes(parsed.hostname);
  if(mode==='demo'&&!loopback)fail('CONFIG','โหมดสาธิตเปิดได้เฉพาะ loopback',503);
  if(!loopback&&parsed.protocol!=='https:')fail('CONFIG','การใช้งานจริงนอกเครื่องต้องใช้ HTTPS',503);
+ const cronHost=env.VERCEL==='1'?env.VERCEL_URL:undefined;
+ if(cronHost!==undefined&&!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.vercel\.app$/.test(cronHost))fail('CONFIG','VERCEL_URL must be an exact generated Vercel deployment hostname.',503);
  const port=Number(env.PORT??(parsed.port||'3000'));if(!Number.isInteger(port)||port<1||port>65535)fail('CONFIG','PORT ไม่ถูกต้อง',503);
- const config:Config={mode,origin,secret:env.SESSION_SECRET??(mode==='demo'?randomBytes(48).toString('base64url'):''),googleClientId:env.GOOGLE_CLIENT_ID??'',cronSecret:env.CRON_SECRET??'',integrationEncryptionKey:env.INTEGRATION_ENCRYPTION_KEY??'',port,hostname:mode==='demo'?'127.0.0.1':env.HOST??'127.0.0.1',demoPath:resolve(/* turbopackIgnore: true */ env.DEMO_DATA_PATH??'.data/demo.json'),workspaceScopeId:workspaceScope(env),serviceAccountEmail:env.GOOGLE_SERVICE_ACCOUNT_EMAIL??'',privateKey:env.GOOGLE_PRIVATE_KEY??'',googleDirectoryAdminEmail:env.GOOGLE_DIRECTORY_ADMIN_EMAIL??''};
+ const config:Config={mode,origin,secret:env.SESSION_SECRET??(mode==='demo'?randomBytes(48).toString('base64url'):''),googleClientId:env.GOOGLE_CLIENT_ID??'',cronSecret:env.CRON_SECRET??'',cronHost,integrationEncryptionKey:env.INTEGRATION_ENCRYPTION_KEY??'',port,hostname:mode==='demo'?'127.0.0.1':env.HOST??'127.0.0.1',demoPath:resolve(/* turbopackIgnore: true */ env.DEMO_DATA_PATH??'.data/demo.json'),workspaceScopeId:workspaceScope(env),serviceAccountEmail:env.GOOGLE_SERVICE_ACCOUNT_EMAIL??'',privateKey:env.GOOGLE_PRIVATE_KEY??'',googleDirectoryAdminEmail:env.GOOGLE_DIRECTORY_ADMIN_EMAIL??''};
  if(mode==='google'){
   const required:Record<string,string>={SESSION_SECRET:config.secret,GOOGLE_CLIENT_ID:config.googleClientId,WORKSPACE_SCOPE_ID:config.workspaceScopeId,INTEGRATION_ENCRYPTION_KEY:config.integrationEncryptionKey??'',...(env.VERCEL?{CRON_SECRET:config.cronSecret??''}:{})};
   const missing=Object.keys(required).filter(k=>!required[k]);if(missing.length)fail('CONFIG',`ยังขาดค่าตั้งค่า: ${missing.join(', ')}`,503);

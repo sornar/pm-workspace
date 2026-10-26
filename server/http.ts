@@ -44,7 +44,7 @@ import {serveKpiAsset} from './kpi-assets.ts';
 import {DemoKpiStore,type KpiStore} from './kpi-store.ts';
 import {kpiPage} from './kpi-read.ts';
 import {KpiService,versioned} from './kpi-protocol.ts';
-export interface ApiConfig {workspaceId?:string;mode:'demo'|'google';origin:string;secret:string;googleClientId:string;cronSecret?:string;integrationEncryptionKey?:string;}
+export interface ApiConfig {workspaceId?:string;mode:'demo'|'google';origin:string;secret:string;googleClientId:string;cronSecret?:string;cronHost?:string;integrationEncryptionKey?:string;}
 const SESSION='pm_session',CHALLENGE='pm_challenge';
 function cookies(req:IncomingMessage):Record<string,string>{
  const result:Record<string,string>={};for(const item of (req.headers.cookie??'').split(';')){const i=item.indexOf('=');if(i>0)result[item.slice(0,i).trim()]=item.slice(i+1).trim();}return result;
@@ -87,9 +87,11 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
   const secure=new URL(config.origin).protocol==='https:';
   try{
-   // Never trust an arbitrary Host or a forwarded origin to authorize a mutation.
-   if(req.headers.host!==new URL(config.origin).host)fail('ORIGIN','โดเมนไม่ตรงกับ APP_URL',403);
+   // Only the two internal cron routes accept the provider's exact deployment hostname.
    const method=req.method??'GET',path=url.pathname;
+   const cronRoute=(method==='GET'||method==='POST')&&(path==='/api/internal/automation/tick'||path==='/api/internal/provisioning/google-groups/sync');
+   const cronHost=cronRoute&&config.cronHost!==undefined&&req.headers.host===config.cronHost;
+   if(req.headers.host!==new URL(config.origin).host&&!cronHost)fail('ORIGIN','โดเมนไม่ตรงกับ APP_URL',403);
    if(path==='/api/internal/automation/tick'&&(method==='GET'||method==='POST')){
     strictQuery(url,[],'Invalid query parameter.');
     if(req.headers.origin||req.headers['sec-fetch-site']==='cross-site')fail('FORBIDDEN','Internal automation endpoint does not accept browser-origin requests.',403);
