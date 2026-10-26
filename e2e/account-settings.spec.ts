@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import manifest from '../package.json' with {type:'json'};
 test('signup is visible and account timestamps, language preference and version are available',async({page})=>{
  await page.goto('/settings');
  await expect(page.getByRole('button',{name:'สมัครสมาชิก',exact:true})).toBeVisible();
@@ -16,7 +17,7 @@ test('signup is visible and account timestamps, language preference and version 
  await expect(member).toContainText('Last login');
  const about=page.getByRole('region',{name:'About',exact:true});
  await expect(about).toContainText('Changelog');
- await expect(page.getByTestId('app-version')).toHaveText('2.0.0');
+ await expect(page.getByTestId('app-version')).toHaveText(manifest.version);
  await expect(about).toContainText('Production persistence on Supabase PostgreSQL');
  await expect(page.getByRole('heading',{name:'Data storage',exact:true}).locator('..')).toContainText('Local demo data');
  await page.reload();await expect(page.getByRole('heading',{name:'Workspace settings',exact:true})).toBeVisible();

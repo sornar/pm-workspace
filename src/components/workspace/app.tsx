@@ -129,7 +129,7 @@ export function WorkspaceApp(){
  async function openEditorFromDetail(value:string){try{if(!data)await loadAggregate();setEditor(value);setSelected(null);clearTaskParam();}catch(e){setError(e instanceof Error?e.message:'Could not load workspace');}}
  function openTask(id:string){
   // Task drawers on task surfaces are scoped by URL identity so list opens and deep links share one read path.
-  if(path==='/'||path==='/tasks'||path==='/mine'||path==='/reviews'){const url=new URL(window.location.href);url.searchParams.set('task',id);window.history.pushState(null,'',url.pathname+url.search+url.hash);}
+  if(path==='/'||path==='/tasks'||path==='/mine'||path==='/reviews'){const url=new URL(window.location.href);url.searchParams.set('task',id);window.history.pushState(null,'',url.pathname+url.search+url.hash);return;}
   setSelected(id);
  }
  if(booting)return <div className="app-loading"><span className="brand-mark"/><p>{tr("กำลังเปิดพื้นที่ทำงาน…")}</p></div>;

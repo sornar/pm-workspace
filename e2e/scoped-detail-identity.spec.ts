@@ -3,6 +3,7 @@ import type {TaskDetailPage} from '../src/domain/task-detail-view';
 
 // Local demo only: hold a scoped detail read to expose cross-task state ownership.
 test('switching from a direct scoped detail to a list task does not reuse the previous scope or aggregate',async({page})=>{
+ const cdp=await page.context().newCDPSession(page);await cdp.send('Emulation.setCPUThrottlingRate',{rate:3});
  await page.addInitScript(()=>localStorage.setItem('pm-language','en'));
  await page.goto('/tasks');
  await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
@@ -51,4 +52,17 @@ test('fresh shared-data navigation does not reload the aggregate but explicit Re
  const reloaded=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/data'&&response.ok());
  await refresh.click();await reloaded;
  await expect(refresh).toBeEnabled();expect(reads).toBe(1);
+});
+
+test('creating from the task table still opens the saved task drawer',async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('pm-language','th'));
+ await page.goto('/tasks');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await page.getByRole('button',{name:'สร้างงาน',exact:true}).first().click();
+ const editor=page.getByRole('dialog',{name:'สร้างงานใหม่',exact:true}),title='Saved table task '+Date.now();
+ await editor.getByLabel('ชื่องาน *').fill(title);await editor.getByLabel('Work Type').selectOption('BAU');await editor.getByLabel('Estimate hours').fill('8');
+ await editor.getByRole('button',{name:'สร้างงาน',exact:true}).click();
+ await expect(editor).not.toBeVisible();
+ const drawer=page.getByRole('dialog',{name:'รายละเอียดงาน',exact:true});
+ await expect(drawer.locator('.detail-title')).toHaveText(title);
+ await page.keyboard.press('Escape');await expect(drawer).toHaveCount(0);
 });
