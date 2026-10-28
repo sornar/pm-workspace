@@ -50,6 +50,8 @@ Policy shape (no real member/key is supplied in the source):
 }
 ```
 
+Each authority must use a distinct Ed25519 public key. The verifier compares normalized public-key material, so different PEM formatting or a different key ID cannot make the same key into another authority. Reusing a key for separate members or check grants is rejected as `TRUST_KEY_DUPLICATE`; assign the checks for one key in a single authority entry. Distinct keys may still be assigned to the same member for rotation.
+
 Bundle: `{schema:"smartkpi.release-bundle.v1",receipts:[{keyId,payload,signature}]}`. Each payload is the exact UTF-8 JSON string signed with Ed25519; signature is canonical Base64 of its 64 signature bytes. Verify the original bytes before parsing claims. No canonicalization, caller-provided verified flag or embedded public key can replace verification.
 
 Every signed payload has schema `smartkpi.release-receipt.v1`, candidateSha, issuedAt (valid calendar timestamp with timezone), evidenceReference, and one kind:

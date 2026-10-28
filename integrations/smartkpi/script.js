@@ -158,7 +158,6 @@ function clearProtectedState() {
     const detailContent = document.getElementById('detailContent');
     const loginPassword = document.getElementById('loginPassword');
     const passwordToggle = document.getElementById('loginPasswordToggle');
-    const appStatus = document.getElementById('appStatus');
     if (importInput) importInput.value = '';
     if (detailContent) detailContent.textContent = '';
     if (loginPassword) {
@@ -170,11 +169,8 @@ function clearProtectedState() {
         passwordToggle.setAttribute('aria-label', 'Show password');
         passwordToggle.setAttribute('aria-pressed', 'false');
     }
-    if (appStatus) {
-        appStatus.hidden = true;
-        appStatus.textContent = '';
-        delete appStatus.dataset.type;
-    }
+    clearAppStatus();
+    window.PmKpiStatus?.reset();
     ['kpiModal', 'deleteModal', 'detailModal'].forEach(id => {
         const modal = document.getElementById(id);
         modal?.classList.remove('active');
@@ -226,6 +222,7 @@ function bindDashboardHandlers() {
         document.getElementById('importFileInput').click();
     });
     document.getElementById('importFileInput').addEventListener('change', handleImportFile);
+    document.getElementById('appStatusDismiss').addEventListener('click', dismissAppStatus);
     document.getElementById('exportCsvBtn').addEventListener('click', exportKpisAsCsv);
 
     document.getElementById('templateCsvBtn').addEventListener('click',()=>{
@@ -1869,19 +1866,119 @@ function clearFormFeedback() {
     feedback.classList.remove('is-visible');
 }
 
+const pendingAppErrors = [];
+let modalStatusFocusOrigin = null;
+let modalStatusObserver = null;
+let modalObservedButton = null;
+let modalObservedPanel = null;
+let modalObservedMessage = null;
+
+function watchModalHostStatus(button, panel, message) {
+    if (button === modalObservedButton && panel === modalObservedPanel && message === modalObservedMessage) return;
+    modalStatusObserver?.disconnect();
+    if (modalObservedMessage) window.PmKpiStatus?.reportModalVisibility(modalObservedMessage, false);
+    modalStatusObserver = null;
+    modalObservedButton = button;
+    modalObservedPanel = panel;
+    modalObservedMessage = message;
+    if (!button || !message || typeof IntersectionObserver !== 'function') return;
+    modalStatusObserver = new IntersectionObserver(entries => {
+        if (button !== modalObservedButton || panel !== modalObservedPanel || message !== modalObservedMessage) return;
+        const entry = entries.find(item => item.target === button);
+        if (entry) window.PmKpiStatus?.reportModalVisibility(message, entry.isIntersecting && entry.intersectionRatio >= 0.99);
+    }, {threshold:[0, 0.99, 1]});
+    modalStatusObserver.observe(button);
+}
+
+function syncModalStatus() {
+    const dialog = [...document.querySelectorAll('dialog[open]')].at(-1) || getActiveModal();
+    const panel = dialog?.matches('dialog') ? dialog : dialog?.querySelector('.modal-content');
+    const hostMessage = window.PmKpiStatus?.currentError || null;
+    const message = hostMessage || pendingAppErrors[0] || null;
+    let notice = document.getElementById('modalHostErrorStatus');
+    if (!panel || !message) {
+        watchModalHostStatus(null, null, null);
+        if (notice) {
+            const hadFocus = notice.contains(document.activeElement);
+            const oldDialog = notice.closest('dialog, [role="dialog"]');
+            const previous = modalStatusFocusOrigin;
+            notice.remove();
+            if (hadFocus && oldDialog && (oldDialog.open || oldDialog.classList.contains('active'))) {
+                const fallback = getFocusableElements(oldDialog)[0];
+                const target = previous?.isConnected && oldDialog.contains(previous) && !previous.disabled ? previous : fallback;
+                target?.focus({preventScroll:true});
+            }
+        }
+        return;
+    }
+    if (!notice) {
+        notice = document.createElement('div');
+        notice.id = 'modalHostErrorStatus';
+        notice.className = 'modal-host-status';
+        const text = document.createElement('span');
+        text.className = 'modal-host-status__message';
+        text.setAttribute('role', 'status');
+        text.setAttribute('aria-live', 'polite');
+        text.setAttribute('aria-atomic', 'true');
+        text.tabIndex = 0;
+        const dismiss = document.createElement('button');
+        dismiss.id = 'modalHostErrorDismiss';
+        dismiss.type = 'button';
+        dismiss.className = 'modal-host-status__dismiss';
+        dismiss.textContent = '×';
+        dismiss.addEventListener('focus', event => { if (event.relatedTarget instanceof HTMLElement) modalStatusFocusOrigin = event.relatedTarget; });
+        dismiss.addEventListener('click', () => {
+            if (notice.dataset.source === 'host') window.PmKpiStatus?.dismiss(notice.dataset.message);
+            else if (pendingAppErrors[0] === notice.dataset.message) dismissAppStatus();
+        });
+        notice.append(text, dismiss);
+    }
+    notice.dataset.source = hostMessage ? 'host' : 'local';
+    notice.dataset.message = message;
+    notice.querySelector('.modal-host-status__message').textContent = message;
+    notice.querySelector('button').setAttribute('aria-label', kpiText('Dismiss error message'));
+    if (notice.parentElement !== panel) panel.insertBefore(notice, panel.children[1] || null);
+    watchModalHostStatus(notice.querySelector('button'), panel, hostMessage);
+}
+
+function clearAppStatus() {
+    pendingAppErrors.length = 0;
+    const status = document.getElementById('appStatus');
+    if (!status) return;
+    window.clearTimeout(showAppStatus.timeoutId);
+    status.hidden = true;
+    document.getElementById('appStatusMessage').textContent = '';
+    document.getElementById('appStatusDismiss').hidden = true;
+    delete status.dataset.type;
+    syncModalStatus();
+}
+
+function dismissAppStatus() {
+    pendingAppErrors.shift();
+    if (pendingAppErrors.length) {
+        document.getElementById('appStatusMessage').textContent = pendingAppErrors[0];
+        syncModalStatus();
+        return;
+    }
+    clearAppStatus();
+}
+
 function showAppStatus(message, type = 'info') {
     const status = document.getElementById('appStatus');
     if (!status) return;
-    status.textContent = message;
+    if (type === 'error' && window.PmKpiStatus?.showError(message)) {
+        if (status.dataset.type !== 'error') clearAppStatus();
+        return;
+    }
+    if (!status.hidden && status.dataset.type === 'error' && type !== 'error') return;
+    window.clearTimeout(showAppStatus.timeoutId);
+    if (type === 'error' && !pendingAppErrors.includes(message)) pendingAppErrors.push(message);
+    document.getElementById('appStatusMessage').textContent = type === 'error' ? pendingAppErrors[0] : message;
+    document.getElementById('appStatusDismiss').hidden = type !== 'error';
     status.hidden = false;
     status.dataset.type = type;
-
-    window.clearTimeout(showAppStatus.timeoutId);
-    showAppStatus.timeoutId = window.setTimeout(() => {
-        status.hidden = true;
-        status.textContent = '';
-        delete status.dataset.type;
-    }, 5200);
+    if (type === 'error') syncModalStatus();
+    if (type !== 'error') showAppStatus.timeoutId = window.setTimeout(clearAppStatus, 5200);
 }
 
 function getActiveModal() {
@@ -1889,6 +1986,11 @@ function getActiveModal() {
 }
 
 function handleGlobalKeydown(event) {
+    const nativeDialog = [...document.querySelectorAll('dialog[open]')].at(-1);
+    if (nativeDialog) {
+        if (event.key === 'Tab') trapModalFocus(event, nativeDialog);
+        return;
+    }
     const activeModal = getActiveModal();
     if (activeModal) {
         if (event.key === 'Escape') {
@@ -1932,6 +2034,7 @@ function openModalElement(modalElement) {
     setPageInert(true);
     modalElement.classList.add('active');
     modalElement.setAttribute('aria-hidden', 'false');
+    syncModalStatus();
     focusFirstModalControl(modalElement);
 }
 
@@ -1939,6 +2042,7 @@ function closeModalElement(modalElement) {
     if (!modalElement) return;
     modalElement.classList.remove('active');
     modalElement.setAttribute('aria-hidden', 'true');
+    syncModalStatus();
     if (!getActiveModal()) {
         setPageInert(false);
     }

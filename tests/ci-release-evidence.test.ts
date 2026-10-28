@@ -4,6 +4,7 @@ import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {assertCiArtifactAllowlist} from './ci-artifact-policy.ts';
 
 const script=resolve('scripts/write-ci-release-evidence.ts');
 function gitFixture(dir:string){
@@ -53,11 +54,7 @@ test('REL-02 CI receipt does not trust missing SHA or missing test outcomes',()=
 });
 
 test('REL-02 CI artifact retention uses only the reviewed JSON receipt, never broad browser traces',()=>{
- const workflow=readFileSync(resolve('.github/workflows/verify.yml'),'utf8');
- assert.match(workflow,/name: ci-release-evidence/);
- assert.match(workflow,/path: release-evidence\.ci\.json/);
- assert.match(workflow,/if: always\(\)/);
- assert.doesNotMatch(workflow,/playwright-report\/|test-results\/|\.data\//);
+ assertCiArtifactAllowlist(resolve('.github/workflows'));
 });
 
 test('CD-03 CI receipt records repository/attempt/PR merge context without treating local generation as hosted proof',()=>{

@@ -28,9 +28,13 @@ The two existing E2E files add G3 tests for direct/iframe rejection and valid re
 
 Evidence is recorded outside product source under `.data/g3-utf8-work-20261024`. Test definitions are not a PASS claim: consult the actual terminal receipts and delivery report. Full-suite tests that create temporary Git repositories/commits or require a new Git boundary are NOT RUN under this package's explicit prohibition of protected Git operations. No assertions are weakened and no Git boundary is created to hide that limitation.
 
-## Existing iframe presentation limitation
+## Iframe error status follow-up
 
-The unchanged KPI `.app-status` is fixed 24px above the bottom of its auto-sized iframe, not the first visible host-page viewport; it also retains its existing 5.2-second dismissal timer. Browser checks verify the text is readable and horizontally contained after real host-page `Control+End` navigation, and verify keyboard file selection, retry and correlation. This is not a claim of immediate on-screen error placement. Thai mobile direct/iframe screenshots are saved with local synthetic test evidence. Changing toast positioning/timing requires a separate scope covering iframe CSS/behavior; this package does not alter it or waive PM mobile acceptance.
+The separately approved local follow-up displays iframe errors in the host viewport, including when the iframe itself is outside it. The host accepts status messages only from the same-origin current iframe. Distinct errors are shown in arrival order, each until its localized dismiss button is activated; a repeated identical pending message is combined with the existing one, and non-error status messages do not dismiss errors. When a KPI dialog is open, the current message and a synchronized dismiss control also appear inside the dialog, keeping keyboard focus within the modal. When that control is fully visible in the top-level viewport, the duplicate host notice is hidden so it cannot cover the dialog; the host notice returns if the control leaves the viewport. Long notices are height-bounded and their text can be scrolled with the keyboard. The status uses a polite live region and keyboard-operable controls. Access reset or leaving the KPI page clears the host state.
+
+The host advertises this status capability through the existing same-origin handshake. With an older host that does not advertise it, the iframe queues local, dismissible persistent errors using the same ordering and duplicate handling; that fallback remains constrained by the iframe's visible area. Success, warning and informational iframe statuses keep their existing 5.2-second timer. CSV parsing, preview/confirm, request-ID correlation, and authorization behavior remain unchanged.
+
+The original 24 October G3 encoding delivery only verified its toast after scrolling to the iframe bottom. The follow-up is a new local candidate; it does not retroactively change that historical result or establish Hosted CI, physical-device PM UAT, or Production acceptance.
 
 ## Release limits
 

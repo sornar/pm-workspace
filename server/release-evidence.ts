@@ -36,6 +36,7 @@ export function assembleTrustedReleaseEvidence(
   ||!text(hostPolicy.accountablePmMemberId)||!Array.isArray(hostPolicy.authorities)||!hostPolicy.authorities.length)
   return reject('TRUST_POLICY_INVALID');
  const authorities=new Map<string,{memberId:string;publicKey:ReturnType<typeof createPublicKey>;checks:Set<string>}>();
+ const publicKeys=new Set<string>();
  try{
   for(const authority of hostPolicy.authorities){
    if(!record(authority)||!text(authority.keyId)||!text(authority.memberId)||!text(authority.publicKeyPem)
@@ -45,6 +46,9 @@ export function assembleTrustedReleaseEvidence(
     return reject('TRUST_AUTHORITY_INVALID');
    const publicKey=createPublicKey(authority.publicKeyPem);
    if(publicKey.asymmetricKeyType!=='ed25519')return reject('TRUST_KEY_ALGORITHM_UNSUPPORTED');
+   const publicKeyIdentity=publicKey.export({type:'spki',format:'der'}).toString('base64');
+   if(publicKeys.has(publicKeyIdentity))return reject('TRUST_KEY_DUPLICATE');
+   publicKeys.add(publicKeyIdentity);
    authorities.set(authority.keyId,{memberId:authority.memberId,publicKey,checks:new Set(authority.checks as string[])});
   }
  }catch{return reject('TRUST_KEY_INVALID');}

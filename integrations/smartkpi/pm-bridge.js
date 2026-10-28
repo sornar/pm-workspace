@@ -1,5 +1,7 @@
 // Two-way handshake: either document may install its message listener first.
 let fileBridgeReady=false;
+let errorStatusReady=false;
+let hostErrorMessage=null;
 const pendingImports=new Map();
 const KPI_TRANSLATIONS={th:{'Team KPI Tracking':'ติดตาม KPI ทีม','Add KPI':'เพิ่ม KPI'}};
 Object.assign(KPI_TRANSLATIONS.th,{'Manage Users':'จัดการผู้ใช้','Import File':'นำเข้าไฟล์','Imports & recovery':'นำเข้าและกู้คืน','Export CSV':'ส่งออก CSV','CSV template':'เทมเพลต CSV','Dashboard Summary':'สรุปแดชบอร์ด','Total KPIs':'KPI ทั้งหมด','On-track KPIs':'KPI ตามเป้า','At-risk KPIs':'KPI เสี่ยง'});
@@ -9,7 +11,7 @@ Object.assign(KPI_TRANSLATIONS.th,{'Completed':'สำเร็จ','On-track':'
 Object.assign(KPI_TRANSLATIONS.th,{'Search KPI records':'ค้นหารายการ KPI','Filter by year':'กรองตามปี','Filter by team':'กรองตามทีม','Filter by workstream':'กรองตามกลุ่มงาน','Filter by owner':'กรองตามผู้รับผิดชอบ','Filter by status':'กรองตามสถานะ'});
 Object.assign(KPI_TRANSLATIONS.th,{'Search KPI name, owner, team, or workstream...':'ค้นหาชื่อ KPI ผู้รับผิดชอบ ทีม หรือกลุ่มงาน...','Fill in all required fields marked with an asterisk before saving.':'กรอกข้อมูลที่จำเป็นซึ่งมีเครื่องหมายดอกจันให้ครบก่อนบันทึก','Target must be a valid number.':'Target ต้องเป็นตัวเลขที่ถูกต้อง','Actual must be a valid number.':'Actual ต้องเป็นตัวเลขที่ถูกต้อง'});
 Object.assign(KPI_TRANSLATIONS.th,{'End date must be the same as or later than the start date.':'วันที่สิ้นสุดต้องตรงกับหรืออยู่หลังวันที่เริ่มต้น','Select a rating from 1 to 5.':'เลือกคะแนนตั้งแต่ 1 ถึง 5','Your PM Workspace access has changed. Refresh the page.':'สิทธิ์ PM Workspace มีการเปลี่ยนแปลง กรุณารีเฟรชหน้า','Keep the rating ranges in ascending order: Rating 2 < Rating 3 < Rating 4 < Rating 5.':'กำหนดช่วงคะแนนให้เรียงจากน้อยไปมาก: Rating 2 < Rating 3 < Rating 4 < Rating 5','Add a short justification when the final rating differs from the rating guide.':'ระบุเหตุผลสั้น ๆ เมื่อคะแนนสุดท้ายต่างจากเกณฑ์แนะนำ'});
-Object.assign(KPI_TRANSLATIONS.th,{'KPI Name *':'ชื่อ KPI *','Owner *':'ผู้รับผิดชอบ *','Team *':'ทีม *','Workstream':'กลุ่มงาน','Department':'หน่วยงาน','Target *':'เป้าหมาย *','Actual *':'ผลจริง *','Last Year Result':'ผลปีก่อน','Unit *':'หน่วย *','Start Date *':'วันที่เริ่มต้น *','End Date *':'วันที่สิ้นสุด *','Remark':'หมายเหตุ','Close KPI form':'ปิดฟอร์ม KPI'});
+Object.assign(KPI_TRANSLATIONS.th,{'KPI Name *':'ชื่อ KPI *','Owner *':'ผู้รับผิดชอบ *','Team *':'ทีม *','Workstream':'กลุ่มงาน','Department':'หน่วยงาน','Target *':'เป้าหมาย *','Actual *':'ผลจริง *','Last Year Result':'ผลปีก่อน','Unit *':'หน่วย *','Start Date *':'วันที่เริ่มต้น *','End Date *':'วันที่สิ้นสุด *','Remark':'หมายเหตุ','Close KPI form':'ปิดฟอร์ม KPI','Dismiss error message':'ปิดข้อความแจ้งข้อผิดพลาด'});
 let kpiLanguage='en';
 function kpiTranslate(value){return KPI_TRANSLATIONS[kpiLanguage]?.[value]??value;}
 const KPI_STATIC_TEXT=[
@@ -20,6 +22,8 @@ const KPI_STATIC_TEXT=[
 KPI_STATIC_TEXT.push(...[['kpiName','KPI Name *'],['kpiOwner','Owner *'],['kpiTeam','Team *'],['kpiWorkstream','Workstream'],['kpiDepartment','Department'],['kpiTarget','Target *'],['kpiActual','Actual *'],['kpiLastYearResult','Last Year Result'],['kpiUnit','Unit *'],['kpiStartDate','Start Date *'],['kpiEndDate','End Date *'],['kpiRemark','Remark']].map(([id,key])=>[`label[for="${id}"]`,key]));
 const KPI_STATIC_ATTRIBUTES=[
  ['#closeModalBtn','aria-label','Close KPI form'],
+ ['#appStatusDismiss','aria-label','Dismiss error message'],
+ ['#modalHostErrorDismiss','aria-label','Dismiss error message'],
  ['#searchInput','placeholder','Search KPI name, owner, team, or workstream...'],['#searchInput','aria-label','Search KPI records'],['.density-toggle','aria-label','Row density'],['.table-responsive','aria-label','KPI records table'],['#activeFilterChips','aria-label','Active filters']
 ];
 function applyKpiLocale(language){
@@ -30,6 +34,13 @@ function applyKpiLocale(language){
  for(const selector of ['#modalTitle','#formFeedback']){const element=document.querySelector(selector),key=element?.dataset?.kpiI18n;if(key)element.textContent=kpiTranslate(key);}
 }
 window.PmKpiLocale={get language(){return kpiLanguage;},t:kpiTranslate,apply:applyKpiLocale};
+window.PmKpiStatus={
+ get currentError(){return hostErrorMessage;},
+ showError(message){if(!errorStatusReady||typeof message!=='string'||!message.trim())return false;parent.postMessage({type:'pm-kpi-status-error',message},location.origin);return true;},
+ dismiss(message){if(!errorStatusReady||typeof message!=='string'||message!==hostErrorMessage)return false;parent.postMessage({type:'pm-kpi-status-dismiss',message},location.origin);return true;},
+ reportModalVisibility(message,visible){if(!errorStatusReady||typeof message!=='string'||message!==hostErrorMessage||typeof visible!=='boolean')return false;parent.postMessage({type:'pm-kpi-status-in-dialog',message,visible},location.origin);return true;},
+ reset(){hostErrorMessage=null;window.syncModalStatus?.();if(errorStatusReady)parent.postMessage({type:'pm-kpi-status-reset'},location.origin);},
+};
 function setFileBridgeReady(){if(fileBridgeReady)return;fileBridgeReady=true;document.documentElement.dataset.fileBridge='ready';document.getElementById('importFileInput').disabled=false;}
 window.PmKpiFiles={parse(file){return new Promise((resolve,reject)=>{
  if(!fileBridgeReady){reject(new Error('File import is still connecting. Please try again.'));return;}
@@ -41,7 +52,12 @@ window.PmKpiFiles={parse(file){return new Promise((resolve,reject)=>{
 window.addEventListener('message',event=>{
  if(event.origin!==location.origin||event.source!==parent)return;
  if(event.data?.type==='pm-kpi-locale'){applyKpiLocale(event.data.language);return;}
- if(event.data?.type==='pm-kpi-host-ready'){setFileBridgeReady();return;}
+ if(event.data?.type==='pm-kpi-host-ready'){errorStatusReady=event.data.errorStatus===true;if(!errorStatusReady){hostErrorMessage=null;window.syncModalStatus?.();}setFileBridgeReady();return;}
+ if(event.data?.type==='pm-kpi-status-current'){
+  const message=event.data.message;
+  if(errorStatusReady&&(message===null||(typeof message==='string'&&message.trim()&&message.length<=2048))){hostErrorMessage=message;window.syncModalStatus?.();}
+  return;
+ }
  if(event.data?.type!=='pm-kpi-import-parsed')return;
  const pending=pendingImports.get(event.data.requestId);if(!pending)return;
  pendingImports.delete(event.data.requestId);clearTimeout(pending.timer);

@@ -51,6 +51,10 @@ PR metadata is read again to reject head/base/merge movement during collection. 
 
 The workflow keeps its existing commands/security permissions/JSON-only upload but adds stable Verify CHECK labels and an attempt-specific artifact name. The writer checks actual Git HEAD equals GITHUB_SHA and tracked source is unchanged, then records repository ID, run attempt and PR head/base/merge context. It never treats local generation as host attestation, exports arbitrary environment variables, signs PM UAT or approves Production. Unsupported/missing metadata fails closed. An artifact from the old v1 writer is not accepted as v2.
 
+The writer also requires a stable, nonempty tracked index with only ordinary `H` entries before and after its diff check, and rechecks HEAD. An `assume-unchanged` or `skip-worktree` flag is rejected even when the file currently appears clean; sparse checkouts are therefore unsupported for this receipt. This is a point-in-time check, not protection against a hostile concurrent process on the runner. The changed writer requires a newly reviewed writer digest in the separately controlled host policy before any release use; this local change does not enroll or update that policy.
+
+The writer additionally reads every tracked regular file and compares its bytes with the frozen commit's raw Git blobs, with bounded Git output and file reads. This detects changes hidden by cached timestamps or file sizes. Tracked symlink entries, submodules, unsupported paths, paths escaping the worktree, missing files and transformed checkout bytes fail closed; a checkout that rewrites line endings is therefore unsupported for this receipt. Git replacement objects are disabled for the blob observation. The comparison remains a point-in-time observation on the trusted runner.
+
 Signing still does not replace host verification: generic HOSTED_CI rows are rejected even with a valid CD-04 authority signature. Only collectHostedCi can create the private runtime capability consumed by getHostedCiEvidence; JSON serialization loses it. Other CD-04 signed lint/UAT/G1-G3/G5 rules remain in force.
 
 ## Transport and operational limits
@@ -58,6 +62,18 @@ Signing still does not replace host verification: generic HOSTED_CI rows are rej
 Only GET to fixed https://api.github.com, manual redirect handling, no-cache requests, 15-second request deadlines, 1 MiB response/archive bounds and at most 1000 rows/10 pages per collection. API redirects are rejected. An artifact redirect may use HTTPS GitHub Actions/Azure blob storage; credentials are never forwarded, and further redirects are rejected. Unsupported host/CDN/encoding/permissions/rate-limit responses remain unverified with sanitized codes.
 
 The collector assumes the reviewed verifier, protected host policy, GitHub API/TLS and approved CI execution environment are trusted. It is an observation at a point in time, not a transaction locking GitHub against later reruns. Reverify before an actual authorized release. It cannot attest an unpublished candidate or manufacture a run.
+
+## SEC-01 artifact regression guard
+
+The existing CI receipt test now parses every `.yml`/`.yaml` workflow in `.github/workflows` and requires exactly one direct `actions/upload-artifact@v4` step: the reviewed `verify.yml` step with its attempt-specific name, `release-evidence.ci.json` path, error-on-missing setting and 14-day retention. It fails closed for an additional upload, a different or multiline path, unsupported actions or reusable workflows, malformed/duplicate keys, aliases, merge keys, unsupported YAML versions and oversized inputs. New actions or reusable workflows require an explicit review and a corresponding guard update.
+
+The parser is a pinned development dependency (`yaml`); it is not included in application runtime code. The guard concerns direct GitHub Actions steps and their configured paths. It does not inspect arbitrary shell commands, prove that the allowed JSON file contains no secrets, or replace the receipt writer's canary tests and CD-03's protected workflow/writer pins. It does not itself attest Hosted CI or Production.
+
+When `GITHUB_ACTIONS=true`, the guard accepts only the supported `push` and `pull_request` events, requires valid `GITHUB_SHA` and `GITHUB_WORKFLOW_SHA` to match the checked-out commit, and compares the set and raw bytes of direct workflow YAML files with the Git tree at that commit. Missing metadata, unavailable Git objects, added or removed workflow files, or byte differences fail closed; the comparison does not rely on Git's `assume-unchanged` index flag. Local parser fixtures run without a GitHub Actions context. Equality is deliberately strict: a checkout that transforms workflow bytes or an event for which GitHub reports a different workflow commit will fail, even if an operator believes it is benign. These GitHub-hosted push and PR behaviors still require independent Hosted CI verification before this candidate can be released.
+
+This check is a regression test inside the checked-out code, not an independent pre-execution policy. A workflow that checks out an older commit lacking the check, changes or skips the test, alters its environment, or runs a separate `always()` step can bypass or outlive it. CD-03's protected workflow digest and a separately controlled pre-execution policy remain distinct controls.
+
+A failing unit check makes the CI result fail, but it cannot stop another step in the same workflow that is explicitly configured to run after failure (for example, with `if: always()`). CD-03 checks the reviewed workflow digest after the run; it does not prevent an upload that has already occurred. Treat workflow review and secret protection before execution as separate controls.
 
 ## Validation and remaining gates
 

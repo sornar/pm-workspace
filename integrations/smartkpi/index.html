@@ -10,7 +10,10 @@
 </head>
 <body>
     <main id="authGate" class="auth-gate" aria-labelledby="authTitle"><section class="auth-panel"><h1 id="authTitle" tabindex="-1">Loading PM Workspace access</h1><p>Refresh PM Workspace if your session has expired or your access has changed.</p></section></main>
-    <div id="appStatus" class="app-status" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+    <div id="appStatus" class="app-status" hidden>
+        <span id="appStatusMessage" class="app-status__message" role="status" aria-live="polite" aria-atomic="true"></span>
+        <button type="button" id="appStatusDismiss" class="app-status__dismiss" aria-label="Dismiss error message" hidden><span aria-hidden="true">&times;</span></button>
+    </div>
     <div id="authenticatedApp" hidden inert>
     <div class="container">
         <!-- Header -->
