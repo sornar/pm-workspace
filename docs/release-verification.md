@@ -1,6 +1,6 @@
 # CD-04: enforced release verification
 
-Local development from commit d7fa10e4525079da2c423d38b8d6de7f18d420c7. This source copy is not a frozen or published candidate.
+The verifier originated in local development from commit d7fa10e4525079da2c423d38b8d6de7f18d420c7. Candidate identity comes from the supplied manifest and independently observed Git objects, not from this document.
 
 ## Commands
 
@@ -14,7 +14,7 @@ npm run release:verify -- <external-manifest.json> <clean-candidate-repo> --evid
 
 `--audit` is an explicit read-only diagnostic mode: exit 0 establishes provenance only. Its JSON says mode=audit and releaseReady remains false when release evidence is missing. It must never be used as a release approval command. Existing REL-01 provenance-only operators must opt into this diagnostic mode; default behavior intentionally changed.
 
-The executable does not deploy, approve, write Git, sign, enroll a key, fetch GitHub/Vercel, modify a database or change a scheduler.
+The executable reads Git locally and, with a usable hosted policy and locator, reads GitHub and the approved artifact storage redirect. It does not deploy, approve, write Git, sign, enroll a key, call Vercel, modify a database or change a scheduler.
 
 ## Mandatory registry
 
@@ -29,6 +29,8 @@ The frozen `MANDATORY_RELEASE_EVIDENCE` in src/domain/release-acceptance.ts is t
 | G5 | PRODUCTION: ALIAS, LIVE_SOURCE, BUILD_ROOT, DB_COMPATIBILITY, ROLLBACK_SMOKE, EXACT_APPROVAL |
 
 PROVENANCE is observed from raw Git blobs by the CLI. The lint/PM UAT policy functions retain their original semantics. The generic matrix rejects an empty mandatory set; it remains a reusable pure helper, while the CLI always supplies the full frozen registry.
+
+The candidate argument may be the checkout root or a directory within it; the verifier resolves the actual Git root before enumerating the full tree and enforcing the trust-file boundary. It compares each tracked regular file's actual worktree bytes with its raw Git blob, requires an index matching the tree with ordinary `H` entries, and checks that HEAD, tree and index observations remain stable. Missing, changed, escaping or unsupported files, special index flags, symlinks, submodules and transformed checkout bytes fail closed. These are point-in-time checks on a trusted host, not protection against a hostile concurrent process.
 
 ## Trust boundary and receipt contract
 
