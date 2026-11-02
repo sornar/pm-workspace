@@ -38,7 +38,10 @@ test('members draft templates but cannot publish; task-tree editor fits mobile',
  expect(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true);await page.screenshot({path:'.data/project-planning-mobile.png',fullPage:true});
  await dialog.getByRole('button',{name:'Save template',exact:true}).click();await expect(dialog).not.toBeVisible();await card(page,name).getByRole('button',{name:'Submit',exact:true}).click();await expect(card(page,name)).toContainText('Awaiting PM');await expect(page.getByRole('button',{name:'Publish',exact:true})).toHaveCount(0);
  const body=await(await page.request.get('/api/data')).json(),template=body.data.planning.templates.find((row:{title:string})=>row.title===name);
- const response=await page.request.post('/api/commands',{headers:{Origin:'http://localhost:3100','X-CSRF-Token':body.session.csrf},data:{requestId:crypto.randomUUID(),command:{type:'DECIDE_PROJECT_TEMPLATE',id:template.id,version:template.version,approved:true,reason:'Not authorized'}}});expect(response.status()).toBe(403);
+ const response=await page.request.post('/api/commands',{headers:{Origin:new URL(page.url()).origin,'X-CSRF-Token':body.session.csrf},data:{requestId:crypto.randomUUID(),command:{type:'DECIDE_PROJECT_TEMPLATE',id:template.id,version:template.version,approved:true,reason:'Not authorized'}}});expect(response.status()).toBe(403);
+ const forbiddenBody=await response.json();expect(forbiddenBody.error.code).toBe('FORBIDDEN');
+ const csrfResponse=await page.request.post('/api/commands',{headers:{Origin:'http://invalid.example','X-CSRF-Token':body.session.csrf},data:{requestId:crypto.randomUUID(),command:{type:'DECIDE_PROJECT_TEMPLATE',id:template.id,version:template.version,approved:true,reason:'Not authorized'}}});
+ expect(csrfResponse.status()).toBe(403);const csrfBody=await csrfResponse.json();expect(csrfBody.error.code).toBe('CSRF');expect(csrfBody.error.code).not.toBe('FORBIDDEN');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 

@@ -1,6 +1,12 @@
 import type {NextConfig} from 'next';
 
 const buildSha=process.env.VERCEL_GIT_COMMIT_SHA??'local';
+const rawDeploymentId=process.env.VERCEL_DEPLOYMENT_ID??'';
+const buildDeploymentId=/^dpl_[A-Za-z0-9]{1,128}$/.test(rawDeploymentId)?rawDeploymentId:'';
+const vercelEnvironment=process.env.VERCEL_ENV;
+const buildContext=vercelEnvironment==='preview'||vercelEnvironment==='production'
+ ? vercelEnvironment
+ : vercelEnvironment==='development'||process.env.NODE_ENV==='development'?'local':'unknown';
 const releasedAt=process.env.VERCEL_ENV==='production'
  ? new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())
  : '';
@@ -50,6 +56,8 @@ const config:NextConfig={
  outputFileTracingIncludes,
  env:{
   NEXT_PUBLIC_BUILD_SHA:buildSha,
+  NEXT_PUBLIC_BUILD_DEPLOYMENT_ID:buildDeploymentId,
+  NEXT_PUBLIC_BUILD_CONTEXT:buildContext,
   NEXT_PUBLIC_RELEASED_AT:releasedAt
  },
  async headers(){return [{source:'/:path*',headers:browserSecurityHeaders()}];}

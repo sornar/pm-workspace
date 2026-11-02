@@ -2,6 +2,7 @@ import {closeSync,fstatSync,lstatSync,openSync,readFileSync,readSync,realpathSyn
 import {isAbsolute,relative,resolve,sep} from 'node:path';
 import {assembleTrustedReleaseEvidence} from '../server/release-evidence.ts';
 import {collectHostedCi,getHostedCiEvidence} from '../server/hosted-ci-provenance.ts';
+import {collectProductionObservation} from '../server/production-observation.ts';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {evaluateReleaseProvenance,evaluateReleaseEvidenceMatrix,MANDATORY_RELEASE_EVIDENCE,type ReleaseEvidenceRow} from '../src/domain/release-acceptance.ts';
@@ -60,6 +61,7 @@ function indexMatchesTree(value:Buffer,tree:Map<string,{mode:string;oid:string}>
 }
 
 async function run():Promise<void> {
+ const verificationStartedMs=Date.now();
  // Both inputs are explicit: a clean checkout cannot silently inspect the old deployed snapshot.
  const [manifestPath,repo,...options]=process.argv.slice(2);
  if(!manifestPath||!repo)fail('RELEASE_INPUTS_REQUIRED');
@@ -176,19 +178,20 @@ async function run():Promise<void> {
   const message=error instanceof Error?error.message:'';
   fail(/^(TRUST_|EVIDENCE_FILE_)[A-Z_]+$/.test(message)?message:'EVIDENCE_INPUT_READ_OR_PARSE_FAILED');
  }
- const assembled=assembleTrustedReleaseEvidence(commit,bundle,hostPolicy);
  const policy=hostPolicy&&typeof hostPolicy==='object'&&!Array.isArray(hostPolicy)
   ?(hostPolicy as Record<string,unknown>).hostedCi:null;
  let locator:unknown=null;
  if(hostedPath){try{locator=readJson(hostedPath);}catch{fail('HOSTED_LOCATOR_READ_OR_PARSE_FAILED');}}
  const hosted=await collectHostedCi(commit,policy,locator);
  const hostedRow=getHostedCiEvidence(hosted);
+ const productionObservation=await collectProductionObservation();
+ const assembled=assembleTrustedReleaseEvidence(commit,bundle,hostPolicy,{startMs:verificationStartedMs});
  const supplied:ReleaseEvidenceRow[]=[{
   stage:'LOCAL',check:'PROVENANCE',candidateSha:commit,
   status:decision.pass?'PASS':'FAIL',verified:decision.pass,evidenceReference:decision.pass?'git:'+commit:undefined,
  },...assembled.rows,...(hostedRow?[hostedRow]:[])];
  const matrix=evaluateReleaseEvidenceMatrix(commit,supplied,MANDATORY_RELEASE_EVIDENCE);
- const releaseReady=decision.pass&&assembled.pass&&hosted.pass&&matrix.pass;
+ const releaseReady=decision.pass&&assembled.pass&&hosted.pass&&productionObservation.pass&&matrix.pass;
  console.log(JSON.stringify({
   schema:'smartkpi.release-verification.v3',mode:audit?'audit':'enforce',
   provenance:{...decision,gitCommitSha:commit,gitTreeSha:tree,selectedSourceSha256:actualSourceSha256,
@@ -197,7 +200,7 @@ async function run():Promise<void> {
    // No raw file contents, private signature images, or credentials are emitted.
    mismatchedPathCount:mismatches.length},
   trustedEvidence:{pass:assembled.pass,reasons:assembled.reasons,acceptedCount:assembled.rows.length},
-  hostedCi:hosted,
+  hostedCi:hosted,productionObservation,
   evidenceMatrix:matrix,releaseReady,
   note:'Local provenance does not establish hosted CI, signed PM UAT, or canonical Production approval.',
  }));

@@ -2,6 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import type {SessionInfo} from '@/domain/model';
 import {parseKpiPeriodEnvelope} from '@/domain/kpi-period-envelope';
+import {createRecoveryJournal} from '@/lib/recovery-journal';
 import {createKpiPeriodRecovery,kpiPeriodRecoveryKey} from '@/lib/kpi-period-recovery';
 import {getKpiPeriodOutcome,sendKpiPeriodCommand} from '@/lib/kpi-period-client';
 import {useI18n} from '@/lib/i18n/provider';
@@ -16,8 +17,8 @@ export function KpiPeriodPendingRecovery({session}:{session:SessionInfo}){
  const inspect=()=>{
   if(!alive.current)return;
   try{
-   const raw=localStorage.getItem(key);
-   setRequestId(raw?parseKpiPeriodEnvelope(JSON.parse(raw)).requestId:'');
+   const pending=createRecoveryJournal(localStorage,key,parseKpiPeriodEnvelope).read();
+   setRequestId(pending?.requestId??'');
    setJournalError('');
   }catch{
    // Keep corrupt or inaccessible journals intact; never guess whether a POST committed.

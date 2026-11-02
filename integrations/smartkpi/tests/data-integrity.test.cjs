@@ -234,3 +234,188 @@ test('script contains a single effective declaration for each renderer/helper', 
     assert.equal(count, 1, `${name} should have one declaration`);
   }
 });
+
+test('protected cleanup continues when legacy storage is unavailable', () => {
+  for (const storageFails of [false, true]) {
+    for (const dashboardInitialized of [false, true]) {
+      const calls = { abort: 0, admin: 0, storage: 0, form: 0, status: 0, pm: 0, clear: 0, populate: 0, render: 0 };
+      const modal = () => ({ removed: [], attributes: {}, classList: { remove(value) { this.owner.removed.push(value); }, owner: null }, setAttribute(name, value) { this.attributes[name] = value; } });
+      const modals = ['kpiModal', 'deleteModal', 'detailModal'].map(() => {
+        const element = modal();
+        element.classList.owner = element;
+        return element;
+      });
+      const nodes = {
+        kpiForm: { reset() { calls.form += 1; } },
+        importFileInput: { value: 'draft' },
+        detailContent: { textContent: 'private detail' },
+        loginPassword: { value: 'private value', type: 'text' },
+        loginPasswordToggle: { textContent: 'Hide', attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } },
+        kpiModal: modals[0],
+        deleteModal: modals[1],
+        detailModal: modals[2]
+      };
+      const sandbox = {
+        abortProtectedRequests() { calls.abort += 1; },
+        lastActivatedGeneration: 7,
+        kpiStore: [{ id: 1 }],
+        editingKpiId: 1,
+        selectedKpiIds: new Set([1]),
+        pendingDeleteIds: [1],
+        expandedKpiRowIds: new Set([1]),
+        activeKpiRowMenuId: 1,
+        activeTeams: ['TEAM-A'],
+        clearAdminState() { calls.admin += 1; },
+        LEGACY_STORAGE_KEY: 'legacy-fixture',
+        localStorage: { removeItem(key) { calls.storage += 1; assert.equal(key, 'legacy-fixture'); if (storageFails) throw new Error('storage unavailable'); } },
+        document: { getElementById(id) { return nodes[id] || null; } },
+        clearAppStatus() { calls.status += 1; },
+        window: { PmKpiStatus: { reset() { calls.pm += 1; } } },
+        dashboardInitialized,
+        clearFilters() { calls.clear += 1; },
+        populateAllFilters() { calls.populate += 1; },
+        filterAndRender() { calls.render += 1; }
+      };
+      evaluateFunctions(script, ['clearProtectedState'], sandbox);
+      assert.doesNotThrow(() => sandbox.clearProtectedState());
+      assert.equal(sandbox.lastActivatedGeneration, -1);
+      assert.equal(sandbox.kpiStore.length, 0);
+      assert.equal(sandbox.editingKpiId, null);
+      assert.equal(sandbox.selectedKpiIds.size, 0);
+      assert.equal(sandbox.pendingDeleteIds.length, 0);
+      assert.equal(sandbox.expandedKpiRowIds.size, 0);
+      assert.equal(sandbox.activeKpiRowMenuId, null);
+      assert.equal(sandbox.activeTeams.length, 0);
+      assert.equal(nodes.importFileInput.value, '');
+      assert.equal(nodes.detailContent.textContent, '');
+      assert.equal(nodes.loginPassword.value, '');
+      assert.equal(nodes.loginPassword.type, 'password');
+      assert.equal(nodes.loginPasswordToggle.textContent, 'Show');
+      assert.equal(nodes.loginPasswordToggle.attributes['aria-label'], 'Show password');
+      assert.equal(nodes.loginPasswordToggle.attributes['aria-pressed'], 'false');
+      for (const element of modals) {
+        assert.deepEqual(element.removed, ['active']);
+        assert.equal(element.attributes['aria-hidden'], 'true');
+      }
+      assert.deepEqual(calls, {
+        abort: 1, admin: 1, storage: 1, form: 1, status: 1, pm: 1,
+        clear: dashboardInitialized ? 1 : 0,
+        populate: dashboardInitialized ? 1 : 0,
+        render: dashboardInitialized ? 1 : 0
+      });
+    }
+  }
+});
+
+test('KPI table sorting preserves every key, direction, ties and default', () => {
+  const rows = [
+    { name: 'Alpha', owner: 'Z', team: 'B', workstreamId: 'w2', target: 20, actual: 10, statusRank: 2, ratingGrade: 2, smart: { count: 2 } },
+    { name: 'Beta', owner: 'A', team: 'A', workstreamId: 'w1', target: 10, actual: 2, statusRank: 1, ratingGrade: 4, smart: { count: 1 } },
+    { name: 'Gamma', owner: 'A', team: 'B', workstreamId: 'w1', target: 10, actual: 8, statusRank: 3, ratingGrade: 1, smart: { count: 3 } }
+  ];
+  const expected = {
+    name: ['Alpha', 'Beta', 'Gamma'],
+    unknown: ['Alpha', 'Beta', 'Gamma'],
+    owner: ['Beta', 'Gamma', 'Alpha'],
+    team: ['Beta', 'Alpha', 'Gamma'],
+    workstream: ['Beta', 'Gamma', 'Alpha'],
+    target: ['Beta', 'Gamma', 'Alpha'],
+    actual: ['Beta', 'Gamma', 'Alpha'],
+    progress: ['Beta', 'Alpha', 'Gamma'],
+    status: ['Beta', 'Alpha', 'Gamma'],
+    rating: ['Gamma', 'Alpha', 'Beta'],
+    smart: ['Beta', 'Alpha', 'Gamma']
+  };
+  const sandbox = {
+    getFilteredKpis: () => rows,
+    getWorkstreamName: id => ({ w1: 'Ops', w2: 'Plan' })[id],
+    calculateProgress: (actual, target) => actual / target,
+    getProgressStatusPriority: row => row.statusRank,
+    getSmartCompletionCount: smart => smart.count,
+    kpiTableSort: { key: 'name', direction: 'asc' },
+    Intl
+  };
+  evaluateFunctions(script, ['getSortedTableKpis'], sandbox);
+  for (const [key, ascending] of Object.entries(expected)) {
+    for (const direction of ['asc', 'desc']) {
+      sandbox.kpiTableSort = { key, direction };
+      const actual = Array.from(sandbox.getSortedTableKpis(), row => row.name);
+      assert.deepEqual(actual, direction === 'asc' ? ascending : [...ascending].reverse(), key + ' ' + direction);
+      assert.deepEqual(rows.map(row => row.name), ['Alpha', 'Beta', 'Gamma']);
+    }
+  }
+});
+
+function makeStatusFixture(kind = 'legacy') {
+  class TextNode {
+    constructor(value) { this.nodeType = 3; this.textContent = value; this.parentNode = null; }
+  }
+  class Element {
+    constructor(tag) { this.nodeType = 1; this.tagName = tag.toUpperCase(); this.id = ''; this.className = ''; this.hidden = false; this.childNodes = []; this.parentNode = null; this.attributes = {}; this.dataset = {}; this.listeners = {}; }
+    append(...nodes) { for (const node of nodes) { if (node.parentNode) node.parentNode.childNodes = node.parentNode.childNodes.filter(child => child !== node); node.parentNode = this; this.childNodes.push(node); } }
+    prepend(node) { if (node.parentNode) node.parentNode.childNodes = node.parentNode.childNodes.filter(child => child !== node); node.parentNode = this; this.childNodes.unshift(node); }
+    querySelector(selector) { const id = selector.startsWith('#') ? selector.slice(1) : ''; const visit = node => node.id === id ? node : (node.childNodes || []).map(visit).find(Boolean); return this.childNodes.map(visit).find(Boolean) || null; }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    hasAttribute(name) { return Object.hasOwn(this.attributes, name); }
+    addEventListener(type, callback) { (this.listeners[type] ||= []).push(callback); }
+    click() { for (const callback of this.listeners.click || []) callback(); }
+    get textContent() { return this.childNodes.map(child => child.textContent).join(''); }
+    set textContent(value) { this.childNodes = []; this.append(new TextNode(String(value))); }
+  }
+  const status = kind === 'missing' ? null : new Element('div');
+  if (status) { status.id = 'appStatus'; status.hidden = true; status.setAttribute('role', 'status'); }
+  const unrelated = new Element('span'); unrelated.id = 'unrelated'; unrelated.textContent = 'keep';
+  if (status) { status.append(new TextNode('legacy text')); status.append(unrelated); }
+  if (status && (kind === 'current' || kind === 'message-only')) { const message = new Element('span'); message.id = 'appStatusMessage'; status.append(message); }
+  if (status && (kind === 'current' || kind === 'button-only')) { const button = new Element('button'); button.id = 'appStatusDismiss'; button.hidden = true; status.append(button); }
+  const document = {
+    getElementById(id) { if (id === 'appStatus') return status; return status?.querySelector('#' + id) || null; },
+    createElement(tag) { return new Element(tag); }
+  };
+  const sandbox = {
+    document, appStatusDismissBound: new WeakSet(), pendingAppErrors: [], kpiText: text => text,
+    window: { clearTimeout() {}, setTimeout() { return 1; }, PmKpiStatus: { showError() { return false; } } },
+    syncModalStatus() {}
+  };
+  evaluateFunctions(script, ['ensureAppStatusNodes', 'clearAppStatus', 'dismissAppStatus', 'showAppStatus'], sandbox);
+  return { sandbox, status, unrelated };
+}
+
+test('SKEW-01 upgrades legacy status once without destroying unrelated content', () => {
+  const {sandbox,status,unrelated} = makeStatusFixture('legacy');
+  const first = sandbox.ensureAppStatusNodes(), second = sandbox.ensureAppStatusNodes();
+  assert.equal(first.status,status);assert.equal(first.message,second.message);assert.equal(first.dismiss,second.dismiss);
+  assert.equal(first.message.id,'appStatusMessage');assert.equal(first.dismiss.id,'appStatusDismiss');
+  assert.equal(first.dismiss.listeners.click.length,1);assert.equal(status.querySelector('#unrelated'),unrelated);
+  assert.match(status.textContent,/legacy text/);assert.match(status.textContent,/keep/);assert.equal(status.getAttribute('role'),'status');
+});
+
+test('SKEW-01 preserves current or partial markup and binds dismiss only once', () => {
+  for (const kind of ['current','message-only','button-only']) {
+    const {sandbox,status,unrelated}=makeStatusFixture(kind);
+    const oldMessage=status.querySelector('#appStatusMessage'),oldButton=status.querySelector('#appStatusDismiss');
+    const one=sandbox.ensureAppStatusNodes(),two=sandbox.ensureAppStatusNodes();
+    if(oldMessage)assert.equal(one.message,oldMessage);if(oldButton)assert.equal(one.dismiss,oldButton);
+    assert.equal(one.message,two.message);assert.equal(one.dismiss,two.dismiss);
+    assert.equal(one.dismiss.listeners.click.length,1);assert.equal(status.querySelector('#unrelated'),unrelated);
+  }
+});
+
+test('SKEW-01 handles early clear and missing status container without throwing', () => {
+  const legacy=makeStatusFixture('legacy');assert.doesNotThrow(()=>legacy.sandbox.clearAppStatus());
+  assert.equal(legacy.status.hidden,true);assert.equal(legacy.status.querySelector('#appStatusMessage').textContent,'');
+  assert.equal(legacy.status.querySelector('#appStatusDismiss').listeners.click.length,1);
+  const missing=makeStatusFixture('missing');assert.equal(missing.sandbox.ensureAppStatusNodes(),null);
+  assert.doesNotThrow(()=>missing.sandbox.clearAppStatus());assert.doesNotThrow(()=>missing.sandbox.showAppStatus('message','error'));
+  assert.doesNotThrow(()=>missing.sandbox.dismissAppStatus());
+});
+
+test('SKEW-01 preserves local persistent error queue and one-at-a-time dismissal', () => {
+  const {sandbox,status}=makeStatusFixture('legacy');
+  sandbox.showAppStatus('first','error');sandbox.showAppStatus('second','error');
+  const message=status.querySelector('#appStatusMessage'),button=status.querySelector('#appStatusDismiss');
+  assert.equal(status.hidden,false);assert.equal(button.hidden,false);assert.equal(message.textContent,'first');
+  button.click();assert.equal(message.textContent,'second');assert.equal(status.hidden,false);
+  button.click();assert.equal(status.hidden,true);assert.equal(button.hidden,true);assert.equal(button.listeners.click.length,1);
+});

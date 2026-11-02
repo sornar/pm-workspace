@@ -2,6 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import {cre
 import {createApiHandler} from '../server/http.ts';import {MemoryStore,Repository} from '../server/store.ts';import {fixture,envelope} from './fixtures.ts';import type {Identity} from '../server/auth.ts';
 import {emptyAutomationState} from '../src/domain/automation-model.ts';
 import {DemoKpiStore,type KpiStore} from '../server/kpi-store.ts';
+import type {KpiTransaction} from '../server/kpi-protocol.ts';
 import {BauService,MemoryBauStore} from '../server/bau-service.ts';
 async function harness(mode:'demo'|'google'='demo',closedWork=false,kpiStore?:KpiStore,withBau=false){
  const initial=fixture();if(closedWork)initial.tasks.forEach(t=>t.status='DONE');const repo=new Repository(new MemoryStore(initial));let verifyIdentity:Identity={sub:'',email:'',email_verified:false};
@@ -93,6 +94,57 @@ test('enforced KPI routes filter Team reads and reject non-admin mutation',async
   assert.equal((await alice.request('/api/kpi/audit')).status,403);
  }finally{await h.close();}
 });
+test('enforced KPI outcome denies a demoted actor without looking up either receipt',async()=>{
+ class CountingKpiStore extends DemoKpiStore{
+  transactions=0;
+  transaction<T>(work:(tx:KpiTransaction)=>Promise<T>):Promise<T>{this.transactions++;return super.transaction(work);}
+ }
+ const kpis=new CountingKpiStore(),h=await harness('demo',true,kpis);try{
+  await h.repo.transact(current=>{const state=structuredClone(current),time='2026-09-12T03:00:00.000Z';state.access={
+   workspaceRoles:['alice','pm'].map(memberId=>({id:`wr_${memberId}`,memberId,role:'WORKSPACE_ADMIN' as const,version:1,createdAt:time,updatedAt:time})),
+   teamMemberships:[{id:'tm_alice',memberId:'alice',teamId:'MASTER_ORDER_ALLOCATION',role:'TEAM_MEMBER',active:true,version:1,createdAt:time,updatedAt:time,source:'MANUAL'}],
+   projectTeams:[],cutover:{mode:'ENFORCED',version:2,updatedAt:time,updatedBy:'pm'}
+  };return {state,result:null};});
+  const alice=h.client(),pm=h.client(),anonymous=h.client();await alice.login('alice');await pm.login('pm');
+  const common={owner:'Synthetic',workstream_id:null,unit:'%',target:100,actual:10,start_date:'2026-01-01',end_date:'2026-12-31',rating_grade:3,sort_order:0,smart:{},rating_criteria:{}};
+  const visible={...common,id:39000,name:'Synthetic visible team marker',team:'MASTER&ORDER ALLOCATION',team_id:'MASTER_ORDER_ALLOCATION'};
+  const hidden={...common,id:39001,name:'Synthetic hidden team marker',team:'DATA&REPORT',team_id:'DATA_REPORT'};
+  const payload={requestId:'scope-kpi-0001',command:{type:'save',rows:[visible,hidden],expected:{39000:null,39001:null}}};
+  assert.equal((await alice.request('/api/kpi/commands','POST',payload)).status,200);
+  const own=await alice.request('/api/kpi/outcome?requestId=scope-kpi-0001');
+  assert.equal(own.status,200);assert.equal(own.data.status,'completed');assert.equal(own.data.result.find((row:{id:number})=>row.id===hidden.id).name,hidden.name);
+  const pmRow={...visible,id:39002,name:'PM own receipt'};
+  assert.equal((await pm.request('/api/kpi/commands','POST',{requestId:'scope-pm-0001',command:{type:'save',rows:[pmRow],expected:{39002:null}}})).status,200);
+  const pmOwn=await pm.request('/api/kpi/outcome?requestId=scope-pm-0001');assert.equal(pmOwn.status,200);assert.equal(pmOwn.data.status,'completed');
+  const pmOther=await pm.request('/api/kpi/outcome?requestId=scope-kpi-0001');assert.equal(pmOther.status,200);assert.equal(pmOther.data.status,'unfinished');assert.equal(JSON.stringify(pmOther.data).includes(hidden.name),false);
+  await h.repo.transact(current=>{const state=structuredClone(current),access=state.access;assert.ok(access);access.workspaceRoles=access.workspaceRoles.filter(role=>role.memberId!=='alice');return {state,result:null};});
+  const state=await h.repo.read(),access=state.access;assert.ok(access?.cutover);assert.equal(access.cutover.mode,'ENFORCED');assert.equal(state.members.find(member=>member.id==='alice')?.active,true);
+  assert.ok(access.teamMemberships.some(membership=>membership.memberId==='alice'&&membership.teamId==='MASTER_ORDER_ALLOCATION'&&membership.active));
+  const rows=await alice.request('/api/kpi/records');assert.equal(rows.status,200);assert.ok(rows.data.some((row:{id:number})=>row.id===visible.id));assert.equal(rows.data.some((row:{id:number})=>row.id===hidden.id),false);
+  assert.equal((await alice.request('/api/kpi/commands','POST',payload)).status,403);
+  kpis.transactions=0;
+  const known=await alice.request('/api/kpi/outcome?requestId=scope-kpi-0001'),unknown=await alice.request('/api/kpi/outcome?requestId=scope-unknown-0001');
+  assert.equal(known.status,403);assert.equal(unknown.status,403);assert.deepEqual(known.data,unknown.data);
+  assert.equal(known.headers.get('cache-control'),'no-store');assert.equal(unknown.headers.get('cache-control'),'no-store');
+  assert.equal(JSON.stringify(known.data).includes(hidden.name),false);assert.equal(kpis.transactions,0);
+  const unauthenticated=await anonymous.request('/api/kpi/outcome?requestId=scope-kpi-0001');assert.equal(unauthenticated.status,401);assert.equal(JSON.stringify(unauthenticated.data).includes(hidden.name),false);
+  await h.repo.transact(current=>{const state=structuredClone(current),member=state.members.find(item=>item.id==='alice');assert.ok(member);member.active=false;return {state,result:null};});
+  const inactive=await alice.request('/api/kpi/outcome?requestId=scope-kpi-0001');assert.equal(inactive.status,403);assert.equal(JSON.stringify(inactive.data).includes(hidden.name),false);
+ }finally{await h.close();}
+});
+
+test('compatibility KPI outcome remains available only to its active owner',async()=>{
+ const h=await harness('demo',true,new DemoKpiStore());try{
+  await h.repo.transact(current=>{const state=structuredClone(current);state.access={workspaceRoles:[],teamMemberships:[],projectTeams:[],cutover:{mode:'COMPATIBILITY',version:1,updatedAt:'2026-09-12T03:00:00.000Z',updatedBy:'pm'}};return {state,result:null};});
+  const alice=h.client(),pm=h.client();await alice.login('alice');await pm.login('pm');
+  const state=await h.repo.read();assert.equal(state.access?.cutover?.mode,'COMPATIBILITY');
+  const row={id:39003,name:'Compatibility owner marker',owner:'Synthetic',team:'DATA&REPORT',team_id:'DATA_REPORT',workstream_id:null,unit:'%',target:100,actual:10,start_date:'2026-01-01',end_date:'2026-12-31',rating_grade:3,sort_order:0,smart:{},rating_criteria:{}};
+  assert.equal((await alice.request('/api/kpi/commands','POST',{requestId:'compat-kpi-0001',command:{type:'save',rows:[row],expected:{39003:null}}})).status,200);
+  const own=await alice.request('/api/kpi/outcome?requestId=compat-kpi-0001');assert.equal(own.status,200);assert.equal(own.data.status,'completed');assert.equal(own.data.result[0].name,row.name);
+  const other=await pm.request('/api/kpi/outcome?requestId=compat-kpi-0001');assert.equal(other.status,200);assert.equal(other.data.status,'unfinished');assert.equal(JSON.stringify(other.data).includes(row.name),false);
+ }finally{await h.close();}
+});
+
 test('enforced KPI pagination applies Team visibility before offset and limit',async()=>{
  const kpis=new DemoKpiStore(),h=await harness('demo',true,kpis);try{
   await h.repo.transact(current=>{const state=structuredClone(current);state.access={workspaceRoles:[{id:'wr_pm',memberId:'pm',role:'WORKSPACE_ADMIN',version:1,createdAt:'2026-09-12T03:00:00.000Z',updatedAt:'2026-09-12T03:00:00.000Z'}],teamMemberships:[{id:'tm_alice',memberId:'alice',teamId:'MASTER_ORDER_ALLOCATION',role:'TEAM_PM',active:true,version:1,createdAt:'2026-09-12T03:00:00.000Z',updatedAt:'2026-09-12T03:00:00.000Z',source:'MANUAL'}],projectTeams:[],cutover:{mode:'ENFORCED',version:2,updatedAt:'2026-09-12T03:00:00.000Z',updatedBy:'pm'}};return {state,result:null};});

@@ -18,6 +18,29 @@ function mutex(){let pending=Promise.resolve();return async<T>(_key:string,work:
 };}
 const key=bauRecoveryKey('workspace','alice');
 
+test('BA1 does not report success if the pending journal disappears or changes during dispatch',async()=>{
+ for(const mode of ['missing','different'] as const){
+  const data=storage(),side='pm-journal-sidecar:v2:'+encodeURIComponent(key),replacement=envelope('replacement-request-001');
+  const writer=createBauRecovery({storage:data,key,lock:mutex(),owns:()=>true,
+   send:async()=>{data.values.delete(key);data.values.delete(side);if(mode==='different')data.values.set(key,JSON.stringify(replacement));return result;},
+   outcome:async()=>({status:'unfinished'})});
+  await assert.rejects(writer.write(envelope(),'csrf'),/pending|reconcil/i,mode);
+  assert.deepEqual(writer.pending(),mode==='different'?replacement:null);
+ }
+});
+
+test('BA1 adopts a legacy pending envelope before retrying, or refuses to dispatch if adoption fails',async()=>{
+ for(const mode of ['available','blocked'] as const){
+  const data=storage(),side='pm-journal-sidecar:v2:'+encodeURIComponent(key),original=confirm();
+  data.values.set(key,JSON.stringify(original));let sends=0;
+  const guarded={...data,setItem:(name:string,value:string)=>{if(mode==='blocked'&&name===side)throw Error('Sidecar unavailable');data.setItem(name,value);}};
+  const writer=createBauRecovery({storage:guarded,key,lock:mutex(),owns:()=>true,outcome:async()=>({status:'unfinished'}),
+   send:async input=>{sends++;assert.deepEqual(input,original);assert.deepEqual(JSON.parse(data.getItem(side)!),{version:2,state:'pending',envelope:original});return [occurrence];}});
+  if(mode==='blocked'){await assert.rejects(writer.retry('csrf'),/Sidecar unavailable/);assert.equal(sends,0);assert.deepEqual(writer.pending(),original);}
+  else{assert.deepEqual(await writer.retry('csrf'),[occurrence]);assert.equal(sends,1);}
+ }
+});
+
 test('BA1 journal parser preserves exact supported commands and rejects authority, unknown fields or malformed selections',()=>{
  assert.deepEqual(parseBauEnvelope(envelope()),envelope());assert.deepEqual(parseBauEnvelope(confirm()),confirm());
  for(const invalid of [{...envelope(),actorId:'pm'},{...envelope(),requestId:'short'},
@@ -96,6 +119,7 @@ test('BA1 definite first denial clears only its own journal; denial after uncert
   send:async()=>{throw uncertain?new ApiError(0,'NETWORK','Unknown','unknown'):new ApiError(403,'FORBIDDEN','Denied');},
   outcome:async()=>{throw new ApiError(403,'FORBIDDEN','Membership revoked');}});
  await assert.rejects(writer.write(envelope(),'csrf'));assert.equal(writer.pending(),null);
+ assert.deepEqual(JSON.parse(data.values.get('pm-journal-sidecar:v2:'+encodeURIComponent(key))!),{version:2,state:'first-rejected',requestId:envelope().requestId});
  uncertain=true;await assert.rejects(writer.write(envelope(),'csrf'));uncertain=false;
  await assert.rejects(writer.check());await assert.rejects(writer.retry('csrf'));assert.ok(writer.pending());
 });
@@ -121,4 +145,36 @@ test('BA1 cross-tab writers serialize and failed cleanup cannot authorize a seco
  data.removeItem=()=>{};
  const blocked=createBauRecovery(ports);await assert.rejects(blocked.write(envelope(),'csrf'));assert.ok(blocked.pending());
  await assert.rejects(blocked.write(envelope('must-not-dispatch'),'csrf'));
+});
+
+test('BA1 recovers the original envelope after deletion succeeds and its readback fails',async()=>{
+ const data=storage();let blocked=false,sends=0;
+ const faulty={...data,getItem:(name:string)=>{if(blocked)throw Error('Synthetic read failure');return data.getItem(name);},
+  removeItem:(name:string)=>{data.removeItem(name);if(name===key)blocked=true;}};
+ const ports={storage:faulty,key,lock:mutex(),owns:()=>true,send:async()=>{sends++;return result;},outcome:async()=>({status:'completed' as const,result})};
+ await assert.rejects(createBauRecovery(ports).write(envelope(),'csrf'),/Synthetic read failure/);
+ blocked=false;const recovered=createBauRecovery(ports);assert.deepEqual(recovered.pending(),envelope());
+ await assert.rejects(recovered.write(envelope('replacement-after-reload'),'csrf'),/previous|pending|resolve/i);
+ assert.deepEqual(await recovered.check(),{status:'completed',result});assert.equal(sends,1);assert.equal(recovered.pending(),null);
+});
+
+test('BA1 an expired preview on retry retains the original request and token',async()=>{
+ const data=storage(),sent:BauEnvelope[]=[];
+ const writer=createBauRecovery({storage:data,key,lock:mutex(),owns:()=>true,
+  send:async input=>{sent.push(structuredClone(input));throw sent.length===1?new ApiError(0,'NETWORK','Unknown','unknown'):new ApiError(409,'TOKEN_EXPIRED','Refresh the BAU preview.');},
+  outcome:async()=>({status:'unfinished'})});
+ await assert.rejects(writer.write(confirm(),'csrf'));await assert.rejects(writer.retry('csrf'),{code:'TOKEN_EXPIRED'});
+ assert.deepEqual(sent,[confirm(),confirm()]);assert.deepEqual(writer.pending(),confirm());
+});
+
+test('BA1 an expired preview on the first attempt retains the original request and token',async()=>{
+ const data=storage(),sent:BauEnvelope[]=[];
+ const writer=createBauRecovery({storage:data,key,lock:mutex(),owns:()=>true,
+  send:async input=>{sent.push(structuredClone(input));throw new ApiError(409,'TOKEN_EXPIRED','Refresh the BAU preview.');},
+  outcome:async()=>({status:'unfinished'})});
+ await assert.rejects(writer.write(confirm(),'csrf'),{code:'TOKEN_EXPIRED'});
+ assert.deepEqual(writer.pending(),confirm());
+ await assert.rejects(writer.write(envelope('replacement-request-001'),'csrf'),/previous|pending|resolve/i);
+ await assert.rejects(writer.retry('csrf'),{code:'TOKEN_EXPIRED'});
+ assert.deepEqual(sent,[confirm(),confirm()]);assert.deepEqual(writer.pending(),confirm());
 });

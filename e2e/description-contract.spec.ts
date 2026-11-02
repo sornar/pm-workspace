@@ -21,7 +21,7 @@ test('task and project descriptions save at 4000, stop typing beyond the limit, 
   const workspace=await (await page.request.get('/api/data')).json();
   const row=workspace.data[entity==='task'?'tasks':'projects'].find((r:{title:string})=>r.title===title);
   expect(row.description).toBe(description);
-  const response=await page.request.post('/api/commands',{headers:{Origin:'http://localhost:3100','X-CSRF-Token':workspace.session.csrf},data:{requestId:crypto.randomUUID(),command:{type:entity==='task'?'UPDATE_TASK':'UPDATE_PROJECT',id:row.id,version:row.version,patch:{description:description+'x'}}}});
+  const response=await page.request.post('/api/commands',{headers:{Origin:new URL(page.url()).origin,'X-CSRF-Token':workspace.session.csrf},data:{requestId:crypto.randomUUID(),command:{type:entity==='task'?'UPDATE_TASK':'UPDATE_PROJECT',id:row.id,version:row.version,patch:{description:description+'x'}}}});
   expect(response.status()).toBe(400);
   const after=await (await page.request.get('/api/data')).json();
   expect(after.data[entity==='task'?'tasks':'projects'].find((r:{id:string})=>r.id===row.id).description).toBe(description);

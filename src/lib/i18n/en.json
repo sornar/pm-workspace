@@ -309,6 +309,7 @@
   "ใช้บัญชี Google โดยไม่ต้องสร้างรหัสผ่านใหม่": "Use Google without creating another password",
   "ใช้บัญชีอื่น": "Use another account",
   "คำขอเดิมถูกเก็บไว้ในเบราว์เซอร์แล้ว รีเฟรชและลองคำขอเดิมแทนการสร้างซ้ำ": "The original request is saved in this browser. Refresh and retry it instead of creating a duplicate.",
+  "ยังไม่ยืนยันผลคำขอเดิม อย่ารีเฟรชหรือปิดหน้านี้ ลองคำขอเดิมเมื่อที่เก็บข้อมูลในเบราว์เซอร์พร้อมใช้งาน และอย่าสร้างคำขอใหม่": "The previous request is unconfirmed. Do not reload or close this page; retry the original request when browser storage is available. Do not create a new request.",
   "ใช้เพื่ออ้างอิงร่วมกัน ไม่เปลี่ยนสถานะของงานอื่นอัตโนมัติ": "Links provide shared context; they do not automatically change other task statuses.",
   "ในพื้นที่ทำงานเดียวกัน": "in one workspace",
   "ไทม์ไลน์งาน เลื่อนแนวนอนเพื่อดูวันเพิ่มเติม": "Task timeline. Scroll horizontally for more dates.",

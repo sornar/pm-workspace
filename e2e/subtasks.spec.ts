@@ -15,7 +15,16 @@ test('tasks group by project and subtasks can be created, opened, filtered and r
  await detail.getByRole('button',{name:parent.title,exact:true}).click();
  await expect(detail.getByRole('region',{name:'งานย่อย',exact:true}).getByRole('button',{name:new RegExp(title)})).toBeVisible();
  await detail.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();await page.reload();
- await expect(group.getByRole('button',{name:title,exact:true})).toBeVisible();
+ await expect(group).toBeVisible();
+ const child=group.getByRole('button',{name:title,exact:true});
+ for(let pageNumber=0;pageNumber<10&&!(await child.isVisible());pageNumber++){
+  const more=page.getByRole('button',{name:'แสดงงานเพิ่ม',exact:true});
+  if(!(await more.isVisible()))break;
+  const previous=await page.locator('.task-table tbody tr').count();
+  await more.click();
+  await expect.poll(()=>page.locator('.task-table tbody tr').count()).toBeGreaterThan(previous);
+ }
+ await expect(child).toBeVisible();
  await page.getByRole('textbox',{name:'ค้นหางาน',exact:true}).fill(title);await expect(page.locator('.task-table tbody tr')).toHaveCount(1);
  await page.getByRole('button',{name:'มุมมองบอร์ด',exact:true}).click();await expect(page.locator('.board-card').filter({hasText:title})).toBeVisible();
  await page.getByRole('button',{name:'มุมมอง Gantt Chart',exact:true}).click();await expect(page.getByRole('region',{name:'Gantt Chart',exact:true}).getByRole('button',{name:title,exact:true})).toBeVisible();

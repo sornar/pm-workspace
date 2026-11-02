@@ -26,9 +26,9 @@ export function createBauRecovery(ports:BauRecoveryPorts){
   owns();let response:unknown;
   try{response=await ports.send(structuredClone(envelope),csrf);}
   catch(error){
-   const definite=error instanceof ApiError&&error.code!=='INVALID_RESPONSE'&&error.outcome!=='unknown'&&
+   const definite=error instanceof ApiError&&error.code!=='INVALID_RESPONSE'&&error.code!=='TOKEN_EXPIRED'&&error.outcome!=='unknown'&&
     (error.outcome==='not_committed'||error.status>=400&&error.status<500);
-   if(!recovering&&definite&&ports.owns())journal.clear(envelope.requestId);
+   if(!recovering&&definite&&ports.owns())journal.clear(envelope.requestId,'first-rejected');
    throw error;
   }
   owns();const result=verified(response,envelope);journal.clear(envelope.requestId);return result;
@@ -54,7 +54,8 @@ export function createBauRecovery(ports:BauRecoveryPorts){
   retry:(csrf:string)=>locked(async()=>{
    const envelope=journal.read();if(!envelope)throw Error('No pending BAU request to retry.');
    const outcome=await checkPending(envelope);
-   return outcome.status==='completed'?outcome.result:send(envelope,csrf,true);
+   if(outcome.status==='completed')return outcome.result;
+   journal.persist(envelope);owns();return send(envelope,csrf,true);
   }),
  };
 }

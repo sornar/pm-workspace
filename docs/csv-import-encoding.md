@@ -36,6 +36,16 @@ The host advertises this status capability through the existing same-origin hand
 
 The original 24 October G3 encoding delivery only verified its toast after scrolling to the iframe bottom. The follow-up is a new local candidate; it does not retroactively change that historical result or establish Hosted CI, physical-device PM UAT, or Production acceptance.
 
+## Initial KPI preview usability — UX-01
+
+The separately approved local UX-01 change translates application-owned text and accessible names in the initial KPI CSV preview to the shell's Thai or English language. Switching language while it is open updates those labels without recreating the dialog or checkbox controls. CSV headers, raw field names, supplied values, numeric zero, multiline text and the command's clear-field codes are not translated. The parser and import matching rules remain unchanged.
+
+The preview table has a named, keyboard-focusable horizontal scroll region so its column headings remain whole words on narrow screens. Tab to the table region and use the arrow keys to scroll it. Close and Validate preview sit outside that horizontal region; vertical scrolling remains available for short viewports and pending error messages. Initial Close focus is retained when the actions are arranged. Other recovery, conflict, result and undo dialogs keep their existing layout and text.
+
+Close only closes the initial dialog; opening it, switching language and closing/reopening do not send an import command or apply KPI rows. Validate preview explicitly sends the existing `previewImport` command and persists its request envelope before sending it. It is therefore not a read-only action, even though applying valid rows remains a later confirmation in the results dialog.
+
+`e2e/kpi-import-preview.spec.ts` covers initial Thai labels, live language changes, preserved selection/data and the existing Validate payload through an HTTP mock. It also covers desktop/mobile table readability and keyboard interaction. Actual local test outcomes, viewport evidence and the exact changed-source fingerprint are recorded in the UX-01 delivery report outside product source; test definitions alone do not establish a PASS. Local demo data and mocked responses do not establish real database, Hosted CI or accountable-PM acceptance.
+
 ## Release limits
 
 This package changes only the approved five source/test/doc paths in a separate development copy. It does not publish a Git candidate, enroll a trust policy, authorize PM UAT, change a database, alter a schedule or deploy. Local fixture results do not certify Hosted CI, Production build-root identity, full G3 acceptance or G1–G5 release readiness.

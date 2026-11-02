@@ -113,7 +113,7 @@ export async function postgresBrowserHarness(options:{kpiPeriods?:boolean;allowK
   await symlink(join(repo,'public'),join(runtimeRoot,'public'),'junction');
   await symlink(join(repo,'node_modules'),join(runtimeRoot,'node_modules'),'junction');
   const build=JSON.parse(await readFile(join(repo,'.next','required-server-files.json'),'utf8'));
-  if(Object.keys(build.config.env??{}).some(key=>!['NEXT_PUBLIC_BUILD_SHA','NEXT_PUBLIC_RELEASED_AT'].includes(key)))throw Error('Unexpected build env key; inspect before test runtime.');
+  if(Object.keys(build.config.env??{}).some(key=>!['NEXT_PUBLIC_BUILD_SHA','NEXT_PUBLIC_BUILD_DEPLOYMENT_ID','NEXT_PUBLIC_BUILD_CONTEXT','NEXT_PUBLIC_RELEASED_AT'].includes(key)))throw Error('Unexpected build env key; inspect before test runtime.');
   // NextCustomServer resolves config from disk; prevent ancestor config discovery.
   await writeFile(join(runtimeRoot,'next.config.mjs'),"export default {distDir:'.next',reactStrictMode:true,poweredByHeader:false,env:{}};\n",{flag:'wx'});
   app=next({dir:runtimeRoot,dev:false,hostname:'127.0.0.1',port,conf:{...build.config,env:{},distDir:'.next'}});

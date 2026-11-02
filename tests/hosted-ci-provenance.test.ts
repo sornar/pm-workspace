@@ -11,6 +11,11 @@ import {assembleTrustedReleaseEvidence} from '../server/release-evidence.ts';
 const moduleUrl=new URL('../server/hosted-ci-provenance.ts',import.meta.url).href;
 const SHA='a'.repeat(40),HEAD='b'.repeat(40),BASE='c'.repeat(40);
 const CHECKS=['UNIT','KPI','LINT','TYPECHECK','BUILD','POSTGRES','CSV_REPEAT','E2E'];
+const localChecks=['G1_SCOPE','G2_MANUAL_PREVIEW_CONFIRM','G3_UTF8_CSV','UNIT','KPI','TYPECHECK','BUILD','POSTGRES','CSV_REPEAT','E2E','DEPENDENCIES'];
+const g5Checks=['ALIAS','LIVE_SOURCE','BUILD_ROOT','DB_COMPATIBILITY','ROLLBACK_SMOKE'];
+const freshness=()=>({schema:'smartkpi.release-freshness-policy.v1',clockSkewSeconds:30,uatMaxAgeSeconds:3600,approvalMaxAgeSeconds:900,lintMaxAgeSeconds:3600,uatEnvironment:'demo-fixture',
+ localCheckMaxAgeSeconds:Object.fromEntries(localChecks.map(name=>[name,3600])),g5CheckMaxAgeSeconds:Object.fromEntries(g5Checks.map(name=>[name,300])),
+ target:{environment:'production',projectId:'project-fixture',alias:'fixture.invalid',buildRoot:'.',action:'promote'},rollbackMethod:'fixture-rehearsal'});
 const hash=(data:Uint8Array|string)=>createHash('sha256').update(data).digest('hex');
 const zip=(data:Buffer,name='release-evidence.ci.json')=>{
  const filename=Buffer.from(name),compressed=deflateRawSync(data),crc=crc32(data);
@@ -81,14 +86,14 @@ test('CD-03 fixes explicit hosted check labels and attempt-specific artifact ide
  assert.match(source,/name: ci-release-evidence-attempt-\$\{\{ github\.run_attempt \}\}/);
 });
 test('CD-03 signed generic HOSTED_CI claims cannot replace a fresh host observation',()=>{
- const keys=generateKeyPairSync('ed25519');
- const payload=JSON.stringify({schema:'smartkpi.release-receipt.v1',candidateSha:SHA,issuedAt:'2026-10-23T21:00:00+07:00',
-  evidenceReference:'fixture:claim',kind:'checks',checks:[{stage:'HOSTED_CI',check:'VERIFY',status:'PASS',evidenceReference:'fixture:fake'}]});
+ const keys=generateKeyPairSync('ed25519'),now=new Date().toISOString();
+ const payload=JSON.stringify({schema:'smartkpi.release-receipt.v2',candidateSha:SHA,issuedAt:now,
+  evidenceReference:'fixture:claim',kind:'checks',checks:[{stage:'HOSTED_CI',check:'VERIFY',status:'PASS',observedAt:now,evidenceReference:'fixture:fake'}]});
  const result=assembleTrustedReleaseEvidence(SHA,{schema:'smartkpi.release-bundle.v1',receipts:[
   {keyId:'fixture',payload,signature:sign(null,Buffer.from(payload),keys.privateKey).toString('base64')}]},{
-  schema:'smartkpi.release-trust.v1',candidateSha:SHA,accountablePmMemberId:'fixture-pm',authorities:[
+  schema:'smartkpi.release-trust.v1',candidateSha:SHA,accountablePmMemberId:'fixture-pm',freshness:freshness(),authorities:[
    {keyId:'fixture',memberId:'fixture-reporter',publicKeyPem:keys.publicKey.export({format:'pem',type:'spki'}).toString(),checks:['HOSTED_CI/VERIFY']}]});
- assert.equal(result.pass,false);assert.equal(result.rows.length,0);
+ assert.equal(result.pass,false);assert.equal(result.rows.length,0);assert.ok(result.reasons.includes('SPECIAL_GATE_BYPASS_REJECTED'));
 });
 test('CD-03 accepts exact push provenance and gives a non-serializable verified capability',async()=>{
  const {collectHostedCi,getHostedCiEvidence}=await import(moduleUrl);

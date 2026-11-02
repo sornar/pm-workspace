@@ -1,8 +1,13 @@
-import {test,expect} from '@playwright/test';
+import {test,expect,type Page} from '@playwright/test';
+
+async function waitForDemoWorkspace(page:Page){
+ await expect(page.getByTestId('desktop-sidebar')).toBeAttached({timeout:15000});
+ await expect(page.getByRole('heading',{name:/^(ภาพรวมการทำงาน|Workspace overview)$/,level:1})).toBeVisible({timeout:15000});
+}
 
 for(const language of ['en','th'] as const)for(const mobile of [false,true]){
  test(`G3 UTF8 iframe error/retry ${language} ${mobile?'mobile':'desktop'}`,async({page},testInfo)=>{
-  await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+  await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();await waitForDemoWorkspace(page);
   await page.getByRole('button',{name:language==='th'?'ภาษาไทย':'English',exact:true}).click();
   await page.setViewportSize(mobile?{width:390,height:844}:{width:1440,height:960});await page.goto('/kpi');
   const frame=page.frameLocator('iframe[title="Smart KPI"]');await expect(frame.locator('html')).toHaveAttribute('data-file-bridge','ready');
@@ -43,7 +48,7 @@ test('G3 UTF8 iframe retry rejects stale and foreign replies before accepting th
    }
   },true);
  });
- await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();await page.getByRole('button',{name:'English',exact:true}).click();await page.goto('/kpi');
+ await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();await waitForDemoWorkspace(page);await page.getByRole('button',{name:'English',exact:true}).click();await page.goto('/kpi');
  const frame=page.frameLocator('iframe[title="Smart KPI"]');await expect(frame.locator('html')).toHaveAttribute('data-file-bridge','ready');const input=frame.locator('#importFileInput');
  const writes:string[]=[];page.on('request',request=>{if(['POST','PUT','PATCH','DELETE'].includes(request.method())&&['/api/commands','/api/kpi/commands','/api/kpi/records','/api/kpi/delete'].includes(new URL(request.url()).pathname))writes.push(request.url());});
  await input.setInputFiles({name:'invalid.csv',mimeType:'text/csv',buffer:Buffer.from([0xc3,0x28])});
@@ -63,6 +68,13 @@ test('G3 UTF8 iframe retry rejects stale and foreign replies before accepting th
 
 
 test('KPI file bridge recovers from parsing error and waits for a delayed correlated response',async({page})=>{
+ let loginWasDelayed=false;
+ await page.route('**/api/auth/demo',async route=>{
+  // Delay the demo login request to expose navigation before it completes.
+  loginWasDelayed=true;
+  await new Promise(resolve=>setTimeout(resolve,1500));
+  await route.continue();
+ });
  await page.addInitScript(()=>{
   if(window===parent)return;
   const state=window as unknown as {releaseParsed?:()=>void;parsedWaiting?:boolean};
@@ -74,7 +86,7 @@ test('KPI file bridge recovers from parsing error and waits for a delayed correl
    }
   },true);
  });
- await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();await page.getByRole('button',{name:'English',exact:true}).click();await page.goto('/kpi');
+ await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();await waitForDemoWorkspace(page);expect(loginWasDelayed).toBe(true);await page.getByRole('button',{name:'English',exact:true}).click();await page.goto('/kpi');
  const frame=page.frameLocator('iframe[title="Smart KPI"]');await expect(frame.locator('#addKpiBtn')).toBeEnabled();await expect(frame.locator('html')).toHaveAttribute('data-file-bridge','ready');
  const input=frame.locator('#importFileInput');await expect(input).toBeEnabled();
  await input.setInputFiles({name:'broken.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('not a workbook')});
@@ -85,3 +97,53 @@ test('KPI file bridge recovers from parsing error and waits for a delayed correl
  await frame.locator('html').evaluate(()=>(window as unknown as {releaseParsed:()=>void}).releaseParsed());
  await expect(frame.getByRole('dialog',{name:'Preview KPI import'})).toBeVisible();await expect(input).toBeEnabled();
 });
+
+for(const language of ['en','th'] as const)for(const mobile of [false,true]){
+ test(`SKEW-01 legacy iframe status ${language} ${mobile?'mobile':'desktop'}`,async({page},testInfo)=>{
+  const errors:string[]=[],reads:string[]=[],writes:string[]=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('request',request=>{
+   const path=new URL(request.url()).pathname;
+   if(request.method()==='GET'&&['/api/kpi/teams','/api/kpi/records'].includes(path))reads.push(path);
+   if(['POST','PUT','PATCH','DELETE'].includes(request.method())&&['/api/commands','/api/kpi/commands','/api/kpi/records','/api/kpi/delete'].includes(path))writes.push(path);
+  });
+  await page.route('**/api/kpi-app/index.html',async route=>{
+   const response=await route.fetch(),html=await response.text();
+   const pattern=/<div id="appStatus" class="app-status" hidden>[\s\S]*?<\/div>/g;
+   expect([...html.matchAll(pattern)]).toHaveLength(1);
+   const legacy='<div id="appStatus" class="app-status" role="status" aria-live="polite" aria-atomic="true" hidden></div>';
+   await route.fulfill({response,body:html.replace(pattern,legacy)});
+  });
+  await page.route(/\/api\/kpi\/records(?:\?.*)?$/,async route=>{
+   if(route.request().method()==='GET')await route.fulfill({status:200,contentType:'application/json',body:'[]'});
+   else await route.abort();
+  });
+  await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();await waitForDemoWorkspace(page);
+  await page.getByRole('button',{name:language==='th'?'ภาษาไทย':'English',exact:true}).click();
+  await page.setViewportSize(mobile?{width:390,height:844}:{width:1440,height:960});await page.goto('/kpi');
+  const frame=page.frameLocator('iframe[title="Smart KPI"]');
+  await expect(frame.locator('html')).toHaveAttribute('data-file-bridge','ready');
+  await expect(frame.locator('#appStatusMessage')).toHaveCount(1);await expect(frame.locator('#appStatusDismiss')).toHaveCount(1);
+  await expect.poll(()=>reads.includes('/api/kpi/teams')&&reads.includes('/api/kpi/records')).toBe(true);
+  await frame.locator('#exportCsvBtn').click();await expect(frame.locator('#appStatus')).toContainText('There is no KPI data to export.');
+  await frame.locator('html').evaluate(()=>{
+   const scope=window as unknown as {PmKpiStatus:{showError:(message:string)=>boolean};showAppStatus:(message:string,type:string)=>void};
+   const original=scope.PmKpiStatus.showError;scope.PmKpiStatus.showError=()=>false;
+   scope.showAppStatus('legacy-one','error');scope.showAppStatus('legacy-two','error');scope.PmKpiStatus.showError=original;
+  });
+  const status=frame.locator('#appStatus'),dismiss=frame.locator('#appStatusDismiss');
+  await expect(status).toContainText('legacy-one');await expect(dismiss).toBeVisible();
+  await expect(dismiss).toHaveAttribute('aria-label',language==='th'?'ปิดข้อความแจ้งข้อผิดพลาด':'Dismiss error message');
+  // Without a host status bridge, scroll to the iframe bottom as in the existing G3 fallback regression.
+  await page.getByRole('button',{name:language==='th'?'ภาษาไทย':'English',exact:true}).focus();
+  await page.keyboard.press('Control+End');await expect(status).toBeInViewport();
+  if(language==='th'&&mobile)await page.screenshot({path:testInfo.outputPath('skew01-legacy-th-mobile.png')});
+  await dismiss.focus();await expect(dismiss).toBeFocused();await dismiss.press('Enter');await expect(status).toContainText('legacy-two');
+  await dismiss.click();await expect(status).toBeHidden();
+  const input=frame.locator('#importFileInput');await input.setInputFiles({name:'invalid.csv',mimeType:'text/csv',buffer:Buffer.from([0xc3,0x28])});
+  const hostStatus=page.getByTestId('kpi-error-status');await expect(hostStatus).toHaveAttribute('data-state','open');
+  await hostStatus.getByRole('button',{name:language==='th'?'ปิดข้อความแจ้งข้อผิดพลาด':'Dismiss error message'}).click();
+  await expect(hostStatus).toHaveAttribute('data-state','closed');await expect(input).toBeEnabled();
+  expect(writes).toEqual([]);expect(errors).toEqual([]);
+ });
+}

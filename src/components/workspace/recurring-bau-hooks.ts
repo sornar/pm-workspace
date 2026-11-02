@@ -4,6 +4,7 @@ import type {SessionInfo} from '@/domain/model';
 import type {BauCommand,BauEnvelope,BauWriteResult} from '@/domain/bau-envelope';
 import {createBauRecovery,bauRecoveryKey} from '@/lib/recurring-bau-recovery';
 import {getRecurringBauOutcome,sendRecurringBauCommand} from '@/lib/recurring-bau-client';
+import {recoverySidecarKey} from '@/lib/recovery-journal';
 
 export const BAU_JOURNAL_EVENT='pm-bau-journal-changed',BAU_RESULT_EVENT='pm-bau-result-changed';
 export function useBauRead<T>(key:string,reader:((signal:AbortSignal)=>Promise<T>)|null,refresh:unknown){
@@ -49,7 +50,7 @@ export function useBauWriter(session:SessionInfo,scopeStamp:string){
   catch(cause){setPending(null);setStorageError(cause instanceof Error?cause.message:'Pending BAU storage is unavailable.');}
  },[create]);
  useEffect(()=>{
-  inspect();const onStorage=(event:StorageEvent)=>{if(event.key===null||event.key===key)inspect();};
+  inspect();const onStorage=(event:StorageEvent)=>{if(event.key===null||event.key===key||event.key===recoverySidecarKey(key))inspect();};
   window.addEventListener('storage',onStorage);window.addEventListener(BAU_JOURNAL_EVENT,inspect);
   return()=>{window.removeEventListener('storage',onStorage);window.removeEventListener(BAU_JOURNAL_EVENT,inspect);};
  },[inspect,key]);

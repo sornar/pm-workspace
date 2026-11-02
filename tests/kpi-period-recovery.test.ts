@@ -13,6 +13,30 @@ function mutex(){let pending=Promise.resolve();return async<T>(_key:string,work:
 };}
 const result={id:'cycle-a',version:3};
 
+test('KP1 does not report success if the pending journal disappears or changes during dispatch',async()=>{
+ for(const mode of ['missing','different'] as const){
+  const data=storage(),key=kpiPeriodRecoveryKey('workspace','alice'),side='pm-journal-sidecar:v2:'+encodeURIComponent(key);
+  const replacement=envelope('replacement-request-001');
+  const writer=createKpiPeriodRecovery({storage:data,key,lock:mutex(),owns:()=>true,
+   send:async()=>{data.values.delete(key);data.values.delete(side);if(mode==='different')data.values.set(key,JSON.stringify(replacement));return result;},
+   outcome:async()=>({status:'unfinished'})});
+  await assert.rejects(writer.write(envelope(),'csrf'),/pending|reconcil/i,mode);
+  assert.deepEqual(writer.pending(),mode==='different'?replacement:null);
+ }
+});
+
+test('KP1 adopts a legacy pending envelope before retrying, or refuses to dispatch if adoption fails',async()=>{
+ for(const mode of ['available','blocked'] as const){
+  const data=storage(),key=kpiPeriodRecoveryKey('workspace','alice'),side='pm-journal-sidecar:v2:'+encodeURIComponent(key),original=envelope();
+  data.values.set(key,JSON.stringify(original));let sends=0;
+  const guarded={...data,setItem:(name:string,value:string)=>{if(mode==='blocked'&&name===side)throw Error('Sidecar unavailable');data.setItem(name,value);}};
+  const writer=createKpiPeriodRecovery({storage:guarded,key,lock:mutex(),owns:()=>true,outcome:async()=>({status:'unfinished'}),
+   send:async input=>{sends++;assert.deepEqual(input,original);assert.deepEqual(JSON.parse(data.getItem(side)!),{version:2,state:'pending',envelope:original});return result;}});
+  if(mode==='blocked'){await assert.rejects(writer.retry('csrf'),/Sidecar unavailable/);assert.equal(sends,0);assert.deepEqual(writer.pending(),original);}
+  else{assert.deepEqual(await writer.retry('csrf'),result);assert.equal(sends,1);}
+ }
+});
+
 test('KP1 recovery persists and verifies the exact envelope before any dispatch',async()=>{
  const data=storage(),key=kpiPeriodRecoveryKey('workspace','alice');let sent=0;
  const writer=createKpiPeriodRecovery({storage:data,key,lock:mutex(),owns:()=>true,
@@ -69,6 +93,7 @@ test('KP1 a definite first rejection clears the journal, but 403 after uncertain
   send:async()=>{if(unknown)throw new ApiError(0,'NETWORK','Lost','unknown');throw new ApiError(403,'FORBIDDEN','Current actor denied');},
   outcome:async()=>{throw new ApiError(403,'FORBIDDEN','Membership revoked');}});
  await assert.rejects(writer.write(envelope(),'csrf'));assert.equal(writer.pending(),null);
+ assert.deepEqual(JSON.parse(data.values.get('pm-journal-sidecar:v2:'+encodeURIComponent(key))!),{version:2,state:'first-rejected',requestId:envelope().requestId});
  unknown=true;await assert.rejects(writer.write(envelope(),'csrf'));unknown=false;
  await assert.rejects(writer.check());await assert.rejects(writer.retry('csrf'));assert.equal(writer.pending()?.requestId,envelope().requestId);
 });
@@ -114,4 +139,15 @@ test('KP1 failed journal removal after a commit stays recoverable and never perm
   send:async()=>{sends++;return result;},outcome:async()=>({status:'completed',result})});
  await assert.rejects(writer.write(envelope(),'csrf'));assert.equal(sends,1);assert.ok(writer.pending());
  await assert.rejects(writer.write(envelope('replacement-after-remove'),'csrf'));assert.equal(sends,1);
+});
+
+test('KP1 recovers the original envelope after deletion succeeds and its readback fails',async()=>{
+ const data=storage(),key=kpiPeriodRecoveryKey('workspace','alice');let blocked=false,sends=0;
+ const faulty={...data,getItem:(name:string)=>{if(blocked)throw Error('Synthetic read failure');return data.getItem(name);},
+  removeItem:(name:string)=>{data.removeItem(name);if(name===key)blocked=true;}};
+ const ports={storage:faulty,key,lock:mutex(),owns:()=>true,send:async()=>{sends++;return result;},outcome:async()=>({status:'completed' as const,result})};
+ await assert.rejects(createKpiPeriodRecovery(ports).write(envelope(),'csrf'),/Synthetic read failure/);
+ blocked=false;const recovered=createKpiPeriodRecovery(ports);assert.deepEqual(recovered.pending(),envelope());
+ await assert.rejects(recovered.write(envelope('replacement-after-reload'),'csrf'),/previous|pending|resolve/i);
+ assert.deepEqual(await recovered.check(),{status:'completed',result});assert.equal(sends,1);assert.equal(recovered.pending(),null);
 });

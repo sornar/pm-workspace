@@ -12,7 +12,16 @@ export interface ReleaseMetadata {
  summary:'Multi-team Platform';
  releasedAt:string|null;
  commit:string;
+ deploymentId:string|null;
+ buildContext:'local'|'preview'|'production'|'unknown';
  releases:ReleaseNote[];
+}
+
+export type BuildIdentity={kind:'commit'|'deployment';value:string}|{kind:'local'|'unknown';value:null};
+export function resolveBuildIdentity(metadata:Pick<ReleaseMetadata,'commit'|'deploymentId'|'buildContext'>):BuildIdentity {
+ if(/^[a-f0-9]{7,64}$/i.test(metadata.commit))return {kind:'commit',value:metadata.commit};
+ if(metadata.deploymentId&&/^dpl_[A-Za-z0-9]{1,128}$/.test(metadata.deploymentId))return {kind:'deployment',value:metadata.deploymentId};
+ return {kind:metadata.buildContext==='local'?'local':'unknown',value:null};
 }
 
 const platform:ReleaseNote={
@@ -55,5 +64,7 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
+ deploymentId:process.env.NEXT_PUBLIC_BUILD_DEPLOYMENT_ID||null,
+ buildContext:process.env.NEXT_PUBLIC_BUILD_CONTEXT==='preview'||process.env.NEXT_PUBLIC_BUILD_CONTEXT==='production'||process.env.NEXT_PUBLIC_BUILD_CONTEXT==='unknown'?process.env.NEXT_PUBLIC_BUILD_CONTEXT:'local',
  releases:[current,platform,...history]
 };

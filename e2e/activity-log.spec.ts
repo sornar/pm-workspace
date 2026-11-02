@@ -4,7 +4,7 @@ test('activity menu tracks changes, filters results and opens related tasks on m
  await expect(page.getByRole('heading',{name:'ภาพรวมการทำงาน',exact:true})).toBeVisible();
  const workspace=await (await page.request.get('/api/data')).json();
  const title=`Activity tracking ${Date.now()}`;
- const created=await page.request.post('/api/commands',{headers:{Origin:'http://localhost:3100','X-CSRF-Token':workspace.session.csrf},data:{requestId:crypto.randomUUID(),command:{type:'CREATE_TASK',fields:{title,workstream:'ORDERING',workType:'BAU',estimatedHours:8}}}});expect(created.ok()).toBeTruthy();
+ const created=await page.request.post('/api/commands',{headers:{Origin:new URL(page.url()).origin,'X-CSRF-Token':workspace.session.csrf},data:{requestId:crypto.randomUUID(),command:{type:'CREATE_TASK',fields:{title,workstream:'ORDERING',workType:'BAU',estimatedHours:8}}}});expect(created.ok()).toBeTruthy();
  await page.getByTestId('desktop-sidebar').hover();await page.getByRole('link',{name:'ประวัติกิจกรรม',exact:true}).click();
  await expect(page).toHaveURL(/\/activity$/);await expect(page.getByRole('heading',{name:'ประวัติกิจกรรม',level:1})).toBeVisible();
  await page.getByRole('button',{name:'รีเฟรช',exact:true}).click();

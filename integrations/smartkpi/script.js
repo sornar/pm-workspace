@@ -151,7 +151,8 @@ function clearProtectedState() {
     clearAdminState();
     try {
         localStorage.removeItem(LEGACY_STORAGE_KEY);
-    } catch (error) {
+    } catch {
+        // Continue clearing protected state when legacy storage is unavailable.
     }
     document.getElementById('kpiForm')?.reset();
     const importInput = document.getElementById('importFileInput');
@@ -212,17 +213,27 @@ function bindDashboardHandlers() {
     document.getElementById('ownerFilter').addEventListener('change', filterAndRender);
     document.getElementById('statusFilter').addEventListener('change', filterAndRender);
     document.getElementById('clearFiltersBtn').addEventListener('click', clearFilters);
+    document.getElementById('dashboardClearFiltersBtn')?.addEventListener('click', () => {
+        clearFilters();
+        document.getElementById('searchInput')?.focus();
+    });
     document.getElementById('bulkDeleteBtn').addEventListener('click', handleBulkDelete);
     document.getElementById('progressToggleBtn').addEventListener('click', toggleProgressOverview);
     document.getElementById('progressSortControl').addEventListener('change', handleProgressOverviewSortChange);
     document.getElementById('progressGridViewBtn').addEventListener('click', () => setProgressOverviewView('grid'));
     document.getElementById('progressListViewBtn').addEventListener('click', () => setProgressOverviewView('list'));
+    document.getElementById('progressOverview')?.addEventListener('click', event => {
+        const action = event.target?.closest?.('[data-progress-details]');
+        if (!action) return;
+        const id = Number(action.dataset.progressDetails);
+        if (Number.isSafeInteger(id) && id > 0) viewKpiDetails(id);
+    });
     document.getElementById('importFileBtn').addEventListener('click', () => {
         if(document.documentElement.dataset.fileBridge!=='ready'){showAppStatus('File import is still connecting. Please try again.','warning');return;}
         document.getElementById('importFileInput').click();
     });
     document.getElementById('importFileInput').addEventListener('change', handleImportFile);
-    document.getElementById('appStatusDismiss').addEventListener('click', dismissAppStatus);
+    ensureAppStatusNodes();
     document.getElementById('exportCsvBtn').addEventListener('click', exportKpisAsCsv);
 
     document.getElementById('templateCsvBtn').addEventListener('click',()=>{
@@ -430,7 +441,7 @@ function populateKpiWorkstreamOptions(teamName = '', selectedWorkstream = '') {
         const option = document.createElement('option'); option.value = selectedWorkstream; option.textContent = historical?.name || selectedWorkstream; workstreamSelect.append(option);
     }
     workstreamSelect.value = selectedWorkstream || '';
-    workstreamSelect.disabled = !teamName;
+    workstreamSelect.disabled = !teamName || document.body.classList.contains('kpi-readonly');
 }
 
 function populateKpiTeamOptions(selectedTeam = '', selectedWorkstream = '') {
@@ -457,7 +468,6 @@ function applyPermissionUi(context = SmartKpiAuth.getContext()) {
     const canWrite = Boolean(context?.canCreateKpis);
     document.querySelectorAll('.viewer-write-control').forEach(control => {
         control.hidden = !canWrite;
-        control.disabled = !canWrite;
     });
     if (!canWrite) {
         selectedKpiIds.clear();
@@ -465,6 +475,21 @@ function applyPermissionUi(context = SmartKpiAuth.getContext()) {
     }
     populateKpiTeamOptions();
     if (dashboardInitialized) renderKpiTable();
+    syncKpiWriteControls();
+}
+
+function syncKpiWriteControls() {
+    const blocked = document.body.classList.contains('kpi-readonly');
+    const canWrite = Boolean(SmartKpiAuth.getContext()?.canCreateKpis);
+    document.querySelectorAll('.viewer-write-control').forEach(control => {
+        control.disabled = blocked || !canWrite || (control.id === 'bulkDeleteBtn' && selectedKpiIds.size === 0);
+    });
+    document.querySelectorAll('#emptyAddKpiBtn, .row-menu-action[data-action="edit"], .row-menu-action[data-action="delete"], #confirmDeleteBtn').forEach(control => {
+        control.disabled = blocked;
+    });
+    document.querySelectorAll('#kpiForm input, #kpiForm select, #kpiForm textarea, #kpiForm button[type="submit"]').forEach(control => {
+        control.disabled = blocked || (control.id === 'kpiWorkstream' && !document.getElementById('kpiTeam').value);
+    });
 }
 
 function isRootAccount(user) {
@@ -552,7 +577,7 @@ async function reconcilePendingAdminMutation(pendingPromise, refreshAuthoritativ
     if (pendingPromise) {
         try {
             await pendingPromise;
-        } catch (error) {
+        } catch {
             mutationFailed = true;
         }
     }
@@ -967,7 +992,7 @@ async function supabaseRequest(search = '', options = {}) {
         if (rawBody) {
             try {
                 responseData = JSON.parse(rawBody);
-            } catch (error) {
+            } catch {
                 responseData = rawBody;
             }
         }
@@ -1320,6 +1345,13 @@ function getDashboardStats(kpis = getKpiData()) {
 // Render dashboard summary cards
 function renderDashboard() {
     const stats = getDashboardStats(getFilteredKpis());
+    const activeFilterCount = getActiveFilters().length;
+    const scope = document.getElementById('dashboardScope');
+    const clearScope = document.getElementById('dashboardClearFiltersBtn');
+    if (scope) scope.textContent = activeFilterCount
+        ? `${activeFilterCount} ${kpiText(activeFilterCount === 1 ? 'active filter' : 'active filters')}`
+        : kpiText('All KPIs');
+    if (clearScope) clearScope.hidden = activeFilterCount === 0;
     
     document.getElementById('totalKpis').textContent = stats.total;
     document.getElementById('onTrackKpis').textContent = stats.onTrack;
@@ -1338,8 +1370,8 @@ function renderDashboard() {
                 ? 'Below target'
                 : 'On target';
         avgRatingMetaElement.textContent = stats.total > 0
-            ? `Target 3.0 / ${averageStatus}`
-            : 'Target 3.0';
+            ? `${kpiText('Target')} 3.0 / ${kpiText(averageStatus)}`
+            : `${kpiText('Target')} 3.0`;
     }
 }
 
@@ -1367,7 +1399,7 @@ function populateYearFilter() {
     
     const yearFilter = document.getElementById('yearFilter');
     const selectedYear = yearFilter.value;
-    let html = '<option value="">All Years</option>';
+    let html = `<option value="">${escapeHtml(kpiText('All Years'))}</option>`;
 
     years.forEach(year => {
         html += `<option value="${year}">${year}</option>`;
@@ -1386,7 +1418,7 @@ function populateTeamFilter() {
     const teams = [...new Set(kpis.map(kpi => kpi.team))].sort((a, b) => a.localeCompare(b));
     const teamFilter = document.getElementById('teamFilter');
     const selectedTeam = teamFilter.value;
-    let html = '<option value="">All Teams</option>';
+    let html = `<option value="">${escapeHtml(kpiText('All Teams'))}</option>`;
 
     teams.forEach(team => {
         html += `<option value="${escapeHtml(team)}">${escapeHtml(team)}</option>`;
@@ -1405,7 +1437,7 @@ function populateWorkstreamFilter() {
         .filter(team => !teamName || team.teamName === teamName)
         .flatMap(team => team.workstreams)
         .filter(workstream => workstream.isActive || getKpiData().some(kpi => kpi.workstreamId === workstream.id));
-    filter.innerHTML = '<option value="">All Workstreams</option>' + workstreams.map(workstream =>
+    filter.innerHTML = `<option value="">${escapeHtml(kpiText('All Workstreams'))}</option>` + workstreams.map(workstream =>
         `<option value="${escapeHtml(workstream.id)}">${escapeHtml(workstream.name)}</option>`).join('');
     if (workstreams.some(workstream => workstream.id === selected)) filter.value = selected;
 }
@@ -1415,7 +1447,7 @@ function populateOwnerFilter() {
     const owners = [...new Set(kpis.map(kpi => kpi.owner))].sort((a, b) => a.localeCompare(b));
     const ownerFilter = document.getElementById('ownerFilter');
     const selectedOwner = ownerFilter.value;
-    let html = '<option value="">All Owners</option>';
+    let html = `<option value="">${escapeHtml(kpiText('All Owners'))}</option>`;
 
     owners.forEach(owner => {
         html += `<option value="${escapeHtml(owner)}">${escapeHtml(owner)}</option>`;
@@ -1501,6 +1533,16 @@ function filterAndRender() {
     renderActiveFilterChips();
 }
 
+// Locale changes update app-owned labels without rebuilding filter choices or form drafts.
+window.refreshKpiLocale = function refreshKpiLocale() {
+    if (!dashboardInitialized) return;
+    renderDashboard();
+    renderProgressOverview();
+    renderKpiTable();
+    updateResultSummary();
+    renderActiveFilterChips();
+};
+
 function clearFilters() {
     document.getElementById('searchInput').value = '';
     document.getElementById('yearFilter').value = '';
@@ -1514,7 +1556,8 @@ function clearFilters() {
 
 function getActiveFilters() {
     const filters = [];
-    const searchValue = document.getElementById('searchInput')?.value.trim();
+    // Keep the indicator aligned with the exact value used by getFilteredKpis().
+    const searchValue = document.getElementById('searchInput')?.value;
     const yearValue = document.getElementById('yearFilter')?.value;
     const teamValue = document.getElementById('teamFilter')?.value;
     const workstreamValue = document.getElementById('workstreamFilter')?.value;
@@ -1570,8 +1613,8 @@ function renderActiveFilterChips() {
 
     const filters = getActiveFilters();
     chipContainer.innerHTML = filters.map(filter => `
-        <button type="button" class="active-filter-chip" data-clear-filter="${filter.key}" aria-label="Clear ${escapeHtml(filter.label)} filter">
-            <span>${escapeHtml(filter.label)}: ${escapeHtml(filter.value)}</span>
+        <button type="button" class="active-filter-chip" data-clear-filter="${filter.key}" aria-label="${escapeHtml(window.PmKpiLocale?.language === 'th' ? `${kpiText('Clear filters')}: ${kpiText(filter.label)}` : `Clear ${filter.label} filter`)}">
+            <span>${escapeHtml(kpiText(filter.label))}: ${escapeHtml(filter.key === 'status' ? kpiText(filter.value) : filter.value)}</span>
             <span aria-hidden="true">x</span>
         </button>
     `).join('');
@@ -1587,8 +1630,8 @@ function updateResultSummary() {
     }
 
     resultSummary.textContent = filteredCount === totalCount
-        ? `${totalCount} KPI records`
-        : `${filteredCount} of ${totalCount} KPI records`;
+        ? `${totalCount} ${kpiText('KPI records')}`
+        : `${filteredCount} ${kpiText('of')} ${totalCount} ${kpiText('KPI records')}`;
 }
 
 function pruneSelectedKpiIds() {
@@ -1638,19 +1681,14 @@ function handleSelectAllToggle(event) {
 function updateSelectionUi(filteredKpis = getFilteredKpis()) {
     const selectedCount = selectedKpiIds.size;
     const selectionSummary = document.getElementById('selectionSummary');
-    const bulkDeleteBtn = document.getElementById('bulkDeleteBtn');
     const selectAllCheckbox = document.getElementById('selectAllCheckbox');
     const visibleIds = filteredKpis.map(kpi => kpi.id);
     const selectedVisibleCount = visibleIds.filter(id => selectedKpiIds.has(id)).length;
 
     if (selectionSummary) {
         selectionSummary.textContent = selectedCount === 0
-            ? 'No KPIs selected'
-            : `${selectedCount} selected`;
-    }
-
-    if (bulkDeleteBtn) {
-        bulkDeleteBtn.disabled = selectedCount === 0;
+            ? kpiText('No KPIs selected')
+            : `${selectedCount} ${kpiText('selected')}`;
     }
 
     if (selectAllCheckbox) {
@@ -1658,6 +1696,7 @@ function updateSelectionUi(filteredKpis = getFilteredKpis()) {
         selectAllCheckbox.checked = visibleIds.length > 0 && selectedVisibleCount === visibleIds.length;
         selectAllCheckbox.indeterminate = selectedVisibleCount > 0 && selectedVisibleCount < visibleIds.length;
     }
+    syncKpiWriteControls();
 }
 
 function handleBulkDelete() {
@@ -1671,7 +1710,7 @@ function handleBulkDelete() {
             assertCanWriteTeam(kpi.team);
         });
         openDeleteModal([...selectedKpiIds]);
-    } catch (error) {
+    } catch {
         showAppStatus('Your PM Workspace access has changed. Refresh the page.', 'error');
     }
 }
@@ -1694,7 +1733,9 @@ function setProgressOverviewView(view) {
 
 function updateProgressOverviewViewButtons() {
     document.querySelectorAll('.progress-view-btn').forEach(button => {
-        button.classList.toggle('is-active', button.dataset.view === progressOverviewView);
+        const selected = button.dataset.view === progressOverviewView;
+        button.classList.toggle('is-active', selected);
+        button.setAttribute('aria-pressed', String(selected));
     });
 }
 
@@ -1780,7 +1821,7 @@ function getProgressStatusPriority(kpi) {
 function getProgressSortLabel() {
     const progressSortControl = document.getElementById('progressSortControl');
     const selectedOption = progressSortControl?.selectedOptions?.[0];
-    return selectedOption ? selectedOption.textContent.trim() : 'Status priority';
+    return selectedOption ? selectedOption.textContent.trim() : kpiText('Status priority');
 }
 
 // Progress overview card metadata keeps the cards useful without overloading the layout.
@@ -1796,7 +1837,7 @@ function getProgressCardWeight(kpi) {
 function getProgressCardWeightMarkup(kpi) {
     const weight = getProgressCardWeight(kpi);
     return weight > 0
-        ? `<span class="progress-meta-chip">Weight ${escapeHtml(weight)}%</span>`
+        ? `<span class="progress-meta-chip">${escapeHtml(kpiText('Weight'))} ${escapeHtml(weight)}%</span>`
         : '';
 }
 
@@ -1867,6 +1908,7 @@ function clearFormFeedback() {
 }
 
 const pendingAppErrors = [];
+const appStatusDismissBound = new WeakSet();
 let modalStatusFocusOrigin = null;
 let modalStatusObserver = null;
 let modalObservedButton = null;
@@ -1941,14 +1983,51 @@ function syncModalStatus() {
     watchModalHostStatus(notice.querySelector('button'), panel, hostMessage);
 }
 
+function ensureAppStatusNodes() {
+    const status = document.getElementById('appStatus');
+    if (!status) return null;
+    let message = status.querySelector('#appStatusMessage');
+    let dismiss = status.querySelector('#appStatusDismiss');
+    if (!message) {
+        message = document.createElement('span');
+        message.id = 'appStatusMessage';
+        message.className = 'app-status__message';
+        for (const node of Array.from(status.childNodes)) {
+            if (node.nodeType === 3) message.append(node);
+        }
+        if (!status.hasAttribute('role')) {
+            message.setAttribute('role', 'status');
+            message.setAttribute('aria-live', 'polite');
+            message.setAttribute('aria-atomic', 'true');
+        }
+        status.prepend(message);
+    }
+    if (!dismiss) {
+        dismiss = document.createElement('button');
+        dismiss.id = 'appStatusDismiss';
+        dismiss.type = 'button';
+        dismiss.className = 'app-status__dismiss';
+        dismiss.setAttribute('aria-label', kpiText('Dismiss error message'));
+        dismiss.textContent = '×';
+        dismiss.hidden = true;
+        status.append(dismiss);
+    }
+    if (!appStatusDismissBound.has(dismiss)) {
+        dismiss.addEventListener('click', dismissAppStatus);
+        appStatusDismissBound.add(dismiss);
+    }
+    return {status, message, dismiss};
+}
+
 function clearAppStatus() {
     pendingAppErrors.length = 0;
-    const status = document.getElementById('appStatus');
-    if (!status) return;
+    const nodes = ensureAppStatusNodes();
+    if (!nodes) return;
+    const {status, message, dismiss} = nodes;
     window.clearTimeout(showAppStatus.timeoutId);
     status.hidden = true;
-    document.getElementById('appStatusMessage').textContent = '';
-    document.getElementById('appStatusDismiss').hidden = true;
+    message.textContent = '';
+    dismiss.hidden = true;
     delete status.dataset.type;
     syncModalStatus();
 }
@@ -1956,7 +2035,9 @@ function clearAppStatus() {
 function dismissAppStatus() {
     pendingAppErrors.shift();
     if (pendingAppErrors.length) {
-        document.getElementById('appStatusMessage').textContent = pendingAppErrors[0];
+        const nodes = ensureAppStatusNodes();
+        if (!nodes) return;
+        nodes.message.textContent = pendingAppErrors[0];
         syncModalStatus();
         return;
     }
@@ -1964,8 +2045,9 @@ function dismissAppStatus() {
 }
 
 function showAppStatus(message, type = 'info') {
-    const status = document.getElementById('appStatus');
-    if (!status) return;
+    const nodes = ensureAppStatusNodes();
+    if (!nodes) return;
+    const {status, dismiss} = nodes;
     if (type === 'error' && window.PmKpiStatus?.showError(message)) {
         if (status.dataset.type !== 'error') clearAppStatus();
         return;
@@ -1973,8 +2055,8 @@ function showAppStatus(message, type = 'info') {
     if (!status.hidden && status.dataset.type === 'error' && type !== 'error') return;
     window.clearTimeout(showAppStatus.timeoutId);
     if (type === 'error' && !pendingAppErrors.includes(message)) pendingAppErrors.push(message);
-    document.getElementById('appStatusMessage').textContent = type === 'error' ? pendingAppErrors[0] : message;
-    document.getElementById('appStatusDismiss').hidden = type !== 'error';
+    nodes.message.textContent = type === 'error' ? pendingAppErrors[0] : message;
+    dismiss.hidden = type !== 'error';
     status.hidden = false;
     status.dataset.type = type;
     if (type === 'error') syncModalStatus();
@@ -2103,7 +2185,7 @@ function editKpi(id) {
     if (!kpi) return;
     try {
         assertCanWriteTeam(kpi.team);
-    } catch (error) {
+    } catch {
         showAppStatus('Your PM Workspace access has changed. Refresh the page.', 'error');
         return;
     }
@@ -2173,7 +2255,7 @@ function openDeleteModal(id) {
             if (!kpi) throw new Error('KPI_NOT_FOUND');
             assertCanWriteTeam(kpi.team);
         });
-    } catch (error) {
+    } catch {
         showAppStatus('Your PM Workspace access has changed. Refresh the page.', 'error');
         return;
     }
@@ -2288,7 +2370,7 @@ async function handleFormSubmit(e) {
             assertCanWriteTeam(existingKpi.team);
         }
         assertCanWriteTeam(kpiData.team);
-    } catch (error) {
+    } catch {
         showFormFeedback('Your PM Workspace access has changed. Refresh the page.', 'kpiTeam');
         return;
     }
@@ -2975,8 +3057,16 @@ function rememberFocusBeforeModal() {
 }
 
 function restoreFocusAfterModal() {
-    if (lastFocusedElement && typeof lastFocusedElement.focus === 'function' && document.contains(lastFocusedElement)) {
-        lastFocusedElement.focus();
+    let target = lastFocusedElement;
+    const detailFocusId = target?.dataset?.progressDetails;
+    // Locale and iframe resize can rebuild the cards while a modal is open.
+    if (detailFocusId && !target.isConnected) {
+        target = [...document.querySelectorAll('[data-progress-details]')]
+            .find(button => button.dataset.progressDetails === detailFocusId)
+            || document.getElementById('progressGridViewBtn');
+    }
+    if (target && typeof target.focus === 'function' && document.contains(target)) {
+        target.focus();
     }
     lastFocusedElement = null;
 }
@@ -3568,6 +3658,7 @@ function renderProgressOverview() {
     if (!container) {
         return;
     }
+    const focusedDetailId = document.hasFocus() ? document.activeElement?.dataset?.progressDetails : null;
 
     updateProgressOverviewViewButtons();
     const kpis = getSortedProgressOverviewKpis();
@@ -3581,8 +3672,8 @@ function renderProgressOverview() {
         const activeFilters = getActiveFilters();
         container.innerHTML = `
             <div class="empty-state empty-state-panel">
-                <strong>No progress cards match these filters.</strong>
-                <span>${activeFilters.length > 0 ? 'Adjust the active filters to bring KPI cards back.' : 'Create a KPI to start tracking progress.'}</span>
+                <strong>${escapeHtml(kpiText('No progress cards match these filters.'))}</strong>
+                <span>${escapeHtml(kpiText(activeFilters.length > 0 ? 'Adjust the active filters to bring KPI cards back.' : 'Create a KPI to start tracking progress.'))}</span>
             </div>
         `;
         container.classList.remove('is-scrollable-collapsed', 'is-list-view');
@@ -3592,7 +3683,7 @@ function renderProgressOverview() {
             toggleButton.hidden = true;
         }
         if (meta) {
-            meta.textContent = '0 cards';
+            meta.textContent = `0 ${kpiText('cards')}`;
         }
         return;
     }
@@ -3609,7 +3700,7 @@ function renderProgressOverview() {
             <div class="progress-item progress-item-${statusClass}">
                 <div class="progress-card-top">
                     <div class="progress-card-tags">
-                        <span class="progress-status-badge progress-status-${statusClass}">${status}</span>
+                        <span class="progress-status-badge progress-status-${statusClass}">${escapeHtml(kpiText(status))}</span>
                         <span class="progress-category-chip">${escapeHtml(category)}</span>
                     </div>
                     <span class="progress-percent">${Math.round(progress)}%</span>
@@ -3623,14 +3714,15 @@ function renderProgressOverview() {
                         <div class="progress-fill" style="transform: scaleX(${Math.min(progress, 100) / 100}); background: ${progressColor};"></div>
                     </div>
                     <div class="progress-details">
-                        <span>Actual ${formatProgressMetricValue(kpi.actual)} ${escapeHtml(kpi.unit)}</span>
-                        <span>Target ${formatProgressMetricValue(kpi.target)} ${escapeHtml(kpi.unit)}</span>
+                        <span>${escapeHtml(kpiText('Actual'))} ${formatProgressMetricValue(kpi.actual)} ${escapeHtml(kpi.unit)}</span>
+                        <span>${escapeHtml(kpiText('Target'))} ${formatProgressMetricValue(kpi.target)} ${escapeHtml(kpi.unit)}</span>
                     </div>
                 </div>
                 <div class="progress-card-meta">
-                    <span class="progress-meta-chip ${dueSoonClass}">Due ${formatDisplayDate(kpi.endDate)}</span>
+                    <span class="progress-meta-chip ${dueSoonClass}">${escapeHtml(kpiText('Due'))} ${formatDisplayDate(kpi.endDate)}</span>
                     ${getProgressCardWeightMarkup(kpi)}
                 </div>
+                <button type="button" class="progress-details-action" data-progress-details="${kpi.id}" aria-label="${escapeHtml(kpiText('Open details'))}: ${escapeHtml(kpi.name)}">${escapeHtml(kpiText('Open details'))}</button>
             </div>
         `;
     }).join('');
@@ -3639,13 +3731,19 @@ function renderProgressOverview() {
 
     if (meta) {
         meta.textContent = shouldCollapse
-            ? `Showing ${visibleKpis.length} of ${kpis.length} cards / ${getProgressSortLabel()} / ${progressOverviewView === 'list' ? 'List view' : 'Grid view'}`
-            : `${kpis.length} cards / ${getProgressSortLabel()} / ${progressOverviewView === 'list' ? 'List view' : 'Grid view'}`;
+            ? `${kpiText('Showing')} ${visibleKpis.length} ${kpiText('of')} ${kpis.length} ${kpiText('cards')} / ${getProgressSortLabel()} / ${kpiText(progressOverviewView === 'list' ? 'List view' : 'Grid view')}`
+            : `${kpis.length} ${kpiText('cards')} / ${getProgressSortLabel()} / ${kpiText(progressOverviewView === 'list' ? 'List view' : 'Grid view')}`;
     }
 
     if (toggleButton) {
         toggleButton.hidden = kpis.length <= visibleLimit;
-        toggleButton.textContent = isProgressOverviewExpanded ? 'Show Less' : 'Show More';
+        toggleButton.textContent = kpiText(isProgressOverviewExpanded ? 'Show Less' : 'Show More');
+    }
+    if (focusedDetailId) {
+        const replacement = [...container.querySelectorAll('[data-progress-details]')]
+            .find(button => button.dataset.progressDetails === focusedDetailId)
+            || document.getElementById('progressGridViewBtn');
+        replacement?.focus({ preventScroll: true });
     }
 }
 
@@ -3731,7 +3829,7 @@ function handleRowMenuKeydown(event) {
     if (!menuAction) return;
 
     const menu = menuAction.closest('.table-row-menu');
-    const actions = [...menu.querySelectorAll('.row-menu-action')];
+    const actions = [...menu.querySelectorAll('.row-menu-action:not(:disabled)')];
     const currentIndex = actions.indexOf(menuAction);
 
     if (event.key === 'Escape') {
@@ -3857,7 +3955,7 @@ function renderKpiTableHeader() {
     const canWrite = Boolean(SmartKpiAuth.getContext()?.canCreateKpis);
     tableHeaderRow.innerHTML = `
         <th class="selection-column">
-            ${canWrite ? '<input type="checkbox" id="selectAllCheckbox" aria-label="Select all visible KPIs">' : '<span class="sr-only">Selection unavailable</span>'}
+            ${canWrite ? `<input type="checkbox" id="selectAllCheckbox" aria-label="${escapeHtml(kpiText('Select all visible KPIs'))}">` : `<span class="sr-only">${escapeHtml(kpiText('Selection unavailable'))}</span>`}
         </th>
         <th>${renderKpiTableSortButton('KPI Name', 'name')}</th>
         <th>${renderKpiTableSortButton('Owner', 'owner')}</th>
@@ -3869,18 +3967,19 @@ function renderKpiTableHeader() {
         <th>${renderKpiTableSortButton('Status', 'status')}</th>
         <th>${renderKpiTableSortButton('Rating', 'rating')}</th>
         <th>${renderKpiTableSortButton('SMART', 'smart')}</th>
-        <th class="actions-column">Actions</th>
+        <th class="actions-column">${escapeHtml(kpiText('Actions'))}</th>
     `;
 }
 
 function renderKpiTableSortButton(label, key) {
     const isActive = kpiTableSort.key === key;
-    const directionLabel = isActive ? (kpiTableSort.direction === 'asc' ? 'Ascending' : 'Descending') : 'Not sorted';
+    const directionLabel = kpiText(isActive ? (kpiTableSort.direction === 'asc' ? 'Ascending' : 'Descending') : 'Not sorted');
+    const translatedLabel = kpiText(label);
     const indicator = isActive ? (kpiTableSort.direction === 'asc' ? '^' : 'v') : '<>';
 
     return `
-        <button type="button" class="table-sort-btn ${isActive ? 'is-active' : ''}" data-sort-key="${key}" aria-label="Sort by ${escapeHtml(label)}. ${directionLabel}.">
-            <span>${escapeHtml(label)}</span>
+        <button type="button" class="table-sort-btn ${isActive ? 'is-active' : ''}" data-sort-key="${key}" aria-label="${escapeHtml(kpiText('Sort by'))} ${escapeHtml(translatedLabel)}. ${escapeHtml(directionLabel)}.">
+            <span>${escapeHtml(translatedLabel)}</span>
             <span class="table-sort-indicator" aria-hidden="true">${indicator}</span>
         </button>
     `;
@@ -3897,7 +3996,7 @@ function getSortedTableKpis() {
     const compareSmart = (left, right) => getSmartCompletionCount(left.smart) - getSmartCompletionCount(right.smart);
 
     kpis.sort((left, right) => {
-        let sortResult = 0;
+        let sortResult;
 
         switch (kpiTableSort.key) {
             case 'owner':
@@ -4016,7 +4115,7 @@ function renderFilterRecoveryActions(emptyAccessState) {
     const filters = getActiveFilters();
     if (filters.length === 0) {
         return emptyAccessState?.canAdd
-            ? '<button type="button" class="btn btn-secondary" id="emptyAddKpiBtn">Add KPI</button>'
+            ? `<button type="button" class="btn btn-secondary" id="emptyAddKpiBtn">${escapeHtml(kpiText('Add KPI'))}</button>`
             : '';
     }
 
@@ -4024,10 +4123,10 @@ function renderFilterRecoveryActions(emptyAccessState) {
         <div class="empty-filter-actions">
             ${filters.map(filter => `
                 <button type="button" class="btn btn-secondary btn-sm" data-clear-filter="${filter.key}">
-                    Clear ${escapeHtml(filter.label)}
+                    ${escapeHtml(kpiText('Clear'))} ${escapeHtml(kpiText(filter.label))}
                 </button>
             `).join('')}
-            <button type="button" class="btn btn-primary btn-sm" data-clear-all-filters="true">Show all KPIs</button>
+            <button type="button" class="btn btn-primary btn-sm" data-clear-all-filters="true">${escapeHtml(kpiText('Show all KPIs'))}</button>
         </div>
     `;
 }
@@ -4040,13 +4139,13 @@ function renderEmptyKpiTableState() {
         getAllowedActiveTeams()
     );
     const filterCopy = filters.length > 0
-        ? `No records match ${filters.map(filter => `${filter.label} "${filter.value}"`).join(', ')}.`
+        ? `${kpiText('No records match')} ${filters.map(filter => `${kpiText(filter.label)} "${filter.key === 'status' ? kpiText(filter.value) : filter.value}"`).join(', ')}.`
         : totalCount === 0
-            ? 'No KPI records exist yet.'
-            : 'No KPI records match the current view.';
+            ? kpiText('No KPI records exist yet.')
+            : kpiText('No KPI records match the current view.');
     const helperCopy = filters.length > 0
-        ? 'Clear one filter or show the full list to recover the previous results.'
-        : emptyAccessState.helperCopy;
+        ? kpiText('Clear one filter or show the full list to recover the previous results.')
+        : kpiText(emptyAccessState.helperCopy);
 
     return `
         <tr class="empty-row">
@@ -4200,9 +4299,9 @@ function renderKpiTable() {
                         type="checkbox"
                         class="row-select-checkbox"
                         data-kpi-id="${kpi.id}"
-                        aria-label="Select ${escapeHtml(kpi.name)}"
+                        aria-label="${escapeHtml(kpiText('Select'))} ${escapeHtml(kpi.name)}"
                         ${isSelected ? 'checked' : ''}
-                    >` : '<span class="sr-only">Read only</span>'}
+                    >` : `<span class="sr-only">${escapeHtml(kpiText('Read only'))}</span>`}
                 </td>
                 <td>
                     <div class="kpi-name-cell">
@@ -4227,8 +4326,8 @@ function renderKpiTable() {
                         <span>${Math.round(progress)}%</span>
                     </div>
                 </td>
-                <td data-label="Status"><span class="badge badge-${status.toLowerCase().replace('-', '-')}">${status}</span></td>
-                <td data-label="Rating">
+                <td data-label="${escapeHtml(kpiText('Status'))}"><span class="badge badge-${status.toLowerCase().replace('-', '-')}">${escapeHtml(kpiText(status))}</span></td>
+                <td data-label="${escapeHtml(kpiText('Rating'))}">
                     ${renderCompactRatingCell(kpi, ratingComparison)}
                 </td>
                 <td data-label="SMART">
@@ -4236,12 +4335,12 @@ function renderKpiTable() {
                         class="smart-summary-cell smart-criteria-cell"
                         data-smart-tooltip="${escapeHtml(getSmartTooltip(kpi.smart))}"
                         tabindex="0"
-                        aria-label="SMART criteria ${getSmartCompletionCount(kpi.smart)} out of 5"
+                        aria-label="${escapeHtml(kpiText('SMART criteria'))} ${getSmartCompletionCount(kpi.smart)} ${escapeHtml(kpiText('out of 5'))}"
                     >
                         ${renderCompactSmartBadge(kpi.smart)}
                     </div>
                 </td>
-                <td data-label="Actions">
+                <td data-label="${escapeHtml(kpiText('Actions'))}">
                     <div class="table-row-actions">
                         <button
                             type="button"
@@ -4249,19 +4348,19 @@ function renderKpiTable() {
                             data-kpi-id="${kpi.id}"
                             aria-expanded="${isExpanded ? 'true' : 'false'}"
                         >
-                            ${isExpanded ? 'Hide' : 'Details'}
+                            ${escapeHtml(kpiText(isExpanded ? 'Hide' : 'Details'))}
                         </button>
                         <div class="table-row-menu ${isMenuOpen ? 'is-open' : ''}">
                             <button
                                 type="button"
                                 class="row-menu-toggle"
                                 data-kpi-id="${kpi.id}"
-                                aria-label="More actions for ${escapeHtml(kpi.name)}"
+                                aria-label="${escapeHtml(kpiText('More actions for'))} ${escapeHtml(kpi.name)}"
                                 aria-haspopup="menu"
                                 aria-expanded="${isMenuOpen ? 'true' : 'false'}"
                                 aria-controls="rowMenu${kpi.id}"
                             >...</button>
-                            <div class="row-menu-list" id="rowMenu${kpi.id}" role="menu" aria-label="Actions for ${escapeHtml(kpi.name)}">
+                            <div class="row-menu-list" id="rowMenu${kpi.id}" role="menu" aria-label="${escapeHtml(kpiText('Actions for'))} ${escapeHtml(kpi.name)}">
                                 <button type="button" class="row-menu-action" data-kpi-id="${kpi.id}" data-action="view" role="menuitem">View Full</button>
                                 ${canWriteKpi ? `<button type="button" class="row-menu-action" data-kpi-id="${kpi.id}" data-action="edit" role="menuitem">Edit</button>
                                 <button type="button" class="row-menu-action is-danger" data-kpi-id="${kpi.id}" data-action="delete" role="menuitem">Delete</button>` : ''}

@@ -16,4 +16,11 @@ export function getTaskContext(signal?:AbortSignal){return api<TaskContext>('/ap
 export function getOverview(query:OverviewQuery,signal?:AbortSignal){const params=new URLSearchParams({weekStart:query.weekStart});if(query.teamId)params.set('team',query.teamId);if(query.projectId)params.set('project',query.projectId);return api<OverviewPage>('/api/overview?'+params.toString(),{signal});}
 export function getTaskDetail(taskId:string,signal?:AbortSignal){return api<ScopedTaskDetailPage>('/api/task-detail?'+new URLSearchParams({taskId}).toString(),{signal});}
 export function getWorkspace(signal?:AbortSignal){return api<{data:WorkspaceData;session:SessionInfo}>('/api/data',{signal});}
-export function sendCommand(envelope:Envelope,csrf:string,secrets:{integrationSecret?:string;scimToken?:string}={}){return api<{result:CommandResult}>('/api/commands',{method:'POST',headers:{'X-CSRF-Token':csrf,...(secrets.integrationSecret?{'X-Integration-Secret':secrets.integrationSecret}:{}),...(secrets.scimToken?{'X-SCIM-Token-Secret':secrets.scimToken}:{})},body:JSON.stringify(envelope)});}
+export async function sendCommand(envelope:Envelope,csrf:string,secrets:{integrationSecret?:string;scimToken?:string}={}):Promise<{result:CommandResult}>{
+ const payload=await api<unknown>('/api/commands',{method:'POST',headers:{'X-CSRF-Token':csrf,...(secrets.integrationSecret?{'X-Integration-Secret':secrets.integrationSecret}:{}),...(secrets.scimToken?{'X-SCIM-Token-Secret':secrets.scimToken}:{})},body:JSON.stringify(envelope)});
+ const result=payload&&typeof payload==='object'&&!Array.isArray(payload)?(payload as {result?:unknown}).result:null;
+ if(!result||typeof result!=='object'||Array.isArray(result)||typeof (result as {id?:unknown}).id!=='string'||!(result as {id:string}).id.trim()||typeof (result as {version?:unknown}).version!=='number'||!Number.isFinite((result as {version:number}).version)){
+  throw new ApiError(200,'INVALID_RESPONSE','Unable to confirm the save. Retry the same request.','unknown');
+ }
+ return {result:result as CommandResult};
+}

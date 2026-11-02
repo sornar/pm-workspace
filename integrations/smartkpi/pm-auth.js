@@ -8,7 +8,7 @@
   const response=await fetch(path,{...options,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf,...options.headers}});
   const payload=await response.json();
   if(response.status===401||(response.status===403&&payload.error?.code==='FORBIDDEN')){invalidate();throw new Error('AUTH_REQUIRED');}
-  if(!response.ok){const error=new Error(payload.error?.message||'PERSISTENCE_REQUEST_FAILED');error.status=response.status;error.code=payload.error?.code;error.details=payload.error?.details;throw error;}return payload;
+  if(!response.ok){const error=new Error(payload.error?.message||'PERSISTENCE_REQUEST_FAILED');error.status=response.status;error.code=payload.error?.code;error.details=payload.error?.details;error.outcome=payload.error?.outcome;throw error;}return payload;
  }
  root.SmartKpiAuth={isAvailable:true,
   async initialize(){const session=await request('/api/kpi/session');csrf=session.csrf;generation++;

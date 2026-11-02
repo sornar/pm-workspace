@@ -5,7 +5,7 @@ PM Workspace is the replacement application for Smart KPI. The KPI menu uses the
 ## One account and access model
 
 - PM Google sign-in is the supported Google-mode sign-in. New applicants wait for Workspace administrator approval (legacy PM in COMPATIBILITY).
-- In COMPATIBILITY, active approved legacy PM/MEMBER accounts retain shared KPI reads/writes. In ENFORCED, records and Team catalogs are limited to visible Team memberships for non-admins; only Workspace Admins can issue KPI mutation commands or read audit/archive/import recovery collections. Team PM membership alone does not grant KPI write access.
+- In COMPATIBILITY, active approved legacy PM/MEMBER accounts retain shared KPI reads/writes and can recover their own outcomes. In ENFORCED, records and Team catalogs are limited to visible Team memberships for non-admins; only Workspace Admins can issue KPI mutation commands or read classic KPI outcomes and audit/archive/import recovery collections. Outcome receipts remain bound to the original actor. Team PM membership alone does not grant KPI write access.
 - PM Workspace settings administer membership. The old Smart KPI username/password login, role assignment and admin Edge Function are not used by the integrated application.
 - Every KPI read/write checks the current PM member and session on the server. Writes require the PM CSRF token and matching origin. Deactivation blocks further requests immediately after the membership change is visible to the PM repository.
 - `public.teams` is the canonical Team master for both KPI and PM Workstreams. In ENFORCED, active Team memberships define read boundaries for non-admins. Each Workstream belongs to one Team; Tasks derive Team from their Workstream. A KPI requires Team and may optionally reference a Workstream from that same Team. No Workstream means Team-wide / not assigned. Stable `team_id` owns identity; renaming `team_name` synchronizes the legacy KPI `team` display text without changing relationships.
@@ -21,6 +21,16 @@ Production uses the existing `public.kpis` and `public.teams` tables in Supabase
 Demo mode never connects to live KPI data. It uses `<DEMO_DATA_PATH>.kpis.json` with local demo teams. Production refuses to start without its KPI database setting; it never silently falls back to demo.
 
 The imported legacy auth/admin source and SQL remain reference material for provenance and regression tests. They are not served as browser assets or executed as PM migrations. The old Supabase SDK is no longer loaded by the application.
+
+## Browser request recovery
+
+Updated Workspace, classic KPI, KPI Period and recurring BAU clients retain the original owner-scoped request envelope in a versioned browser sidecar before dispatch. A pending request keeps its original request ID and command through recovery. Session, CSRF, integration-secret and SCIM-secret headers are not stored in the sidecar; a pending BAU Confirm command can contain its signed preview token. After the existing response-shape check or a definite first-attempt rejection, the full sidecar is replaced with a minimal request-ID marker. That marker remains until a later request replaces it. A confirmed sign-out does not erase an unresolved journal, and the original account must return to recover it.
+
+If storage cannot be read or verified, new writes are blocked rather than assuming the previous request failed. If storage fails before a request can be preserved, its only remaining copy may be in the open page; do not close or reload until it is reconciled. If ENFORCED access to a pending classic KPI outcome is denied, its original journal stays held and recovery may require restoring the owner's Workspace Admin authority. A missing outcome receipt does not prove that a write did not commit. An expired BAU preview token leaves the original request pending for reconciliation; the client does not silently issue a replacement ID. Browser storage can still be cleared, evicted or corrupted, and keys scoped by account do not protect data from other scripts or users of the same browser profile.
+
+The classic KPI outcome access check uses the PM repository snapshot read for that request; it does not guarantee atomic revocation across the PM and KPI stores.
+
+These checks validate the existing response shapes; they do not prove server commit, actor authority or deployment identity. Older tabs and rolled-back clients can ignore the sidecar, so this local protocol alone does not establish mixed-version or weighted-rollout safety.
 
 ## Production status
 

@@ -291,7 +291,10 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
      if(accessEnforced(freshState)&&!workspaceAdmin(fresh.scope))fail('FORBIDDEN','Only a Workspace Admin can mutate KPI data after Team access enforcement.',403);
      const result=await kpiService!.execute({...fresh.actor,admin:workspaceAdmin(fresh.scope)},input,(rid,type)=>{durableRequestId=rid;operation=typeof type==='string'&&['save','delete','restore','previewImport','applyImportRow','undoImportRow','previewUndo'].includes(type)?type:'kpi_command';});json(res,200,result);return true;
     }
-    if(path==='/api/kpi/outcome'&&method==='GET'){json(res,200,await kpiService!.outcome(actor,url.searchParams.get('requestId')??''));return true;}
+    if(path==='/api/kpi/outcome'&&method==='GET'){
+     if(enforced&&!admin)fail('FORBIDDEN','Only a Workspace Admin can view KPI audit and recovery collections.',403);
+     json(res,200,await kpiService!.outcome(actor,url.searchParams.get('requestId')??''));return true;
+    }
     if(['/api/kpi/audit','/api/kpi/archives','/api/kpi/imports'].includes(path)&&method==='GET'){
      if(enforced&&!admin)fail('FORBIDDEN','Only a Workspace Admin can view KPI audit and recovery collections.',403);
      const offset=Number(url.searchParams.get('offset')??0);if(!Number.isSafeInteger(offset)||offset<0)fail('VALIDATION','Invalid page.',400);

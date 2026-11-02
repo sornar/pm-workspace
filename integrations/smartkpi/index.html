@@ -39,6 +39,13 @@
             <!-- Dashboard Section -->
             <section class="dashboard-section">
                 <h2>Dashboard Summary</h2>
+                <div class="dashboard-context">
+                    <p id="dashboardExplanation">Progress status compares actual with target; average rating is a separate score.</p>
+                    <div class="dashboard-scope">
+                        <span id="dashboardScope">All KPIs</span>
+                        <button type="button" id="dashboardClearFiltersBtn" hidden>Clear filters</button>
+                    </div>
+                </div>
                 <!-- Summary card icons are upgraded in script.js to keep the visual set consistent -->
                 <div class="summary-cards">
                     <div class="card card-summary">
@@ -100,8 +107,8 @@
                                 </select>
                             </label>
                             <div class="progress-view-toggle" role="group" aria-label="Progress overview view">
-                                <button type="button" class="progress-view-btn is-active" id="progressGridViewBtn" data-view="grid">Grid</button>
-                                <button type="button" class="progress-view-btn" id="progressListViewBtn" data-view="list">List</button>
+                                <button type="button" class="progress-view-btn is-active" id="progressGridViewBtn" data-view="grid" aria-pressed="true">Grid</button>
+                                <button type="button" class="progress-view-btn" id="progressListViewBtn" data-view="list" aria-pressed="false">List</button>
                             </div>
                         </div>
                         <button type="button" class="btn btn-secondary btn-sm" id="progressToggleBtn" hidden>Show More</button>

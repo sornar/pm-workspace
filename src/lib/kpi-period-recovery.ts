@@ -35,7 +35,7 @@ export function createKpiPeriodRecovery(ports:KpiPeriodRecoveryPorts) {
    // A later denial cannot prove that an earlier uncertain attempt did not commit.
    const definite=error instanceof ApiError&&error.code!=='INVALID_RESPONSE'&&error.outcome!=='unknown'&&
     (error.outcome==='not_committed'||error.status>=400&&error.status<500);
-   if(!recovering&&definite&&ports.owns())journal.clear(envelope.requestId);
+   if(!recovering&&definite&&ports.owns())journal.clear(envelope.requestId,'first-rejected');
    throw error;
   }
   owns();const result=verified(response,envelope);journal.clear(envelope.requestId);return result;
@@ -61,7 +61,8 @@ export function createKpiPeriodRecovery(ports:KpiPeriodRecoveryPorts) {
   retry:(csrf:string)=>locked(async()=>{
    const envelope=journal.read();if(!envelope)throw Error('No pending request to retry.');
    const outcome=await checkPending(envelope);
-   return outcome.status==='completed'?outcome.result:send(envelope,csrf,true);
+   if(outcome.status==='completed')return outcome.result;
+   journal.persist(envelope);owns();return send(envelope,csrf,true);
   }),
  };
 }
