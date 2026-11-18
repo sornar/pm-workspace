@@ -1,0 +1,16 @@
+{
+  "framework": "nextjs",
+  "buildCommand": "npm run build",
+  "installCommand": "npm ci",
+  "regions": ["sin1"],
+  "crons": [
+    {
+      "path": "/api/internal/automation/tick",
+      "schedule": "5 17 * * *"
+    },
+    {
+      "path": "/api/internal/provisioning/google-groups/sync",
+      "schedule": "17 17 * * *"
+    }
+  ]
+}

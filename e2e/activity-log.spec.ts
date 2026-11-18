@@ -1,0 +1,26 @@
+import {test,expect} from '@playwright/test';
+test('activity menu tracks changes, filters results and opens related tasks on mobile',async({page})=>{
+ await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await expect(page.getByRole('heading',{name:'ภาพรวมการทำงาน',exact:true})).toBeVisible();
+ const workspace=await (await page.request.get('/api/data')).json();
+ const title=`Activity tracking ${Date.now()}`;
+ const created=await page.request.post('/api/commands',{headers:{Origin:'http://localhost:3100','X-CSRF-Token':workspace.session.csrf},data:{requestId:crypto.randomUUID(),command:{type:'CREATE_TASK',fields:{title,workstream:'ORDERING',workType:'BAU',estimatedHours:8}}}});expect(created.ok()).toBeTruthy();
+ await page.getByTestId('desktop-sidebar').hover();await page.getByRole('link',{name:'ประวัติกิจกรรม',exact:true}).click();
+ await expect(page).toHaveURL(/\/activity$/);await expect(page.getByRole('heading',{name:'ประวัติกิจกรรม',level:1})).toBeVisible();
+ await page.getByRole('button',{name:'รีเฟรช',exact:true}).click();
+ await page.getByLabel('ค้นหากิจกรรม',{exact:true}).fill(title);
+ await page.getByRole('combobox',{name:'ประเภทกิจกรรม',exact:true}).selectOption('CREATE_TASK');
+ await page.getByRole('combobox',{name:'ผู้ดำเนินการ',exact:true}).selectOption(workspace.session.actor.id);
+ await expect(page.getByRole('status')).toContainText('1');
+ await page.setViewportSize({width:390,height:844});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ await page.getByRole('button',{name:title,exact:true}).click();await expect(page.getByRole('dialog')).toBeVisible();
+ await page.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
+ await page.getByLabel('ค้นหากิจกรรม',{exact:true}).fill('no-matching-activity-xyz');await expect(page.getByRole('heading',{name:'ไม่พบกิจกรรม'})).toBeVisible();
+ await page.getByRole('button',{name:'English',exact:true}).click();await expect(page.getByRole('heading',{name:'Activity log',level:1})).toBeVisible();
+ await page.getByLabel('Search activity',{exact:true}).fill('Created task: '+title);
+ await expect(page.getByText('Created task: '+title,{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ await page.getByLabel('ค้นหากิจกรรม',{exact:true}).fill(title);
+ await expect(page.getByText('สร้างงาน: '+title,{exact:true})).toBeVisible();
+});

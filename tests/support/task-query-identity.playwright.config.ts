@@ -1,0 +1,2 @@
+import {defineConfig} from '@playwright/test';
+export default defineConfig({testDir:'../../e2e',testMatch:'task-query-identity.spec.ts',outputDir:'../../.data/planning-focus-qa-20261115/task-query-component-results',timeout:30000,workers:1,retries:0,reporter:'line',use:{browserName:'chromium',serviceWorkers:'block',trace:'off',screenshot:'off',launchOptions:{executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe'}},webServer:undefined});

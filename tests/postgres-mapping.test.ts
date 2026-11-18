@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {PM_TABLES,tableRows,stateFromTables} from '../server/pm-tables.ts';
+import {fixture,envelope,NOW} from './fixtures.ts';
+import {applyCommand} from '../src/domain/engine.ts';
+import {materializeCurrent,setCurrent} from '../src/domain/current-state.ts';
+import {authenticateGoogle} from '../server/auth.ts';
+import {recordLogin} from '../server/login-history.ts';
+import {stateFingerprint} from '../server/control-store.ts';
+import {validateState} from '../src/domain/state-validation.ts';
+import {loadConfig} from '../server/config.ts';
+test('typed relational mapping preserves every entity and optional field',()=>{
+ let s=materializeCurrent(fixture());
+ const project=applyCommand(s,'pm',envelope({type:'CREATE_PROJECT',fields:{title:'Project',ownerId:'pm',startDate:'2026-09-01',dueDate:'2026-09-30'}}),NOW);s=project.state;
+ const task=applyCommand(s,'pm',envelope({type:'CREATE_TASK',fields:{title:'Parent',workstream:'ORDERING',projectId:project.result.id,workType:'PROJECT',estimatedHours:16}}),NOW);s=task.state;
+ s=applyCommand(s,'pm',envelope({type:'CREATE_SUBTASK',parentId:task.result.id,parentVersion:1,fields:{title:'Child',workstream:'ORDERING',workType:'PROJECT',estimatedHours:8}}),NOW).state;
+ s=applyCommand(s,'pm',envelope({type:'CREATE_GOVERNANCE',fields:{kind:'DECISION',projectId:project.result.id,title:'Decision',ownerId:'pm',description:'Decide delivery',mitigation:'',likelihood:1,impact:2,dueDate:'2026-09-20',status:'OPEN'}}),NOW).state;
+ s=applyCommand(s,'pm',envelope({type:'SET_WORKSTREAM_ACTIVE',id:'MASTER_DATA',version:1,active:false}),NOW).state;
+ s=applyCommand(s,'alice',envelope({type:'SET_LINKS',id:'task1',version:1,taskIds:['task2']}),NOW).state;
+ s=applyCommand(s,'alice',envelope({type:'ADD_UPDATE',id:'task1',kind:'PROGRESS',message:'Progress'}),NOW).state;
+ s=applyCommand(s,'alice',envelope({type:'TRANSITION_TASK',id:'task1',version:1,status:'IN_PROGRESS'}),NOW).state;s.tasks.find(row=>row.id==='task1')!.plannedStartDate='2026-09-12';
+ s=authenticateGoogle(s,{sub:'new-google-sub',email:'new@gmail.com',email_verified:true,name:'Applicant'},'signup').state;s=recordLogin(s,s.members[0],NOW).state;
+ const tables=Object.fromEntries(PM_TABLES.map(def=>[def.table,tableRows(s,def)]));const restored=stateFromTables(tables);restored.activity=s.activity;validateState(restored);assert.equal(stateFingerprint(restored),stateFingerprint(s));
+});
+test('preferences current records round-trip through pm_user_preferences',()=>{
+ const state=materializeCurrent(fixture());
+ setCurrent(state,'preferences','alice',{document:{kind:'user_preferences',version:1,savedViews:[]}});
+ const def=PM_TABLES.find(row=>row.table==='user_preferences');
+ assert.ok(def);
+ const rows=tableRows(state,def!);
+ assert.equal(rows[0].id,'alice');
+ assert.deepEqual(rows[0].document,{kind:'user_preferences',version:1,savedViews:[]});
+ const restored=stateFromTables({user_preferences:rows});
+ const preference=restored.current?.find(row=>row.kind==='preferences');
+ assert.equal(preference?.entityId,'alice');
+ assert.deepEqual(preference?.body,{document:{kind:'user_preferences',version:1,savedViews:[]}});
+});
+test('Google authentication configuration no longer needs Sheets credentials',()=>{
+ const config=loadConfig([],{APP_MODE:'google',APP_URL:'https://smartkpi.vercel.app',SESSION_SECRET:'test-secret-that-is-more-than-32-characters',GOOGLE_CLIENT_ID:'client',GOOGLE_SPREADSHEET_ID:'stable-workspace-scope',SUPABASE_DB_URL:'postgres://app:pass@db.test.supabase.co:5432/postgres',SUPABASE_KPI_DB_URL:'postgres://kpi:pass@db.test.supabase.co:5432/postgres',INTEGRATION_ENCRYPTION_KEY:'test-only-integration-encryption-key-longer-than-32-characters'});assert.equal(config.mode,'google');assert.equal(config.privateKey,'');
+});

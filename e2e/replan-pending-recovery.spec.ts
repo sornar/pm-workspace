@@ -1,0 +1,75 @@
+import {test,expect} from '@playwright/test';
+import {createHash} from 'node:crypto';
+
+test('an uncertain legacy Replan checks only for a receipt and never resends the mutation',async({page})=>{
+ test.setTimeout(240000);
+ page.setDefaultNavigationTimeout(180000);
+ await page.goto('/');
+ await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await expect(page.getByRole('heading',{name:'ภาพรวมการทำงาน',exact:true})).toBeVisible();
+ const response=await page.request.get('/api/data');
+ const {session,data}=await response.json();
+ const project=data.projects.find((row:{archived:boolean})=>!row.archived);
+ expect(project).toBeTruthy();
+ const key=`pm-request:v1:${encodeURIComponent(session.workspaceId??session.mode)}:${encodeURIComponent(session.actor.id)}`;
+ const pending={requestId:'synthetic-replan-pending',command:{type:'CREATE_PROJECT_PLAN',projectId:project.id,title:'Synthetic title',startDate:'2026-12-01',ownerId:session.actor.id}};
+ const canonical='{'+Object.entries(pending.command).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([field,value])=>JSON.stringify(field)+':'+JSON.stringify(value)).join(',')+'}';
+ const commandHash=createHash('sha256').update(canonical).digest('hex');
+ await page.evaluate(({key,pending})=>localStorage.setItem(key,JSON.stringify(pending)),{key,pending});
+ let writes=0,checks=0;
+ await page.route('**/api/commands',async route=>{writes++;await route.abort();});
+ await page.route('**/api/replan/receipt',async route=>{
+  checks++;
+  if(checks===1){await route.continue();return;}
+  const body={status:'completed',workspaceId:session.workspaceId??session.mode,actorId:checks===2?'other-actor':session.actor.id,requestId:pending.requestId,commandHash,result:{id:'synthetic-plan',version:1}};
+  await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
+ });
+ await page.reload();
+ await expect(page.getByText('ยังไม่ยืนยันผลคำขอเดิม',{exact:true})).toBeVisible();
+ await expect(page.getByText('ตรวจสอบผลคำขอเดิมได้ คำขอนี้ยังคงรอตรวจสอบแม้พบผลที่ตรงกัน',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'ลองคำขอเดิมอีกครั้ง',exact:true})).toHaveCount(0);
+ const firstLookup=page.waitForResponse(response=>response.url().endsWith('/api/replan/receipt'));
+ await page.getByRole('button',{name:'ตรวจผลคำขอ',exact:true}).click();
+ const actual=await firstLookup;expect(actual.status()).toBe(200);expect(await actual.json()).toEqual({status:'pending'});
+ await expect.poll(()=>checks).toBe(1);
+ expect(writes).toBe(0);
+ expect(JSON.parse((await page.evaluate(key=>localStorage.getItem(key),key))!)).toEqual(pending);
+ await expect(page.getByText('ยังไม่ยืนยันผลคำขอเดิม',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'ตรวจผลคำขอ',exact:true}).click();
+ await expect.poll(()=>checks).toBe(2);
+ await expect(page.getByText('ยังไม่ยืนยันผลคำขอเดิม',{exact:true})).toBeVisible();
+ expect(JSON.parse((await page.evaluate(key=>localStorage.getItem(key),key))!)).toEqual(pending);
+ await page.getByRole('button',{name:'ตรวจผลคำขอ',exact:true}).click();
+ await expect.poll(()=>checks).toBe(3);
+ await expect(page.getByText('พบผลคำขอที่ตรงกันแล้ว คำขอนี้ยังคงรอตรวจสอบ เพราะยังไม่ได้ยืนยันว่าการส่งคำขอก่อนหน้าสิ้นสุดทั้งหมด',{exact:true})).toBeVisible();
+ await expect(page.getByText('ยังไม่ยืนยันผลคำขอเดิม',{exact:true})).toBeVisible();
+ expect(JSON.parse((await page.evaluate(key=>localStorage.getItem(key),key))!)).toEqual(pending);
+ expect(writes).toBe(0);
+ const languageRefresh=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/bootstrap'&&response.status()===200);
+ await page.getByRole('button',{name:'English',exact:true}).click();await languageRefresh;
+ await expect(page.getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
+ await page.setViewportSize({width:320,height:720});
+ const banner=page.locator('.warning-banner').filter({has:page.locator('.request-id')});
+ await expect(banner).toContainText('Check for a matching result. This request remains pending even if a result is found.');
+ expect(await banner.evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true);
+ const check=page.getByRole('button',{name:'Check request result',exact:true});
+ await expect(check).toBeEnabled();await check.focus();await expect(check).toBeFocused();
+ await page.keyboard.press('Enter');await expect.poll(()=>checks).toBe(4);
+ await expect(page.getByText('A matching result was found. This request remains pending because earlier attempts have not been confirmed as finished.',{exact:true})).toBeVisible();
+ expect(JSON.parse((await page.evaluate(key=>localStorage.getItem(key),key))!)).toEqual(pending);
+ expect(writes).toBe(0);
+});
+
+test('the unavailable Replan message and controls fit a narrow screen',async({page})=>{
+ test.setTimeout(240000);
+ page.setDefaultNavigationTimeout(180000);
+ await page.setViewportSize({width:320,height:720});
+ await page.goto('/projects');
+ await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await page.getByRole('button',{name:'English',exact:true}).click();
+ await page.getByRole('button',{name:'FTE plan',exact:true}).first().click();
+ const dialog=page.getByRole('dialog',{name:'Create project FTE plan',exact:true});
+ await expect(dialog.getByRole('status')).toContainText('unavailable');
+ await expect(dialog.getByRole('button',{name:'Create draft',exact:true})).toBeDisabled();
+ expect(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true);
+});

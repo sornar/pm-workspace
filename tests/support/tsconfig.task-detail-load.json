@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {"incremental": false},
+  "include": ["../../e2e/task-detail-load-state.spec.ts", "../../next-env.d.ts"],
+  "exclude": ["../../node_modules", "../../.next/dev"]
+}

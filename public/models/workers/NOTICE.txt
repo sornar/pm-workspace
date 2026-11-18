@@ -1,0 +1,7 @@
+Office worker illustrations: Microsoft Rocketbox, Copyright (c) 2020 Microsoft, MIT License (see LICENSE.txt).
+Original source: https://github.com/microsoft/Microsoft-Rocketbox
+Optimized GLB conversions: https://models.codelove.in/ (downloaded 2026-10-17).
+Included characters: business-male-01, business-male-02, business-female-04.
+Included skeletal motion: m_walk_neutral_01, f_walk_neutral_01.
+Embedded original copyright and license are retained in every GLB.
+Stock character appearances and illustrative activity do not represent real member appearance, online presence or measured productivity. No Microsoft endorsement is implied.

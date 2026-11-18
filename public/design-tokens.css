@@ -1,0 +1,48 @@
+@font-face{font-family:'Noto Sans Thai';font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/noto-sans-thai-thai.woff2') format('woff2');unicode-range:U+02D7,U+0303,U+0331,U+0E01-0E5B,U+200C-200D,U+25CC}
+@font-face{font-family:'Noto Sans Thai';font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/noto-sans-thai-latin-ext.woff2') format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:'Noto Sans Thai';font-style:normal;font-weight:100 900;font-display:swap;src:url('/fonts/noto-sans-thai-latin.woff2') format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+
+:root{
+ --font-family-sans:'Noto Sans Thai',sans-serif;
+ --font-family-mono:ui-monospace,SFMono-Regular,Consolas,'Liberation Mono',monospace;
+ --font-size-xs:11px;
+ --font-size-sm:12px;
+ --font-size-md:14px;
+ --font-size-lg:17px;
+ --font-size-xl:22px;
+ --font-weight-normal:400;
+ --font-weight-medium:500;
+ --font-weight-semibold:600;
+ --font-weight-bold:700;
+ --line-height-tight:1.4;
+ --line-height-normal:1.65;
+ --line-height-relaxed:1.8;
+ --font-variant-numeric:tabular-nums;
+ /* Containment is not elevation: only floating UI casts a shadow. */
+ --elevation-flat:none;
+ --elevation-contained:none;
+ --elevation-floating:0 8px 24px rgb(9 20 37 / .2);
+ --space-section:24px;
+ --space-group:16px;
+ --space-field:8px;
+ --table-cell-block:12px;
+ --table-cell-inline:12px;
+ --motion-duration-instant:0ms;
+ --motion-duration-fast:120ms;
+ --motion-duration-normal:160ms;
+ --motion-ease-standard:cubic-bezier(.2,.7,.2,1);
+ --motion-ease-emphasized:cubic-bezier(.2,.8,.2,1);
+ --motion-surface:background-color var(--motion-duration-fast) var(--motion-ease-standard),border-color var(--motion-duration-fast) var(--motion-ease-standard),box-shadow var(--motion-duration-fast) var(--motion-ease-standard);
+ --motion-fade:opacity var(--motion-duration-normal) var(--motion-ease-standard);
+ --motion-transform:transform var(--motion-duration-fast) var(--motion-ease-standard);
+}
+
+:root.dark{--elevation-floating:0 8px 24px rgb(0 0 0 / .4)}
+@media(max-width:767px){:root{--space-section:20px;--table-cell-block:10px}}
+
+@media (prefers-reduced-motion: reduce){
+ :root{
+  --motion-duration-fast:0ms;
+  --motion-duration-normal:0ms;
+ }
+}

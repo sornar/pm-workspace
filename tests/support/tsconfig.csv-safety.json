@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {"incremental": false},
+  "include": ["../../e2e/csv-export-safety.spec.ts", "../../e2e/data-transfer.spec.ts", "../../next-env.d.ts"],
+  "exclude": ["../../node_modules", "../../.next/dev"]
+}

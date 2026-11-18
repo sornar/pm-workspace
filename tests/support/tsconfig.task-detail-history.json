@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {"incremental": false},
+  "include": ["../../e2e/task-detail-browser-history.spec.ts", "../../e2e/task-detail-draft-loss.diagnostic.ts", "../../next-env.d.ts"],
+  "exclude": ["../../node_modules", "../../.next/dev"]
+}

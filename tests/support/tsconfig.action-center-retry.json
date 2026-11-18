@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {"incremental": false},
+  "include": ["./action-center-retry-harness.tsx", "./action-center-retry-navigation.ts", "./build-action-center-retry.ts", "./action-center-retry.playwright.config.ts", "./action-center-filter.playwright.config.ts", "./action-scope-focus-harness.tsx", "./build-action-scope-focus.ts", "./action-scope-focus.playwright.config.ts", "../../e2e/action-center-retry.spec.ts", "../../e2e/action-center-retry-component.spec.ts", "../../e2e/action-center-filter.spec.ts", "../../e2e/action-center-filter-component.spec.ts", "../../e2e/action-center-scope-refresh.spec.ts", "../../e2e/action-scope-focus-component.spec.ts", "../../next-env.d.ts"],
+  "exclude": ["../../node_modules", "../../.next/dev"]
+}

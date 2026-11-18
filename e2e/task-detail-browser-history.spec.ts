@@ -1,0 +1,33 @@
+import {test,expect,type BrowserContext,type Page} from '@playwright/test';
+
+function gate(){let arrive!:()=>void,release!:()=>void;const reached=new Promise<void>(r=>{arrive=r;}),wait=new Promise<void>(r=>{release=r;});return {reached,arrive,wait,release};}
+async function fixture(page:Page,context:BrowserContext){
+ const value=test.info().project.use.baseURL;if(typeof value!=='string')throw Error('Loopback demo required');const base=new URL(value);if(base.protocol!=='http:'||!['127.0.0.1','localhost'].includes(base.hostname)||base.username||base.password)throw Error('Loopback demo required');const blocked:string[]=[];let held:{id:string;gate:ReturnType<typeof gate>;stale:boolean}|null=null;
+ await page.addInitScript(()=>{const original=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.href);if(url.pathname!=='/api/task-detail')return original(input,init);const options={...init};delete options.signal;return original(input,options);};});
+ await context.routeWebSocket('**/*',socket=>socket.close());await context.route('**/*',route=>{const request=route.request(),url=new URL(request.url()),auth=url.origin===base.origin&&request.method()==='POST'&&['/api/auth/demo','/api/auth/logout'].includes(url.pathname);if(url.origin===base.origin&&(request.method()==='GET'||auth))return route.fallback();blocked.push(`${request.method()} ${url.pathname}`);return route.abort('blockedbyclient');});
+ await page.route('**/api/task-detail?*',async route=>{const request=route.request(),url=new URL(request.url());if(url.origin!==base.origin||request.method()!=='GET')throw Error('Unexpected Detail read');const selected=url.searchParams.get('taskId')===held?.id?held:null;if(selected)held=null;const response=await route.fetch({maxRedirects:0});if(!response.ok())return route.fulfill({response});const body=await response.json();if(body.task.id==='demo_task_03')body.related=[{...body.task,id:'demo_task_01',title:'Synthetic linked task'}];if(selected){if(selected.stale)body.task.title='Synthetic stale previous generation';selected.gate.arrive();await selected.gate.wait;return route.fulfill({response,json:body,headers:{'content-type':'application/json','x-synthetic-held':'true'}});}return route.fulfill({response,json:body});});
+ await page.goto('/tasks?task=demo_task_03');const first=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/task-detail'&&new URL(response.url()).searchParams.get('taskId')==='demo_task_03'&&response.status()===200);await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();const firstBody=await (await first).json(),detail=page.getByRole('dialog',{name:'รายละเอียดงาน'});await expect(detail).toContainText(firstBody.task.title);return {detail,title:firstBody.task.title as string,blocked,holdNext:(id:string,stale=false)=>{const next=gate();held={id,gate:next,stale};return next;}};
+}
+function responseFor(page:Page,id:string){return page.waitForResponse(response=>new URL(response.url()).pathname==='/api/task-detail'&&new URL(response.url()).searchParams.get('taskId')===id&&response.status()===200);}
+
+test('Browser Back and Forward reopen the current task without a false unavailable state',async({page,context})=>{
+ const f=await fixture(page,context);const next=responseFor(page,'demo_task_01');await f.detail.getByRole('button',{name:/Synthetic linked task/}).click();const nextBody=await (await next).json();await expect(f.detail).toContainText(nextBody.task.title);
+ const back=responseFor(page,'demo_task_03');await page.goBack();await back;await expect(f.detail).toContainText(f.title);await expect(page.getByTestId('entity-unavailable')).toHaveCount(0);expect(new URL(page.url()).searchParams.get('task')).toBe('demo_task_03');
+ const forward=responseFor(page,'demo_task_01');await page.goForward();await forward;await expect(f.detail).toContainText(nextBody.task.title);await expect(page.getByTestId('entity-unavailable')).toHaveCount(0);expect(f.blocked).toEqual([]);
+});
+
+test('A late linked-task response cannot replace the task restored by Back',async({page,context})=>{
+ const f=await fixture(page,context),held=f.holdNext('demo_task_01');
+ try{await f.detail.getByRole('button',{name:/Synthetic linked task/}).click();await held.reached;const back=responseFor(page,'demo_task_03');await page.goBack();await back;await expect(f.detail).toContainText(f.title);const late=page.waitForResponse(response=>response.headers()['x-synthetic-held']==='true');held.release();await late;await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await expect(f.detail).toContainText(f.title);await expect(page.getByTestId('entity-unavailable')).toHaveCount(0);expect(new URL(page.url()).searchParams.get('task')).toBe('demo_task_03');expect(f.blocked).toEqual([]);}finally{held.release();}
+});
+
+test('A late earlier read of the same task cannot overwrite the latest Back result',async({page,context})=>{
+ const f=await fixture(page,context);const next=responseFor(page,'demo_task_01');await f.detail.getByRole('button',{name:/Synthetic linked task/}).click();const nextBody=await (await next).json();await expect(f.detail).toContainText(nextBody.task.title);const old=f.holdNext('demo_task_03',true);
+ try{await page.goBack();await old.reached;const forward=responseFor(page,'demo_task_01');await page.goForward();await forward;await expect(f.detail).toContainText(nextBody.task.title);const back=responseFor(page,'demo_task_03');await page.goBack();await back;await expect(f.detail).toContainText(f.title);const late=page.waitForResponse(response=>response.headers()['x-synthetic-held']==='true');old.release();await late;await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await expect(f.detail).toContainText(f.title);await expect(page.getByText('Synthetic stale previous generation',{exact:true})).toHaveCount(0);expect(f.blocked).toEqual([]);}finally{old.release();}
+});
+
+test('A same-turn submit is fenced while a task history entry is revalidated',async({page,context})=>{
+ const f=await fixture(page,context);await f.detail.getByLabel('ข้อความบันทึก').fill('Synthetic unsent note');const refresh=responseFor(page,'demo_task_03');
+ await page.evaluate(()=>{const button=document.querySelector<HTMLButtonElement>('.note-form button');if(!button)throw Error('Missing note submit');window.dispatchEvent(new PopStateEvent('popstate'));button.click();});
+ await refresh;await expect(f.detail).toContainText(f.title);await expect(f.detail.getByLabel('ข้อความบันทึก')).toHaveValue('Synthetic unsent note');expect(f.blocked).toEqual([]);
+});

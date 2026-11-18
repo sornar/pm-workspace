@@ -1,0 +1,7 @@
+project_id = "smartkpi"
+
+[api]
+auto_expose_new_tables = false
+
+[functions.admin-users]
+verify_jwt = false

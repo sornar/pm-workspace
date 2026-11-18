@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {"incremental": false},
+  "include": [
+    "./topbar-scope-harness.tsx",
+    "./topbar-scope-navigation.ts",
+    "./build-topbar-scope.ts",
+    "./topbar-scope.playwright.config.ts",
+    "../../e2e/topbar-scope-component.spec.ts",
+    "../../e2e/topbar-scope-integration.spec.ts",
+    "../../next-env.d.ts"
+  ],
+  "exclude": ["../../node_modules", "../../.next/dev"]
+}

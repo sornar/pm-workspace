@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {"incremental": false, "plugins": []},
+  "include": ["./planning-focus-harness.tsx", "../../e2e/replan-source-component.spec.ts", "../../e2e/replan-pending-recovery.spec.ts"]
+}

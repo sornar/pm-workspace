@@ -1,0 +1,312 @@
+(archived)
+(suspended)
+(archived)
+Private Google Sheets
+The PM decides whether this task requires review
+member@example.invalid or work account
+· Refresh on request
+· Overdue
+Working rules
+Filter workstream
+Filter task type
+Filter owner
+Filter status
+Please sign in
+Back to dashboard
+Workstreams
+Workstream *
+This workstream has been updated
+Data storage
+Review
+Google registration is not configured in Demo mode. Contact the PM to enable Google sign-in before applying.
+Editing details withdraws the task from review and returns it to In Progress
+Verifying account…
+Open tasks
+Saving…
+Preparing sign-in…
+Opening workspace…
+Loading Google…
+Due date
+Due {0} · {1}
+Due from
+Scope or responsibilities of the workstream
+Update note
+Local demo data
+Local demo data · Google Sheets is not connected · Do not enter real company data
+The data has changed. Load the latest version before saving.
+Review feedback
+Skip to content
+people
+Progress
+Progress: {0}
+Clear ownership with connected work
+Priority
+Recent activity
+The previous request has an unknown outcome. Retry that request before making other changes.
+Membership requests
+Description
+Dates use the Asia/Bangkok time zone
+You
+You can view this task. Only its owner and the PM can edit it.
+You cannot access workspace data until the PM approves your request. Then sign in with the same Google account.
+You can see all tasks awaiting review. The PM approves them.
+Search tasks
+Search tasks to link
+Search tasks…
+Search title, description or ID…
+tasks
+Task / Workstream
+Task / Owner
+Total tasks
+Tasks requiring PM approval appear here when the owner submits them.
+Tasks requiring review close only after PM approval. Links do not change other task statuses.
+Tasks needing attention
+Open tasks
+Linked tasks
+All task types
+This task requires PM review
+This task is ready for review
+Operational task
+Operational task · No project
+Operational task — No project
+Operational tasks can be tracked without creating a project.
+Create and track operational tasks without a project.
+Operational tasks and project work
+tasks with due dates ·
+tasks without due dates
+Overdue tasks
+Task updated
+Completed tasks
+Project task
+tasks in view ·
+Organize team responsibilities for tasks and reporting
+Required when returning for changes
+Workstream name *
+Task title *
+Member name *
+Project title *
+Created-to-due interval
+Previous period
+Next period
+Recorded interval: created date → due date · Bangkok time
+View tasks
+View all tasks
+View all
+View details
+View details: {0}
+Verify the name and email before granting Team Member access
+Check status with Google
+Filters
+Follow-up
+Track progress and connect work across teams
+Track everything in one place
+Blocked
+PM review required
+Require PM review before closing
+At least one active PM is required · Suspension takes effect on the next request, including existing sessions
+To date
+All workstreams
+Across all team workstreams
+Everyone
+Everyone can see team tasks; editing follows assigned roles.
+All your team's work
+All priorities
+All statuses
+All projects
+Restore from archive
+Restore this project?
+Role
+Board
+Sample accounts for testing. Google registration and sign-in are not enabled.
+Save workstream
+Could not save workstream
+Save links
+Save changes
+Record progress, blockers or follow-up actions…
+Could not save approval decision
+Notes and feedback (
+Saved
+Save project
+Could not save
+Reject
+Reject {0}
+History (
+Team change history
+Task type
+Note type
+Could not update permissions
+Issue
+Issues found
+Close dialog
+Close menu
+Owner
+Owner *
+Accountable owner *
+Applicants cannot access tasks until approved · After approval, sign in with Google again
+Workstream overview
+View progress across related tasks
+Data updated
+This task changed after the form was opened
+A request is already being saved
+Gantt Chart view
+Board view
+List view
+Cancel
+A request has an unknown outcome. Check that request before signing out. Sign out now?
+The save outcome is not yet confirmed
+No description yet
+No tasks yet
+No tasks with due dates to display on the timeline
+No linked tasks yet
+No notes for this task yet
+No activity yet
+No edit history yet
+No projects yet
+Previous request not confirmed
+No due date
+Unfinished and past the due date
+No details provided yet
+Awaiting PM approval
+Awaiting review
+Awaiting PM approval
+Supports Gmail and Google Workspace
+In Review
+Pending approval
+Suspend
+Suspend {0}? Existing tasks and history remain, but this account will lose access.
+List
+items displayed
+Description
+Task details
+Daily
+Weekly
+Monthly
+Refresh
+Retry the same request
+Adjust filters or create a task to start tracking.
+Adjust filters to see tasks on the Gantt Chart.
+Try again
+Clear filters
+Today
+Today: {0}
+Today through the next 7 days
+Target date
+Start date
+The filter start date is after the end date
+Status
+Status and review
+Sign up with Google and wait for PM approval before accessing the workspace
+Sign up
+Members edit their own tasks. The PM manages assignments and review requirements.
+Members and permissions
+New members receive Team Member access after PM approval
+Created {0} → Due {1}
+Create workstream
+Create a workstream
+Create task
+Create a task
+Create project
+Create a project
+Follow-up actions
+Work to complete, expected results or relevant information
+Color indicates status · Red outline indicates overdue
+Time scale
+Return for changes
+Your membership request has been submitted
+One team, all workstreams
+Workspace navigation
+If approval is pending, your request status will appear.
+Approve
+Approve {0}
+Approve and close
+in one view
+Sign out
+Could not sign out
+Last updated
+Last updated {0} · Bangkok time
+Updates on opening a page, saving or refreshing
+Google email *
+Overdue
+Overdue, blocked or awaiting review
+Archive
+Archive this project? Its tasks and history will remain.
+Asia/Bangkok time zone · New members need PM approval
+Sign in to your workspace
+Sign in
+Could not sign in
+The owner can close this task without review
+The owner submits for review; the PM approves or returns it for changes.
+Only the PM can create or edit workstreams
+For example, Customer Service
+For example, Verify new product data
+Renaming keeps all existing tasks in the same workstream
+Change status
+Change task status
+Open task: {0}
+Reopen the task as In Progress before editing details
+Open for review
+Open task details to approve or return with feedback
+Open menu
+Activate
+Target
+Add note
+Add member
+Add an approved member
+Could not add member
+Adds the email to the allowlist without sending an invitation. The user must sign in with the matching Google account.
+Main menu
+Overdue, blocked and submitted tasks appear here.
+Updates show who changed the task and when.
+Start
+Select a task to view details and set a due date according to your permissions.
+Choose sign-up or sign-in
+Scroll horizontally for more dates · Select a task name or bar to open details
+The app reads and writes through the server. Members do not need direct spreadsheet editing access.
+Done
+{0}% complete
+Edit
+Edit workstream
+Edit workstream {0}
+Edit links
+Edit task
+Edit details
+Edit project
+Edit project {0}
+and see what needs attention
+Show archived projects
+Projects
+Active projects
+The project has changed. Load the latest version.
+Local demo mode
+Reload Google
+Could not load Google. Check your connection and try again.
+Could not load sign-in configuration
+Load latest links
+Load latest data
+Load latest data (replace current input)
+Load latest data and replace current input
+Could not load data
+Due soon
+Active
+Use dark theme
+Use light theme
+Use an approved Google account or sign up as a new member
+Use Google without creating another password
+Use another account
+Refresh the data above and retry the same request instead of creating a duplicate. Do not reload the entire page while it is unresolved.
+Links provide shared context; they do not automatically change other task statuses.
+in one workspace
+Task timeline. Scroll horizontally for more dates.
+Timeline from creation date to due date
+Go to due date
+No project is needed for operational tasks
+No tasks in this view
+Page not found
+No pending requests
+No tasks to calculate progress
+No tasks awaiting review
+No urgent follow-up tasks
+No additional details provided
+Google Sheets is not connected. This data is for testing and is not uploaded to Google.
+◆ Single-day deadline
+◆ If the deadline precedes creation, or creation is invalid, only the due-date marker is shown. Select the task for details.

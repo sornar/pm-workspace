@@ -1,0 +1,2 @@
+import {defineConfig} from '@playwright/test';
+export default defineConfig({testDir:'../../e2e',testMatch:['outcomes-hook-lifecycle.spec.ts','linked-outcomes-scope.spec.ts'],outputDir:'../../test-results/outcomes-hook',timeout:60000,use:{browserName:'chromium',...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{launchOptions:{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}}:{})},webServer:undefined});

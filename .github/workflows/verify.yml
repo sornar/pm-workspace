@@ -1,0 +1,71 @@
+name: Verify PM Workspace
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: pm_workspace_test_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pm_workspace_test_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      CI: 'true'
+      PM_TEST_DATABASE_URL: postgresql://postgres:local_test_only@127.0.0.1:5432/pm_workspace_test_ci
+      PM_NATIVE_NEXT_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - id: unit
+        run: npm test
+      - id: kpi
+        run: npm --prefix integrations/smartkpi test
+      - run: npm run lint
+        id: lint
+      - run: npm run typecheck
+        id: typecheck
+      - run: npm run build
+        id: build
+      - name: Prepare browser fixture from the completed build
+        run: node --experimental-strip-types scripts/prepare-ci-browser-fixture.ts >> "$GITHUB_ENV"
+      - id: postgres
+        env:
+          # This job owns the disposable PostgreSQL service declared above.
+          PM_TEST_OWNED_DISPOSABLE_CLUSTER: fixture-cleanup-runner-v1
+        run: npm run test:postgres
+      - id: csv
+        run: npx playwright test e2e/data-transfer.spec.ts --grep 'KPI CSV import' --repeat-each=10
+      - id: e2e
+        run: npm run test:e2e
+      - name: Record CI receipt
+        if: always()
+        env:
+          UNIT_OUTCOME: ${{ steps.unit.outcome }}
+          KPI_OUTCOME: ${{ steps.kpi.outcome }}
+          LINT_OUTCOME: ${{ steps.lint.outcome }}
+          TYPECHECK_OUTCOME: ${{ steps.typecheck.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          POSTGRES_OUTCOME: ${{ steps.postgres.outcome }}
+          CSV_OUTCOME: ${{ steps.csv.outcome }}
+          E2E_OUTCOME: ${{ steps.e2e.outcome }}
+        run: node --experimental-strip-types scripts/write-ci-release-evidence.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-release-evidence
+          path: release-evidence.ci.json
+          if-no-files-found: error
+          retention-days: 14

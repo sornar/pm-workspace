@@ -1,0 +1,187 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {chromium,expect as baseExpect,type Page,type Browser} from '@playwright/test';
+import {postgresBrowserHarness} from './support/postgres-browser-harness.ts';
+import type {ProjectReviewPage} from '../src/domain/project-review.ts';
+
+const expect=baseExpect.configure({timeout:15000});
+const A='MASTER_ORDER_ALLOCATION',B='DEMAND_SUPPLY';
+const artifacts=process.env.PM_REVIEW_ARTIFACT_DIR??join(tmpdir(),'smartkpi-readiness-20261004','browser-pg18');
+function csvRows(text:string){
+ const rows:string[][]=[],row:string[]=[],data=text.replace(/^\uFEFF/,'');let field='',quoted=false;
+ for(let i=0;i<data.length;i++){const c=data[i];
+  if(c==='"'){if(quoted&&data[i+1]==='"'){field+='"';i++;}else quoted=!quoted;}
+  else if(c===','&&!quoted){row.push(field);field='';}
+  else if((c==='\n'||c==='\r')&&!quoted){if(c==='\r'&&data[i+1]==='\n')i++;row.push(field);rows.push([...row]);row.length=0;field='';}
+  else field+=c;
+ }
+ if(field||row.length){row.push(field);rows.push(row);}
+ const [header,...body]=rows;return body.map(values=>Object.fromEntries(header.map((key,i)=>[key,values[i]??''])));
+}
+
+test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sessions only',{timeout:360000},async t=>{
+ await mkdir(artifacts,{recursive:true});
+ const harness=await postgresBrowserHarness(),startedAt=Date.now();
+ let browser:Browser|undefined;
+ t.after(async()=>{try{await browser?.close();}finally{await harness.close();}});
+ browser=await chromium.launch({headless:true,executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE});
+ const pageErrors:string[]=[],externalHosts=new Set<string>(),checks:string[]=[],pages:Page[]=[];
+ async function actor(id:string){
+ const context=await browser!.newContext({viewport:{width:1440,height:1000},acceptDownloads:true});
+ await context.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ await context.route('**/*',async route=>{
+  const url=new URL(route.request().url());
+  if(url.origin===harness.origin)await route.continue();
+  else if(url.protocol==='data:'||url.protocol==='blob:')await route.continue();
+  else {externalHosts.add(url.hostname);await route.abort('blockedbyclient');}
+ });
+  const page=await context.newPage();pages.push(page);page.on('pageerror',error=>pageErrors.push(error.message));
+  await page.goto(harness.origin+'/__test/session/'+id);
+  await expect(page.getByRole('region',{name:'Weekly project review'})).toBeVisible();
+  return page;
+ }
+ function metric(page:Page,label:string){return page.locator('.project-review-metrics > div').filter({has:page.getByText(label,{exact:true})}).locator('dd');}
+ async function dto(page:Page){
+  await expect(page.getByRole('button',{name:'Download review CSV',exact:true})).toBeEnabled();
+  const response=await page.request.get(harness.origin+'/api/project-review'+new URL(page.url()).search);
+  assert.equal(response.status(),200);
+  const data=await response.json() as ProjectReviewPage;
+  assert.ok(Date.parse(data.latestStateCheckedAt)>=startedAt-1000,'Actual server check time, not a frozen fixture timestamp');
+  await expect(metric(page,'Counted tasks')).toHaveText(String(data.facts.total));
+  const hours=page.getByRole('region',{name:'Weekly review hours'});
+  if(data.weeklyHours){for(const [label,value,count] of [['Plan',data.weeklyHours.plannedHours,data.weeklyHours.planEntryCount],['Actual',data.weeklyHours.actualHours,data.weeklyHours.actualEntryCount]] as const)await expect(hours.locator('dl > div').filter({has:page.getByText(label,{exact:true})}).locator('dd')).toHaveText(count?value+'h':'No entries');}
+  else await expect(hours.getByText('FTE unavailable',{exact:true})).toBeVisible();
+  if(data.outcomes!==null)await expect(page.locator('.project-review-outcomes li a')).toHaveText(data.outcomes.map(row=>row.title));
+  else await expect(page.getByText('KPI unavailable',{exact:true})).toBeVisible();
+  return data;
+ }
+ async function select(page:Page,key:'Project'|'Team',value:string){
+  await page.locator('.project-review-controls select').nth(key==='Team'?0:1).selectOption(value);
+  if(key==='Team'){await expect(page.getByRole('button',{name:'Download review CSV',exact:true})).toBeDisabled();await page.locator('.project-review-controls select').nth(1).selectOption('cross');}
+  return dto(page);
+ }
+ async function week(page:Page,value:string){await page.getByLabel('FTE week starting Monday',{exact:true}).fill(value);return dto(page);}
+ async function refresh(page:Page){
+  const response=page.waitForResponse(res=>new URL(res.url()).pathname==='/api/bootstrap');
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();await response;
+ }
+ async function csv(page:Page,label:string){
+  const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Download review CSV',exact:true}).click();
+  const download=await pending,path=join(artifacts,label+'.csv');await download.saveAs(path);
+  const text=await readFile(path,'utf8');return {text,rows:csvRows(text)};
+ }
+ let admin:Page,alice:Page,charlie:Page;
+ try{
+  await t.test('Admin, Team PM and Member read scoped facts and real PM/FTE/KPI sources',async()=>{
+   admin=await actor('pm');const all=await dto(admin);
+   assert.equal(all.facts.total,6);assert.deepEqual(all.weeklyHours,{plannedHours:28,actualHours:11,planEntryCount:2,actualEntryCount:2});
+   assert.deepEqual(all.outcomes?.map(row=>row.id),[1,2]);assert.ok(all.items.some(row=>row.sourceKind==='PROJECT_PLAN'));
+   await expect(admin.getByRole('region',{name:'Source checks'}).locator('time')).toHaveCount(3);
+   charlie=await actor('charlie');const team=await dto(charlie);
+   assert.equal(team.facts.total,5);assert.equal(team.items.find(row=>row.sourceId==='review')?.canAct,true);
+   assert.ok(team.items.some(row=>row.sourceKind==='PROJECT_PLAN'));
+   assert.ok(team.items.some(row=>row.sourceKind==='FTE'&&row.requesterName==='FTE requester [SIMULATED TEST]'));
+   alice=await actor('alice');const member=await dto(alice);
+   assert.equal(member.facts.total,5);assert.deepEqual(member.outcomes?.map(row=>row.id),[1]);
+   assert.equal(member.project.ownerName,undefined);assert.ok(!member.items.some(row=>row.sourceKind==='PROJECT_PLAN'));
+   await expect(alice.locator('.project-review-controls select').nth(0).locator('option')).toHaveCount(2);
+   const text=await alice.locator('.project-review-workspace').innerText();
+   assert.doesNotMatch(text,/HIDDEN|PRIVATE|bob \[SIMULATED TEST\]/);
+   await expect(alice.locator('.project-review-controls select').nth(1).locator('option[value="hidden"]')).toHaveCount(0);
+   await admin.screenshot({path:join(artifacts,'admin-1440.png'),fullPage:true});
+   await alice.screenshot({path:join(artifacts,'member-1440.png'),fullPage:true});
+   checks.push('Admin / Team PM / Member: actual PostgreSQL scoped facts, KPI links, source check times');
+  });
+  await t.test('Team and FTE week filters change hours without rebuilding historical task state',async()=>{
+   let data=await select(admin,'Team',A);assert.equal(data.facts.total,5);assert.equal(data.weeklyHours?.plannedHours,8);
+   data=await week(admin,'2026-09-07');assert.equal(data.weeklyHours?.plannedHours,10);assert.equal(data.weeklyHours?.actualHours,7);
+   assert.equal(data.facts.blocked,1);
+   data=await week(admin,'2026-09-21');assert.deepEqual(data.weeklyHours,{plannedHours:0,actualHours:0,planEntryCount:0,actualEntryCount:0});
+   await expect(admin.getByText('No Plan or Actual entries recorded this week',{exact:true})).toBeVisible();
+   await week(admin,'2026-09-14');data=await select(admin,'Team',B);
+   assert.equal(data.facts.total,1);assert.equal(data.weeklyHours?.plannedHours,20);assert.deepEqual(data.outcomes?.map(row=>row.id),[2]);
+   await select(admin,'Team','');
+   checks.push('Team filter; prior week and empty week; latest task facts retained');
+  });
+  await t.test('Empty and archived projects remain readable; archived actions are read only',async()=>{
+   let data=await select(admin,'Project','empty');assert.equal(data.facts.total,0);assert.equal(data.items.length,0);
+   await expect(admin.getByText('No items need attention',{exact:true})).toBeVisible();
+   data=await select(admin,'Project','archived');assert.equal(data.project.archived,true);assert.ok(data.items.length>0);
+   assert.ok(data.items.every(row=>row.canAct===false));await expect(admin.getByText('Archived project',{exact:true})).toBeVisible();
+   await expect(admin.getByRole('button',{name:'Print review',exact:true})).toBeEnabled();
+   await select(admin,'Project','cross');checks.push('Empty project; archived read and export with read-only actions');
+  });
+  await t.test('CSV and print use the permitted SQL-backed report, including individual source check times',async()=>{
+   const data=await dto(alice),download=await csv(alice,'member-ready');
+   assert.doesNotMatch(download.text,/HIDDEN|PRIVATE|bob|synthetic-test-|example\.invalid/);
+   const pm=download.rows.find(row=>row.source==='PM'),fte=download.rows.find(row=>row.source==='FTE'),kpi=download.rows.find(row=>row.source==='KPI_SOURCE');
+   assert.equal(pm?.taskTotal,'5');assert.equal(fte?.plannedHours,'8');assert.equal(fte?.actualHours,'2');
+   assert.equal(pm?.sourceStatus,'ready');assert.ok(pm?.sourceCheckedAt);assert.ok(fte?.sourceCheckedAt);assert.ok(kpi?.sourceCheckedAt);
+   assert.ok(download.rows.every(row=>row.checkedAt===download.rows[0].checkedAt));
+   await alice.evaluate(()=>{(window as unknown as {testPrintCalls:number}).testPrintCalls=0;window.print=()=>{(window as unknown as {testPrintCalls:number}).testPrintCalls++;};});
+   await alice.getByRole('button',{name:'Print review',exact:true}).click();
+   assert.equal(await alice.evaluate(()=>(window as unknown as {testPrintCalls:number}).testPrintCalls),1);
+   await alice.emulateMedia({media:'print'});await expect(alice.locator('.project-review-controls')).toBeHidden();
+   await expect(alice.getByRole('region',{name:'Source checks'})).toBeVisible();
+   assert.equal(await alice.getByRole('region',{name:'Source checks'}).locator('time').count(),3);
+   await alice.pdf({path:join(artifacts,'member-print.pdf'),format:'A4',printBackground:true});
+   await alice.screenshot({path:join(artifacts,'member-print.png'),fullPage:true});
+   assert.equal(data.facts.total,5);await alice.emulateMedia({media:'screen'});
+   await alice.setViewportSize({width:390,height:844});await alice.screenshot({path:join(artifacts,'member-390.png'),fullPage:true});await alice.setViewportSize({width:1440,height:1000});
+   checks.push('Actual CSV download; print button and Chromium PDF; desktop and 390px member view');
+  });
+  await t.test('Current Team PM downgrade is reflected in the browser and CSV with the same session',async()=>{
+   await harness.teamRole('charlie','TEAM_MEMBER');await refresh(charlie);
+   const data=await dto(charlie);assert.ok(!data.items.some(row=>row.sourceKind==='PROJECT_PLAN'));
+   assert.equal(data.items.find(row=>row.sourceId==='review')?.canAct,false);
+   await expect(charlie.getByRole('heading',{name:'Submitted project plan',exact:true})).toHaveCount(0);
+   const download=await csv(charlie,'team-pm-downgraded');
+   assert.doesNotMatch(download.text,/Submitted project plan/);
+   assert.ok(download.rows.filter(row=>row.title==='Review task').every(row=>row.canAct==='false'));
+   await harness.teamRole('charlie','TEAM_PM');
+   checks.push('Team PM to Member: same signed test session, fresh DB role; stale plan/action removed from UI/CSV');
+  });
+  await t.test('Current Admin demotion and membership revocation disable export and hide prior data',async()=>{
+   await harness.adminRole(false);await refresh(admin);
+   await expect(admin.getByRole('button',{name:'Download review CSV',exact:true})).toBeDisabled();
+   await expect(admin.locator('.project-review-report')).toHaveCount(0);
+   const denied=await admin.request.get(harness.origin+'/api/project-review?project=cross&weekStart=2026-09-14');assert.equal(denied.status(),404);
+   assert.doesNotMatch(await denied.text(),/HIDDEN|PRIVATE|plannedHours|taskTotal/);
+   await harness.adminRole(true);await refresh(admin);await dto(admin);
+   await harness.memberTeamActive('alice',false);await refresh(alice);
+   await expect(alice.getByRole('button',{name:'Download review CSV',exact:true})).toBeDisabled();await expect(alice.locator('.project-review-report')).toHaveCount(0);
+   await harness.memberTeamActive('alice',true);await refresh(alice);await dto(alice);
+   await alice.goto(harness.origin+'/project-review?project=cross&team='+B+'&weekStart=2026-09-14');
+   await expect(alice.getByRole('button',{name:'Download review CSV',exact:true})).toBeDisabled();await expect(alice.locator('.project-review-report')).toHaveCount(0);
+   const crossTeam=await alice.request.get(harness.origin+'/api/project-review?project=cross&team='+B+'&weekStart=2026-09-14');assert.equal(crossTeam.status(),403);
+   assert.doesNotMatch(await crossTeam.text(),/HIDDEN|PRIVATE|plannedHours|taskTotal/);
+   await alice.goto(harness.origin+'/project-review?project=cross&weekStart=2026-09-14');await dto(alice);
+   checks.push('Admin demotion; membership revocation; forbidden Team URL: no prior report, export disabled');
+  });
+  await t.test('Real SQL errors yield PM partial results, unavailable hours, and successful Retry',async()=>{
+   harness.sourceAvailability(false,false);await refresh(alice);const partial=await dto(alice);
+   assert.equal(partial.facts.total,5);assert.equal(partial.sources.pm.status,'ready');assert.equal(partial.sources.fte.status,'unavailable');assert.equal(partial.sources.outcomes.status,'unavailable');
+   assert.equal(partial.weeklyHours,null);assert.equal(partial.outcomes,null);
+   await expect(alice.getByText('FTE unavailable',{exact:true})).toBeVisible();await expect(alice.getByText('KPI unavailable',{exact:true})).toBeVisible();
+   const download=await csv(alice,'member-source-unavailable');
+   const fte=download.rows.find(row=>row.source==='FTE');assert.equal(fte?.sourceStatus,'unavailable');assert.equal(fte?.plannedHours,'');assert.equal(fte?.actualHours,'');assert.ok(fte?.sourceCheckedAt);
+   await alice.screenshot({path:join(artifacts,'member-source-unavailable.png'),fullPage:true});
+   harness.sourceAvailability(true,true);await alice.getByRole('button',{name:'Retry FTE',exact:true}).click();
+   await expect(alice.getByText('FTE unavailable',{exact:true})).toHaveCount(0);
+   const recovered=await dto(alice);assert.equal(recovered.weeklyHours?.plannedHours,8);assert.equal(recovered.sources.outcomes.status,'ready');
+   checks.push('Actual SQL division-by-zero in optional FTE/KPI reads; PM survives savepoint; blank unavailable CSV values; Retry recovers');
+  });
+  assert.ok(harness.metrics.reviewPmQueries>0);assert.ok(harness.metrics.reviewFteQueries>0);assert.ok(harness.metrics.kpiReads>0);
+  assert.equal(harness.metrics.aggregateRequests,0,'Weekly Review must not fetch /api/data');
+  assert.equal(harness.metrics.browserMutations,0,'No business mutations from browser/CSV/print');
+  harness.assertEnvironmentIsolated();assert.deepEqual(pageErrors,[]);assert.equal(checks.length,7,'Every browser subtest must pass before evidence is marked complete');
+  await writeFile(join(artifacts,'evidence.json'),JSON.stringify({checkedAt:new Date().toISOString(),database:'Actual isolated local PostgreSQL',identity:'Signed simulated sessions; synthetic fixtures only; no Google login',frontend:'Existing production Next build served from env-free test runtime',checks,metrics:harness.metrics,pageErrors,externalRequestsBlocked:[...externalHosts],productionRequests:0,connectorEnvironmentAbsent:true},null,2));
+  console.log(JSON.stringify({browserArtifacts:artifacts,checks:checks.length,metrics:harness.metrics}));
+ }catch(error){
+  for(let i=0;i<pages.length;i++)await pages[i].screenshot({path:join(artifacts,'failure-'+i+'.png'),fullPage:true}).catch(()=>{});
+  await writeFile(join(artifacts,'failure.json'),JSON.stringify({checks,pageErrors,metrics:harness.metrics,error:error instanceof Error?error.message:String(error)},null,2));throw error;
+ }
+});

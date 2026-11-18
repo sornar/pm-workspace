@@ -1,0 +1,3 @@
+-- PM Workspace 2.0 database-native Task reads.
+-- Intentionally no speculative index is added here. Existing Task indexes remain in force.
+-- Final migration rehearsal must capture EXPLAIN on representative data; add an index only if that evidence shows a material planner improvement.
