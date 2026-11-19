@@ -15,7 +15,7 @@ const passedEnv = {
   E2E_SHARD_3_OUTCOME: 'success', E2E_SHARD_4_OUTCOME: 'success',
 };
 
-function recordReceipt(overrides: NodeJS.ProcessEnv = {}) {
+function recordReceipt(overrides: Partial<typeof passedEnv> = {}) {
   const tempRoot = realpathSync(tmpdir());
   const dir = mkdtempSync(join(tempRoot, 'smartkpi-ci-receipt-'));
   try {
