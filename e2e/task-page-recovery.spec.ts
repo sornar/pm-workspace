@@ -21,7 +21,10 @@ test('first-page failure does not claim zero tasks or an empty result',async({pa
 });
 
 test('retrying a failed later page keeps rows and uses the same cursor and filters',async({page})=>{
- const denied=await login(page);const calls:string[]=[];let releases:()=>void=()=>{};const held=new Promise<void>(resolve=>{releases=resolve;});let later=0;
+ const denied=await login(page);
+ // Start request recording with a fresh document for the filtered view.
+ await page.goto('about:blank');
+ const calls:string[]=[];let releases:()=>void=()=>{};const held=new Promise<void>(resolve=>{releases=resolve;});let later=0;
  await page.route('**/api/tasks?*',async route=>{const url=new URL(route.request().url()),cursor=url.searchParams.get('cursor');calls.push(url.search);
   if(!cursor)return route.fulfill({json:firstPage});later++;if(later===1)return route.fulfill({status:503,json:{error:{code:'SYNTHETIC',message:'Synthetic next page failure'}}});
   await held;return route.fulfill({json:secondPage});});

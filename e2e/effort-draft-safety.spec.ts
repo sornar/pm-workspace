@@ -31,8 +31,20 @@ test('a queued FTE save cannot dispatch while discard confirmation is open',asyn
 });
 
 for(const kind of ['task','project'] as const)test(`${kind} revert keeps the current baseline in tab memory when deletion fails`,async({page,context})=>{
- const denied=await isolate(context);await interceptRemoval(page);if(kind==='project')await allowProjects(page);await login(page,kind==='task'?'/tasks':'/projects');await page.getByRole('button',{name:kind==='task'?'สร้างงาน':'สร้างโปรเจกต์',exact:true}).click();await page.getByRole('dialog').last().getByRole('button',{name:'English',exact:true}).click();
- let editor=page.getByRole('dialog',{name:kind==='task'?'Create a task':'Create a project',exact:true}),title=editor.getByLabel(kind==='task'?'Task title *':'Project title *');await title.fill('Synthetic old value');const before=await stored(page,kind);expect(before?.value).toContain('Synthetic old value');await setDenied(page,kind);await title.fill('');
+ const denied=await isolate(context);
+ await page.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ await interceptRemoval(page);
+ if(kind==='project')await allowProjects(page);
+ await login(page,kind==='task'?'/tasks':'/projects');
+ await page.getByRole('button',{name:kind==='task'?'Create task':'Create project',exact:true}).click();
+ let editor=page.getByRole('dialog',{name:kind==='task'?'Create a task':'Create a project',exact:true}),title=editor.getByLabel(kind==='task'?'Task title *':'Project title *');
+ await title.fill('Synthetic old value');
+ let before:Awaited<ReturnType<typeof stored>>=null;
+ await expect.poll(async()=>{
+  before=await stored(page,kind);
+  return before?.value;
+ }).toContain('Synthetic old value');
+ await setDenied(page,kind);await title.fill('');
  await editor.getByRole('button',{name:'Close dialog',exact:true}).click();await editor.getByRole('button',{name:'Discard changes',exact:true}).click();await expect(editor.getByText(/Could not verify that the draft was discarded/)).toBeVisible();await editor.getByRole('button',{name:'Close and keep drafts',exact:true}).click();await expect(editor).toHaveCount(0);
  await page.getByRole('button',{name:kind==='task'?'Create task':'Create project',exact:true}).click();editor=page.getByRole('dialog',{name:kind==='task'?'Create a task':'Create a project',exact:true});title=editor.getByLabel(kind==='task'?'Task title *':'Project title *');await expect(title).toHaveValue('');expect(await stored(page,kind)).toEqual(before);expect(denied).toEqual([]);
 });
