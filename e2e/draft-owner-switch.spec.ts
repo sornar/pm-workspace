@@ -217,7 +217,15 @@ for(const kind of ['Task','Project'] as const)test(`${kind} refuses a conflictin
  const raw=await page.evaluate(key=>{const saved=JSON.parse(sessionStorage.getItem(key)!);saved.payload.fields.title='Independent draft B';saved.payload.attempt.snapshot.fields.title='Independent draft B';const value=JSON.stringify(saved);sessionStorage.setItem(key,value);return value;},id.v2);
  const refreshed=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/data'&&response.status()===200);await page.evaluate(()=>{const original=Date.now.bind(Date);Date.now=()=>original()+61_000;window.dispatchEvent(new Event('focus'));});await refreshed;
  await expect(editor.getByText(/ฉบับร่างที่เก็บไว้เปลี่ยนแปลง/)).toBeVisible();await editor.getByRole('button',{name:'ใช้ฉบับที่เก็บไว้'}).click();await expect(editor.getByRole('button',{name:'ใช้ฉบับในหน่วยความจำ'})).toBeVisible();expect(await page.evaluate(key=>sessionStorage.getItem(key),id.v2)).toBe(raw);
- await editor.getByRole('button',{name:'ใช้ฉบับในหน่วยความจำ'}).click();await expect(editor.getByLabel(label)).toHaveValue('Original request A');await editor.getByRole('button',{name:'ลองคำขอเดิมอีกครั้ง'}).click();await expect.poll(()=>requests.length).toBe(2);expect(requests[1]).toBe(requests[0]);expect(blocked).toEqual([]);
+  await editor.getByRole('button',{name:'ใช้ฉบับในหน่วยความจำ'}).click();
+  await expect(editor.getByLabel(label)).toHaveValue('Original request A');
+  await editor.getByRole('button',{name:'ลองคำขอเดิมอีกครั้ง'}).click();
+  await expect.poll(()=>requests.length).toBe(2);
+  expect(requests[1]).toBe(requests[0]);
+  await expect(editor).not.toBeVisible();
+  // Finish the page fixtures while the context write guard is still active.
+  await page.unrouteAll({behavior:'wait'});
+  expect(blocked).toEqual([]);
 });
 
 for(const kind of ['Task','Project'] as const)test(`${kind} selecting the current stored conflict removes an older preview`,async({page,context})=>{
