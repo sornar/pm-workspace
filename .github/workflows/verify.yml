@@ -3,9 +3,17 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  verify:
+  core:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      unit: ${{ steps.unit.outcome }}
+      kpi: ${{ steps.kpi.outcome }}
+      lint: ${{ steps.lint.outcome }}
+      typecheck: ${{ steps.typecheck.outcome }}
+      build: ${{ steps.build.outcome }}
+      postgres: ${{ steps.postgres.outcome }}
+      csv: ${{ steps.csv.outcome }}
     services:
       postgres:
         image: postgres:17
@@ -48,19 +56,48 @@ jobs:
         run: npm run test:postgres
       - id: csv
         run: npx playwright test e2e/data-transfer.spec.ts --grep 'KPI CSV import' --repeat-each=10
-      - id: e2e
-        run: npm run test:e2e
+
+  e2e_1:
+    uses: ./.github/workflows/verify-e2e-shard.yml
+    with:
+      shard: '1/4'
+  e2e_2:
+    uses: ./.github/workflows/verify-e2e-shard.yml
+    with:
+      shard: '2/4'
+  e2e_3:
+    uses: ./.github/workflows/verify-e2e-shard.yml
+    with:
+      shard: '3/4'
+  e2e_4:
+    uses: ./.github/workflows/verify-e2e-shard.yml
+    with:
+      shard: '4/4'
+
+  verify:
+    needs: [core, e2e_1, e2e_2, e2e_3, e2e_4]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Record CI receipt
-        if: always()
         env:
-          UNIT_OUTCOME: ${{ steps.unit.outcome }}
-          KPI_OUTCOME: ${{ steps.kpi.outcome }}
-          LINT_OUTCOME: ${{ steps.lint.outcome }}
-          TYPECHECK_OUTCOME: ${{ steps.typecheck.outcome }}
-          BUILD_OUTCOME: ${{ steps.build.outcome }}
-          POSTGRES_OUTCOME: ${{ steps.postgres.outcome }}
-          CSV_OUTCOME: ${{ steps.csv.outcome }}
-          E2E_OUTCOME: ${{ steps.e2e.outcome }}
+          CORE_JOB_OUTCOME: ${{ needs.core.result }}
+          UNIT_OUTCOME: ${{ needs.core.outputs.unit }}
+          KPI_OUTCOME: ${{ needs.core.outputs.kpi }}
+          LINT_OUTCOME: ${{ needs.core.outputs.lint }}
+          TYPECHECK_OUTCOME: ${{ needs.core.outputs.typecheck }}
+          BUILD_OUTCOME: ${{ needs.core.outputs.build }}
+          POSTGRES_OUTCOME: ${{ needs.core.outputs.postgres }}
+          CSV_OUTCOME: ${{ needs.core.outputs.csv }}
+          E2E_SHARD_1_OUTCOME: ${{ needs.e2e_1.result }}
+          E2E_SHARD_2_OUTCOME: ${{ needs.e2e_2.result }}
+          E2E_SHARD_3_OUTCOME: ${{ needs.e2e_3.result }}
+          E2E_SHARD_4_OUTCOME: ${{ needs.e2e_4.result }}
         run: node --experimental-strip-types scripts/write-ci-release-evidence.ts
       - uses: actions/upload-artifact@v4
         if: always()

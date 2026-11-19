@@ -1,0 +1,32 @@
+name: Verify PM Workspace E2E shard
+on:
+  workflow_call:
+    inputs:
+      shard:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: Playwright ${{ inputs.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: 'true'
+      PM_NATIVE_NEXT_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - name: Prepare browser fixture from the completed build
+        run: node --experimental-strip-types scripts/prepare-ci-browser-fixture.ts >> "$GITHUB_ENV"
+      - name: Run Playwright shard
+        env:
+          PLAYWRIGHT_SHARD: ${{ inputs.shard }}
+        run: npm run test:e2e -- --shard="$PLAYWRIGHT_SHARD" --reporter=list
