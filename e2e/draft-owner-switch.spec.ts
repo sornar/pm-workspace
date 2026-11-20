@@ -324,10 +324,15 @@ test('an unknown FTE request retries with the same ID and keeps unrelated suppor
  await expect(editor.getByLabel('Task Plan hours')).toHaveValue('');await expect(editor.getByLabel('Task Plan hours')).toBeEnabled();await expect(editor.getByRole('checkbox',{name:'Mali · Demo'})).toBeChecked({checked:selected});expect(blocked).toEqual([]);
 });
 
-for(const kind of ['Task','Project'] as const)test(`${kind} retries an unknown request inside the editor with its original ID`,async({page,context})=>{
- const blocked:string[]=[];await isolate(context,blocked);const requests:string[]=[];await page.route('**/api/commands',async route=>{requests.push(route.request().postDataJSON().requestId);if(requests.length===1)await route.fulfill({status:409,json:{error:{code:'SYNTHETIC_UNKNOWN',message:'Synthetic unknown',outcome:'unknown'}}});else await route.fulfill({status:200,json:{result:{id:'synthetic-create',version:1}}});});
- await login(page,kind);const editor=await openEditor(page,kind);await editor.getByLabel(kind==='Task'?'ชื่องาน *':'ชื่อโปรเจกต์ *').fill(`Retry original ${kind}`);if(kind==='Task')await editor.getByLabel('Estimate hours').fill('2');
- await editor.getByRole('button',{name:kind==='Task'?'สร้างงาน':'บันทึกโปรเจกต์',exact:true}).click();await expect(editor.getByRole('button',{name:'ลองคำขอเดิมอีกครั้ง'})).toBeVisible();await expect(editor.getByRole('button',{name:'ตรวจสอบแล้ว ปลดล็อกฉบับร่าง'})).toBeDisabled();await editor.getByRole('button',{name:'ลองคำขอเดิมอีกครั้ง'}).click();await expect.poll(()=>requests.length).toBe(2);expect(requests[1]).toBe(requests[0]);await expect(editor).not.toBeVisible();expect(blocked).toEqual([]);
+test.describe(()=>{
+ test.afterEach(async({page})=>{
+  await page.unrouteAll({behavior:'wait'});
+ });
+ for(const kind of ['Task','Project'] as const)test(`${kind} retries an unknown request inside the editor with its original ID`,async({page,context})=>{
+  const blocked:string[]=[];await isolate(context,blocked);const requests:string[]=[];await page.route('**/api/commands',async route=>{requests.push(route.request().postDataJSON().requestId);if(requests.length===1)await route.fulfill({status:409,json:{error:{code:'SYNTHETIC_UNKNOWN',message:'Synthetic unknown',outcome:'unknown'}}});else await route.fulfill({status:200,json:{result:{id:'synthetic-create',version:1}}});});
+  await login(page,kind);const editor=await openEditor(page,kind);await editor.getByLabel(kind==='Task'?'ชื่องาน *':'ชื่อโปรเจกต์ *').fill(`Retry original ${kind}`);if(kind==='Task')await editor.getByLabel('Estimate hours').fill('2');
+  await editor.getByRole('button',{name:kind==='Task'?'สร้างงาน':'บันทึกโปรเจกต์',exact:true}).click();await expect(editor.getByRole('button',{name:'ลองคำขอเดิมอีกครั้ง'})).toBeVisible();await expect(editor.getByRole('button',{name:'ตรวจสอบแล้ว ปลดล็อกฉบับร่าง'})).toBeDisabled();await editor.getByRole('button',{name:'ลองคำขอเดิมอีกครั้ง'}).click();await expect.poll(()=>requests.length).toBe(2);expect(requests[1]).toBe(requests[0]);await expect(editor).not.toBeVisible();expect(blocked).toEqual([]);
+ });
 });
 
 test('Project retry retains its original team draft but cannot send after that team permission is revoked',async({page,context})=>{
