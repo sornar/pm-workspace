@@ -21,9 +21,9 @@ export function Login({onAuthenticated,initialError=''}:{onAuthenticated:()=>Pro
  const refreshConfig=useCallback(async()=>{
   setConfigLoading(true);
   try{const next=await api<LoginConfig>('/api/auth/config');setConfig(next);}
-  catch(e){setConfig(null);setError(e instanceof Error?e.message:tr("โหลดการเข้าสู่ระบบไม่สำเร็จ"));}
+  catch(e){setConfig(null);setError(e instanceof Error?e.message:'โหลดการเข้าสู่ระบบไม่สำเร็จ');}
   finally{setConfigLoading(false);}
- },[tr]);
+ },[]);
  useEffect(()=>{void refreshConfig();},[refreshConfig]);
  const checkApproval=useCallback(async()=>{
   try{const status=await api<{status:string;csrf:string}>('/api/auth/status');

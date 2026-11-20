@@ -2,8 +2,13 @@ import {test,expect,type Page} from '@playwright/test';
 
 async function login(page:Page,path='/tasks'){
  await page.goto(path);
- await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ const [response]=await Promise.all([
+  page.waitForResponse(item=>new URL(item.url()).pathname==='/api/auth/demo'&&item.request().method()==='POST'),
+  page.getByRole('button',{name:/Pakkad · Demo PM/}).click(),
+ ]);
+ expect(response.status()).toBe(200);
  await page.getByRole('button',{name:'English',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Gantt Chart view',exact:true})).toBeVisible();
 }
 
 test('project task groups collapse independently and keep state across table and board views',async({page})=>{
@@ -37,7 +42,9 @@ test('project task groups collapse independently and keep state across table and
 test('project group toggles are keyboard accessible, shared with Gantt, and stay within mobile viewport',async({page})=>{
  await page.setViewportSize({width:390,height:844});
  await login(page);
- const data=await (await page.request.get('/api/data')).json();
+ const response=await page.request.get('/api/data');
+ await expect(response).toBeOK();
+ const data=await response.json();
  const scheduled=data.data.tasks.find((task:{projectId:string;dueDate:string})=>task.dueDate&&data.data.projects.some((project:{id:string})=>project.id===task.projectId));
  expect(scheduled).toBeTruthy();
  const project=data.data.projects.find((row:{id:string})=>row.id===scheduled.projectId);

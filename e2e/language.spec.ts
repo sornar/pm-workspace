@@ -1,4 +1,32 @@
 import {test,expect} from '@playwright/test';
+
+test('changing language keeps a pending demo sign-in valid',async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ let release!:()=>void,seen!:()=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ const requested=new Promise<void>(resolve=>{seen=resolve;});
+ let configRequests=0;
+ page.on('request',request=>{
+  if(new URL(request.url()).pathname==='/api/auth/config')configRequests++;
+ });
+ await page.route('**/api/auth/demo',async route=>{seen();await gate;await route.continue();});
+ await page.goto('/tasks');
+ const signIn=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/auth/demo'&&response.request().method()==='POST');
+ try{
+  await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+  await requested;
+  const initialConfigRequests=configRequests;
+  expect(initialConfigRequests).toBeGreaterThan(0);
+  await page.getByRole('button',{name:'English',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Sign in to your workspace',exact:true})).toBeVisible();
+  expect((await page.request.get('/api/data')).status()).toBe(401);
+  expect(configRequests).toBe(initialConfigRequests);
+ }finally{release();}
+ expect((await signIn).status()).toBe(200);
+ await expect(page.getByRole('button',{name:'Gantt Chart view',exact:true})).toBeVisible();
+ await expect(await page.request.get('/api/data')).toBeOK();
+});
+
 test('English controls across routes, task forms and Gantt preserve user text and Thai can be restored',async({page})=>{
  await page.goto('/tasks');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();await expect(page.getByRole('heading',{name:'งานทั้งหมดของทีม',exact:true})).toBeVisible();await page.getByRole('button',{name:'English',exact:true}).click();
  const body=await(await page.request.get('/api/data')).json();const content=new Set<string>([...body.data.tasks.map((x:{title:string})=>x.title),...body.data.projects.map((x:{title:string})=>x.title),...body.data.members.map((x:{name:string})=>x.name)]);
