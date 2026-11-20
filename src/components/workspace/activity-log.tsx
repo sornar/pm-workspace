@@ -5,14 +5,17 @@ import type {ExportLease} from './export-scope';
 import {useCallback,useMemo,useRef,useState,useEffect} from 'react';
 import type {PublicActivity} from '@/domain/model';
 import {api} from '@/lib/client';
+import {clientAccessEnforced,clientWorkspaceAdmin} from '@/lib/access-client';
 import {History,Search,ArrowUpRight} from 'lucide-react';
 import {useI18n} from '@/lib/i18n/provider';
 import {activityDetail} from '@/lib/i18n/activity';
 import {Avatar,Empty,type ViewProps} from './shared';
 
-export function ActivityLog({data,onOpenTask}:ViewProps){
+export function ActivityLog({data,session,onOpenTask}:ViewProps){
  const {tr,language,formatTime}=useI18n();
- const [source,setSource]=useState('PM');
+ const [selectedSource,setSource]=useState<'PM'|'KPI'>('PM');
+ const canReadKpiAudit=!clientAccessEnforced(data)||clientWorkspaceAdmin(data,session);
+ const source=canReadKpiAudit?selectedSource:'PM';
  const [query,setQuery]=useState(''),[actor,setActor]=useState(''),[action,setAction]=useState(''),[period,setPeriod]=useState(''),[limit,setLimit]=useState(50);
  const people=useMemo(()=>new Map(data.members.map(member=>[member.id,member.name])),[data.members]);
  const tasks=useMemo(()=>new Map(data.tasks.map(task=>[task.id,task])),[data.tasks]);
@@ -31,7 +34,7 @@ export function ActivityLog({data,onOpenTask}:ViewProps){
  async function exportActivity(lease:ExportLease){const all:PublicActivity[]=[];for(let offset=0;offset<20000;offset+=100){lease.assertCurrent();const result=await api<{items:PublicActivity[];total:number}>('/api/activity?'+new URLSearchParams({q:query.trim(),actor,action,days:period||'0',offset:String(offset),limit:'100'}),{signal:lease.signal});lease.assertCurrent();all.push(...result.items);if(all.length>=result.total||!result.items.length)return [...new Map(all.map(e=>[e.id,e])).values()].map(e=>({...e,detail:activityDetail(e,language),actorName:people.get(e.actorId)??e.actorId,entityName:entityName(e.entityId)}));}throw Error('More than 20,000 events. Narrow the activity filters before exporting.');}
  const actions=page.actions,actors=[...page.actors].sort((a,b)=>(people.get(a)??a).localeCompare(people.get(b)??b)),events=page.items;
  const reset=()=>{setQuery('');setActor('');setAction('');setPeriod('');setLimit(50);};
- return <><div className="view-tabs" role="group" aria-label="Activity source"><button className={`button ${source==='PM'?'primary':'secondary'}`} onClick={()=>setSource('PM')}>PM activity</button><button className={`button ${source==='KPI'?'primary':'secondary'}`} onClick={()=>setSource('KPI')}>KPI audit & imports</button></div>{source==='KPI'?<KpiAudit/>:<section className="panel activity-tracking" aria-label={tr('ประวัติกิจกรรม')}>
+ return <>{canReadKpiAudit&&<div className="view-tabs" role="group" aria-label="Activity source"><button className={`button ${source==='PM'?'primary':'secondary'}`} aria-pressed={source==='PM'} onClick={()=>setSource('PM')}>PM activity</button><button className={`button ${source==='KPI'?'primary':'secondary'}`} aria-pressed={source==='KPI'} onClick={()=>setSource('KPI')}>KPI audit & imports</button></div>}{source==='KPI'?<KpiAudit/>:<section className="panel activity-tracking" aria-label={tr('ประวัติกิจกรรม')}>
   <div className="panel-heading"><div><h2><History size={19}/>{tr('ประวัติกิจกรรม')}</h2><p>{tr('ประวัติการเปลี่ยนแปลงที่คุณมีสิทธิ์ดู · อ่านอย่างเดียว · เวลาไทย')}</p></div><span className="count-pill" role="status">{tr('พบ {0} รายการ',{'0':page.total})}</span></div>
   <ExportControl name="activity" loadRows={exportActivity} headers={['id','actorId','actorName','action','entityId','entityName','detail','createdAt']}/><div className="activity-tracking-filters">
    <label className="form-field"><span>{tr('ค้นหากิจกรรม')}</span><div className="activity-search"><Search size={16} aria-hidden="true"/><input value={query} onChange={e=>{setQuery(e.target.value);setLimit(50);}} placeholder={tr('ค้นหากิจกรรม')}/></div></label>

@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import {readDemoAccess,withPreparedDemoScope} from './support/demo-access-scope';
 
 test('leaving KPI audit aborts its pending page read',async({page})=>{
  test.setTimeout(60000);
@@ -60,4 +61,46 @@ test('KPI audit preserves page offsets and refresh resets the page',async({page}
  await page.locator('section.activity-tracking').getByRole('button',{name:'Refresh',exact:true}).click();
  await expect(audit).toHaveCount(100);
  expect(offsets.slice(initialRequests)).toEqual([100,0]);
+});
+
+test('KPI audit follows the current Workspace Admin scope after refresh',async({page,browser,baseURL})=>{
+ test.setTimeout(90_000);
+ const origin=new URL(baseURL??'about:blank');
+ if(origin.protocol!=='http:'||!['127.0.0.1','localhost'].includes(origin.hostname))throw Error('Loopback demo URL required');
+ await page.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ await page.goto('/settings');
+ await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await expect(page.locator('.settings-stack')).toBeVisible();
+ const baseline=(await readDemoAccess(page)).access;
+ const context=await browser.newContext({baseURL:origin.origin,viewport:{width:390,height:844},serviceWorkers:'block'});
+ await context.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ await context.route('**/*',route=>new URL(route.request().url()).origin===origin.origin?route.fallback():route.abort());
+ try {
+  await withPreparedDemoScope(page,async enableEnforced=>{
+   const member=await context.newPage();
+   await member.goto('/activity');
+   await member.getByRole('button',{name:/Mali · Demo/}).click();
+   const audit=member.getByRole('button',{name:'KPI audit & imports',exact:true});
+   await audit.click();
+   await expect(audit).toHaveAttribute('aria-pressed','true');
+   await expect(member.getByRole('heading',{name:'KPI audit trail',exact:true})).toBeVisible();
+
+   await enableEnforced();
+   await member.locator('.page-actions').getByRole('button',{name:'Refresh',exact:true}).click();
+   await expect(member.locator('section.activity-tracking').getByRole('heading',{name:'Activity log',exact:true})).toBeVisible();
+   await expect(audit).toHaveCount(0);
+   await expect(member.getByRole('heading',{name:'KPI audit trail',exact:true})).toHaveCount(0);
+   expect((await member.request.get('/api/kpi/audit?offset=0')).status()).toBe(403);
+
+   await page.goto('/activity');
+   await page.getByRole('button',{name:'KPI audit & imports',exact:true}).click();
+   await expect(page.getByRole('heading',{name:'KPI audit trail',exact:true})).toBeVisible();
+   expect((await page.request.get('/api/kpi/audit?offset=0')).status()).toBe(200);
+  });
+  const restored=(await readDemoAccess(page)).access;
+  expect(restored.mode).toBe(baseline.mode);
+  expect(restored.preflight).toEqual(baseline.preflight);
+ } finally {
+  await context.close();
+ }
 });

@@ -1,7 +1,7 @@
 import {test,expect,type Page} from './local-team-fixture';
+import {prepareDemoScope as prepareScope,restoreDemoScope as restoreScope,type PreparedDemoScope as PreparedScope} from './support/demo-access-scope';
 
 type AccessRow={memberId:string;teamId:string;role:'TEAM_MEMBER'|'TEAM_PM';active:boolean;version:number;source?:string};
-type PreparedScope={members:Array<{memberId:string;teamId:string;original?:AccessRow}>;projects:Array<{id:string;teamId:string}>};
 async function workspace(page:Page){
  return page.evaluate(async()=>{const response=await fetch('/api/data');if(!response.ok)throw Error('Could not load demo workspace');return response.json();});
 }
@@ -22,39 +22,6 @@ async function setMode(page:Page,mode:'COMPATIBILITY'|'ENFORCED'){
  if(current.data.access.mode===mode)return;
  const response=await send(page,{type:'SET_ACCESS_CUTOVER_MODE',version:current.data.access.version,mode});
  expect(response.status,JSON.stringify(response.data)).toBe(200);
-}
-async function prepareScope(page:Page,prepared:PreparedScope){
- const current=await workspace(page),access=current.data.access,report=access.preflight;
- expect(report.lastAdminSafe).toBe(true);
- // An invalid existing Project Task cannot be restored by SET_PROJECT_TEAMS: leave it untouched.
- expect(report.invalidProjectTasks,'the shared demo must not contain invalid Project Tasks').toEqual([]);
- const teams:Array<{id:string;active:boolean}>=current.data.teams;
- for(const memberId of report.unresolvedMembers as string[]){
-  const fresh=await workspace(page),rows:AccessRow[]=fresh.data.access.memberships;
-  const team=teams.find(item=>item.active&&!rows.some(row=>row.memberId===memberId&&row.teamId===item.id&&row.source&&row.source!=='MANUAL'));
-  expect(team,'an active, locally manageable demo Team is required').toBeDefined();
-  const original=rows.find(row=>row.memberId===memberId&&row.teamId===team!.id);
-  const response=await send(page,{type:'SET_MEMBER_TEAM_ROLE',memberId,teamId:team!.id,role:original?.role??'TEAM_MEMBER',active:true,expectedVersion:original?.version??null});
-  expect(response.status,JSON.stringify(response.data)).toBe(200);prepared.members.push({memberId,teamId:team!.id,original});
- }
- for(const id of report.unscopedProjects as string[]){
-  const team=teams.find(item=>item.active);expect(team,'an active demo Team is required').toBeDefined();
-  const response=await send(page,{type:'SET_PROJECT_TEAMS',projectId:id,expectedTeamIds:[],teamIds:[team!.id]});
-  expect(response.status,JSON.stringify(response.data)).toBe(200);prepared.projects.push({id,teamId:team!.id});
- }
-}
-async function restoreScope(page:Page,prepared:PreparedScope){
- const errors:unknown[]=[];
- for(const project of prepared.projects.reverse()){
-  try{const response=await send(page,{type:'SET_PROJECT_TEAMS',projectId:project.id,expectedTeamIds:[project.teamId],teamIds:[]});
-   expect(response.status,JSON.stringify(response.data)).toBe(200);}catch(error){errors.push(error);}
- }
- for(const item of prepared.members.reverse()){
-  try{const current=await workspace(page),row:AccessRow=current.data.access.memberships.find((entry:AccessRow)=>entry.memberId===item.memberId&&entry.teamId===item.teamId);
-   const response=await send(page,{type:'SET_MEMBER_TEAM_ROLE',memberId:item.memberId,teamId:item.teamId,role:item.original?.role??'TEAM_MEMBER',active:item.original?.active??false,expectedVersion:row.version});
-   expect(response.status,JSON.stringify(response.data)).toBe(200);}catch(error){errors.push(error);}
- }
- if(errors.length)throw new AggregateError(errors,'Failed to restore synthetic demo scope');
 }
 
 // Only the file-backed local demo is used; shared logical scopes and cutover mode are restored.
