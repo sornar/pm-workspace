@@ -151,6 +151,7 @@ function clearProtectedState({clearLegacy = true} = {}) {
     expandedKpiRowIds.clear();
     activeKpiRowMenuId = null;
     activeTeams = [];
+    setAddKpiTeamsPending(true);
     clearAdminState();
     if (clearLegacy) {
         try {
@@ -401,6 +402,7 @@ async function loadActiveTeams(expectedGeneration) {
         })).filter(workstream => workstream.id && workstream.name) : []
     })).filter(team => team.teamId && team.teamName);
     populateKpiTeamOptions();
+    setAddKpiTeamsPending(false);
 }
 
 function getAllowedActiveTeams(context = SmartKpiAuth.getContext()) {
@@ -461,12 +463,18 @@ function assertCanWriteTeam(teamName) {
     }
 }
 
+function setAddKpiTeamsPending(pending) {
+    const button = document.getElementById('addKpiBtn');
+    button.dataset.kpiTeamsPending = String(pending);
+    button.disabled = pending || !SmartKpiAuth.getContext()?.canCreateKpis || document.body.classList.contains('kpi-readonly');
+}
+
 function applyPermissionUi(context = SmartKpiAuth.getContext()) {
     const canWrite = Boolean(context?.canCreateKpis);
     const recoveryBlocked = document.body.classList.contains('kpi-readonly');
     document.querySelectorAll('.viewer-write-control').forEach(control => {
         control.hidden = !canWrite;
-        control.disabled = !canWrite || recoveryBlocked;
+        control.disabled = !canWrite || recoveryBlocked || control.dataset.kpiTeamsPending === 'true';
     });
     if (!canWrite) {
         selectedKpiIds.clear();

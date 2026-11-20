@@ -20,7 +20,7 @@ test.beforeEach(async ({context}) => {
 
 test.afterEach(async () => { await h.close(); });
 
-async function login(page: Page) {
+async function openClassicKpi(page: Page) {
   const config = await (await page.request.get(h.cfg.origin + '/api/auth/config')).json();
   const login = await page.request.post(h.cfg.origin + '/api/auth/demo', {
     headers: {Origin: h.cfg.origin, 'X-Login-Nonce': config.nonce}, data: {memberId: 'pm'}
@@ -28,8 +28,43 @@ async function login(page: Page) {
   expect(login.status()).toBe(200);
   await page.goto(h.cfg.origin + '/api/kpi-app/index.html');
   await expect(page.locator('#authenticatedApp')).toBeVisible();
+}
+
+async function login(page: Page) {
+  await openClassicKpi(page);
   await expect(page.locator('#addKpiBtn')).toBeEnabled();
 }
+
+test('Add KPI waits for team data through permission and recovery updates', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  let release!: () => void;
+  let seen!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const requested = new Promise<void>(resolve => { seen = resolve; });
+  await page.route('**/api/kpi/teams', async route => {
+    seen();
+    await hold;
+    await route.continue();
+  });
+
+  const add = page.locator('#addKpiBtn');
+  const form = page.locator('#kpiForm');
+  try {
+    await openClassicKpi(page);
+    await requested;
+    await expect(add).toBeDisabled();
+    // Re-evaluate recovery controls as the browser does after a storage clear in another tab.
+    await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', {key:null})));
+    await expect(add).toBeDisabled();
+    await expect(form).toBeHidden();
+  } finally {
+    release();
+    await page.unrouteAll({behavior:'wait'});
+  }
+  await expect(add).toBeEnabled();
+  await add.click();
+  await expect(form).toBeVisible();
+});
 
 async function execute(page: Page, command: unknown) {
   const session = await (await page.request.get(h.cfg.origin + '/api/kpi/session')).json();
