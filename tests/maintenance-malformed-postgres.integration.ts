@@ -82,6 +82,31 @@ test('malformed maintenance documents deny cooperative writes and preserve commi
    await assert.rejects(periods.execute('pm',periodFresh('gate-period-'+index),at),{code:'READ_ONLY'});
    await assert.rejects(bau.executeBound('pm',bauFresh('gate-bau-'+index),at),{code:'READ_ONLY'});
   };
+  // Exercise a held KPI lane with a writable workspace and real stored receipts.
+  const kpiGate = "update pm_workspace.kpi_documents set body=$1 where kind='system' and id='kpi-writes'";
+  const rejectedClassic={...classicOriginal,requestId:'rejected-classic-before-hold'};
+  const rejectedPeriod={...periodOriginal,requestId:'rejected-period-before-hold'};
+  await assert.rejects(classic.execute(actor,rejectedClassic),{code:'KPI_CONFLICT'});
+  await assert.rejects(periods.execute('pm',rejectedPeriod,at),{code:'CONFLICT'});
+  for(const value of [{readOnly:true},{readOnly:'false'}]){
+   assert.equal((await db.admin.query(kpiGate,[value])).rowCount,1);
+   const before=await snapshot();
+   await replay();
+   await assert.rejects(classic.execute(actor,rejectedClassic),{code:'KPI_CONFLICT'});
+   await assert.rejects(periods.execute('pm',rejectedPeriod,at),{code:'CONFLICT'});
+   await assert.rejects(classic.execute(actor,classicFresh('held-classic')), {code:'READ_ONLY'});
+   await assert.rejects(periods.execute('pm',periodFresh('held-period'),at), {code:'READ_ONLY'});
+   assert.equal((await classic.outcome(actor,classicOriginal.requestId)).status,'completed');
+   assert.equal((await periods.outcome('pm',periodOriginal.requestId)).status,'completed');
+   assert.equal((await kpiStore.get([101]))[0].actual,1);
+   assert.deepEqual(await snapshot(),before);
+  }
+  await db.admin.query(kpiGate,[{readOnly:true}]);
+  const otherTemplate={...template,id:'selective-hold-bau'};
+  assert.deepEqual(await bau.saveSchedule('pm','selective-bau-continues',otherTemplate,at),{id:otherTemplate.id,version:1});
+  await assert.rejects(db.pool.query('update public.kpis set actual=2 where id=101'),{code:'55000'});
+  await assert.rejects(db.pool.query('update pm_workspace.kpi_period_cycles set version=version+1 where scope=$1',[scope]),{code:'55000'});
+  assert.equal((await db.admin.query(kpiGate,[{readOnly:false}])).rowCount,1);
   await setGate({readOnly:true});
   await repo.transact(input=>recordLogin(input,input.members.find(row=>row.id==='alice')!,NOW));
   const closed=await snapshot();await replay();await denyFresh('closed');assert.deepEqual(await snapshot(),closed);

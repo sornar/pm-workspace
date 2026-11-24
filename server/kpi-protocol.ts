@@ -125,6 +125,7 @@ export class KpiService {
   const settled=await this.store.transaction(async tx=>{
    const found=await tx.receipt(key);if(found){const receipt=readReceipt(found);if(receipt.hash!==hash)fail('IDEMPOTENCY_CONFLICT','Request ID already used for different data.',409);if(receipt.kind==='completed'&&!resultMatchesCommand(command,receipt.result,principal.id,rid))fail('RECEIPT_CORRUPT','KPI receipt cannot be verified.',503);return receipt;}
    const gate=await tx.document('system','writes');if(!maintenanceWriteAllowed(gate))fail('READ_ONLY','Workspace is temporarily read-only for maintenance.',503);
+   if(!maintenanceWriteAllowed(await tx.document('system','kpi-writes')))fail('READ_ONLY','KPI writes are on hold.',503);
    const attempted=await tx.withSavepoint(()=>this.apply(tx,principal,command,rid));
    if(!attempted.ok){
     const rejection=terminalRejection(attempted.error);if(!rejection)throw attempted.error;
