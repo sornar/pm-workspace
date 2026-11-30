@@ -42,8 +42,27 @@ test('language-triggered scope revalidation hides then restores a volatile draft
 
 test('an existing Task keeps its edits and close confirmation when language changes',async({page,context})=>{
  const denied=await isolate(context);await page.goto('/tasks');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
- await page.getByRole('button',{name:'ติดตามเงื่อนไขการจัดสรรจากทีมขาย',exact:true}).click();const detail=page.getByRole('dialog',{name:'รายละเอียดงาน'});await expect(detail.getByRole('group',{name:'Language / ภาษา'})).toHaveCount(0);await detail.getByRole('button',{name:'แก้ไขรายละเอียด'}).click();
- const editor=page.getByRole('dialog',{name:'แก้ไขงาน',exact:true});await editor.getByLabel('ชื่องาน *').fill('Synthetic existing edit');await editor.getByLabel('รายละเอียด').fill('Keep this edited description');
+ await page.getByRole('button',{name:'ติดตามเงื่อนไขการจัดสรรจากทีมขาย',exact:true}).click();const detail=page.getByRole('dialog',{name:'รายละเอียดงาน'});await expect(detail.getByRole('group',{name:'Language / ภาษา'})).toHaveCount(0);
+ const editor=page.getByRole('dialog',{name:'แก้ไขงาน',exact:true});
+ await page.evaluate(()=>{
+  const replaceState=window.history.replaceState;
+  window.history.replaceState=function(data,unused,url){
+   const current=new URL(window.location.href);
+   if(data!==null||!url||!current.searchParams.has('task')||new URL(url,current).searchParams.has('task'))return replaceState.call(this,data,unused,url);
+   window.history.replaceState=replaceState;
+   window.addEventListener('test:resume-task-editor-navigation',()=>replaceState.call(this,data,unused,url),{once:true});
+   document.documentElement.dataset.testTaskEditorNavigation='held';
+  };
+ });
+ try{
+  await detail.getByRole('button',{name:'แก้ไขรายละเอียด'}).click();
+  await expect(page.locator('html')).toHaveAttribute('data-test-task-editor-navigation','held');
+  await expect(detail).not.toBeVisible();
+  await expect(editor).not.toBeVisible();
+ }finally{
+  await page.evaluate(()=>window.dispatchEvent(new Event('test:resume-task-editor-navigation')));
+ }
+ await editor.getByLabel('ชื่องาน *').fill('Synthetic existing edit');await editor.getByLabel('รายละเอียด').fill('Keep this edited description');
  await editor.getByRole('group',{name:'Language / ภาษา'}).getByRole('button',{name:'English',exact:true}).click();const english=page.getByRole('dialog',{name:'Edit task',exact:true});await expect(english).toBeVisible();
  await expect(english.getByLabel('Task title *')).toHaveValue('Synthetic existing edit');await expect(english.getByLabel('Description')).toHaveValue('Keep this edited description');
  await english.getByRole('button',{name:'Close dialog',exact:true}).click();await expect(english.getByText('Discard unsaved changes?')).toBeVisible();await english.getByRole('button',{name:'Keep editing',exact:true}).click();

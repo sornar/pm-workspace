@@ -307,7 +307,17 @@ export function WorkspaceApp(){
  function toggleTheme(){chooseTheme(dark?'light':'dark');}
  function clearTaskParam(){const url=new URL(window.location.href);if(!url.searchParams.has('task'))return;url.searchParams.delete('task');window.history.replaceState(null,'',url.pathname+url.search+url.hash);}
  function closeTaskDetail(){detailNavigation.current++;clearTaskParam();setSelected(null);}
- async function openEditorFromDetail(value:string){const snapshot=owner.current,id=generation.current,nav=detailNavigation.current,locationAtStart=window.location.pathname+window.location.search,current=()=>!!snapshot&&owner.current?.key===snapshot.key&&owner.current.epoch===snapshot.epoch&&generation.current===id&&detailNavigation.current===nav&&window.location.pathname+window.location.search===locationAtStart;try{if(!data||dataOwner!==owner.current?.key)await loadAggregate();if(!current())return;detailNavigation.current++;setEditor(value);setSelected(null);clearTaskParam();}catch(e){if(current()&&!(e instanceof StaleWorkspaceRead))setError(e instanceof Error?e.message:'Could not load workspace');}}
+ async function openEditorFromDetail(value:string){
+  const snapshot=owner.current,id=generation.current,nav=detailNavigation.current,locationAtStart=window.location.pathname+window.location.search;
+  const current=()=>!!snapshot&&owner.current?.key===snapshot.key&&owner.current.epoch===snapshot.epoch&&generation.current===id&&detailNavigation.current===nav&&window.location.pathname+window.location.search===locationAtStart;
+  try{
+   if(!data||dataOwner!==owner.current?.key)await loadAggregate();
+   if(!current())return;
+   // Keep the editor suspended until the refresh after leaving the scoped detail URL.
+   if(directTaskRequired){scopeFreshRef.current=false;setScopeFresh(false);}
+   detailNavigation.current++;setEditor(value);setSelected(null);clearTaskParam();
+  }catch(e){if(current()&&!(e instanceof StaleWorkspaceRead))setError(e instanceof Error?e.message:'Could not load workspace');}
+ }
  function openTask(id:string){
   detailNavigation.current++;
   // Task drawers on task surfaces are scoped by URL identity so list opens and deep links share one read path.
