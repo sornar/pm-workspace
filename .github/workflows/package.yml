@@ -1,0 +1,30 @@
+name: Package SmartKPI 67532ac
+on:
+  push:
+    branches: [sornar/dev/package-67532ac-20261130]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: '67532acc17c51707ce4426d2f8246096752fd2bc'
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build and verify the pinned package
+        run: bash package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smartkpi-prebuilt-67532ac
+          path: package-output/*
+          if-no-files-found: error
+          retention-days: 3
