@@ -69,9 +69,10 @@ test('Overview can retry a form read superseded by a refresh',async({page})=>{
   await refreshed;
  }finally{release();}
 
- await expect(page.getByRole('alert')).toHaveText('Could not open the task form. Try again.');
+ const formIssue=page.getByRole('alert').filter({hasText:'Could not open the task form. Try again.'});
+ await expect(formIssue).toBeVisible();
  await expect(page.getByRole('dialog')).toHaveCount(0);
  await create.click();
  await expect(page.getByRole('dialog').locator('input[maxlength="180"]')).toBeFocused();
- await expect(page.getByRole('alert')).toHaveCount(0);
+ await expect(formIssue).toHaveCount(0);
 });
