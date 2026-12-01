@@ -5,6 +5,16 @@ import {fixture} from './fixtures.ts';
 import {PostgresBootstrapReadRepository,publicBootstrapScope} from '../server/bootstrap.ts';
 import {PostgresTaskContextReadRepository} from '../server/task-context.ts';
 import {actorScope,type ActorScope} from '../src/domain/access.ts';
+import {workspaceFeatureEnabled} from '../src/domain/workspace-bootstrap.ts';
+
+test('store-backed feature flags require an explicit boolean true',()=>{
+ for(const feature of ['kpiPeriods','recurringBau'] as const){
+  assert.equal(workspaceFeatureEnabled({[feature]:true},feature),true);
+  for(const features of [undefined,null,{},true,{[feature]:false},{[feature]:'false'},{[feature]:1},Object.create({[feature]:true})]){
+   assert.equal(workspaceFeatureEnabled(features,feature),false);
+  }
+ }
+});
 
 test('public bootstrap scope is deterministic and contains no mutable authority collections',()=>{
  const state=fixture(),actor=state.members.find(row=>row.id==='alice')!,scope=actorScope(state.access,actor);
@@ -76,6 +86,7 @@ test('GET /api/bootstrap is authenticated, narrow, and returns server-derived sc
   await client.request('/api/auth/config');assert.equal((await client.request('/api/auth/demo','POST',{memberId:'alice'})).status,200);
   const result=await client.request('/api/bootstrap');assert.equal(result.status,200);
   assert.deepEqual(Object.keys(result.data).sort(),['actorScope','features','session','teams','workstreams']);
+  assert.deepEqual(result.data.features,{scopedReads:true,workspaceBootstrap:true,workflowAutomation:true,crossTeamPortfolio:true,kpiPeriods:false,recurringBau:false});
   assert.equal(result.data.session.actor.id,'alice');assert.equal(result.data.actorScope.memberId,'alice');
   assert.equal('members' in result.data,false);assert.equal('tasks' in result.data,false);assert.equal('projects' in result.data,false);
  }finally{await h.close();}

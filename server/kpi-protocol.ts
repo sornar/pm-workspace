@@ -53,7 +53,7 @@ export class KpiService {
   onValidated?.(rid,command.type);
   return this.store.transaction(async tx=>{
    const receipt=await tx.receipt(key);if(receipt){if(receipt.hash!==hash)fail('IDEMPOTENCY_CONFLICT','Request ID already used for different data.',409);return receipt.result;}
-   const gate=await tx.document('system','writes');if(!gate||gate.readOnly)fail('READ_ONLY','Workspace is temporarily read-only for maintenance.',503);
+   const gate=await tx.document('system','writes');if(gate?.readOnly!==false)fail('READ_ONLY','Workspace is temporarily read-only for maintenance.',503);
    const result=await this.apply(tx,actor,command,rid);
    await tx.writeReceipt(key,{hash,result,createdAt:new Date().toISOString()});return result;
   });

@@ -3,6 +3,7 @@ import {useCallback,useEffect,useState} from 'react';
 import Link from 'next/link';
 import {useSearchParams} from 'next/navigation';
 import type {WorkspaceBootstrap} from '@/lib/client';
+import {workspaceFeatureEnabled} from '@/domain/workspace-bootstrap';
 import type {SessionInfo} from '@/domain/model';
 import type {BauScheduleDefinition,BauStatus} from '@/domain/bau-model';
 import type {BauPreviewRow} from '@/domain/bau-view';
@@ -40,7 +41,7 @@ function Message({error,loading,retry,th}:{error:string;loading:boolean;retry:()
 }
 export function RecurringBau({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstrap;refreshKey?:string}){
  const {language}=useI18n(),th=language==='th';
- return <><TaskSectionNav active="recurring"/>{bootstrap.features.recurringBau
+ return <><TaskSectionNav active="recurring"/>{workspaceFeatureEnabled(bootstrap.features,'recurringBau')
   ?<RecurringPage key={JSON.stringify([bootstrap.session.workspaceId??bootstrap.session.mode,bootstrap.session.actor.id,bootstrap.actorScope])} bootstrap={bootstrap} refreshKey={refreshKey}/>
   :<section className="panel" role="status">{th?'พื้นที่ทำงานนี้ยังไม่ได้ตั้งค่า Recurring BAU':'Recurring BAU storage is not configured for this workspace.'}</section>}</>;
 }

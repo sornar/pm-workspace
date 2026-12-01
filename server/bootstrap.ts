@@ -1,23 +1,10 @@
-import type {AccessState,ActorScope,Capability,TeamRole,WorkspaceRole} from '../src/domain/access.ts';
+import type {AccessState,ActorScope} from '../src/domain/access.ts';
 import {accessStateFromTables} from './access-tables.ts';
 import type {Member,SessionInfo,TeamDefinition,WorkstreamDefinition} from '../src/domain/model.ts';
 import {fail} from '../src/domain/validation.ts';
+import type {PublicActorScope,WorkspaceBootstrap,WorkspaceFeatures} from '../src/domain/workspace-bootstrap.ts';
 
-export interface PublicActorScope {
- memberId:string;
- workspaceRole:WorkspaceRole;
- teamRoles:Array<{teamId:string;role:TeamRole}>;
- visibleTeamIds:string[];
- capabilities:Capability[];
-}
 export interface BootstrapReadState {actor:Member;access:AccessState;workstreams:WorkstreamDefinition[];}
-export interface WorkspaceBootstrap {
- session:SessionInfo;
- teams:TeamDefinition[];
- workstreams:WorkstreamDefinition[];
- actorScope:PublicActorScope;
- features:Record<string,boolean>;
-}
 export interface BootstrapQueryConnection {query(text:string,params?:unknown[]):Promise<{rows:Record<string,any>[]}>;}
 
 const iso=(value:unknown)=>value instanceof Date?value.toISOString():new Date(String(value)).toISOString();
@@ -49,7 +36,7 @@ export class PostgresBootstrapReadRepository {
  }
 }
 
-export function buildWorkspaceBootstrap(input:{session:SessionInfo;teams:TeamDefinition[];workstreams:WorkstreamDefinition[];scope:ActorScope;enforced:boolean}):WorkspaceBootstrap{
+export function buildWorkspaceBootstrap(input:{session:SessionInfo;teams:TeamDefinition[];workstreams:WorkstreamDefinition[];scope:ActorScope;enforced:boolean;services:Pick<WorkspaceFeatures,'kpiPeriods'|'recurringBau'>}):WorkspaceBootstrap{
  const admin=input.scope.workspaceRole==='WORKSPACE_ADMIN';
  const visible=(teamId:string)=>!input.enforced||admin||input.scope.visibleTeamIds.has(teamId);
  return {
@@ -57,6 +44,6 @@ export function buildWorkspaceBootstrap(input:{session:SessionInfo;teams:TeamDef
   teams:input.teams.filter(team=>visible(team.id)),
   workstreams:input.workstreams.filter(workstream=>visible(workstream.teamId)),
   actorScope:publicBootstrapScope(input.scope),
-  features:{scopedReads:true,workspaceBootstrap:true,workflowAutomation:true,crossTeamPortfolio:true}
+  features:{scopedReads:true,workspaceBootstrap:true,workflowAutomation:true,crossTeamPortfolio:true,...input.services}
  };
 }

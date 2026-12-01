@@ -106,7 +106,7 @@ export class PostgresKpiPeriodStore implements KpiPeriodStore {
         },
         assertWritable:async()=>{
           const row=await db.query("select body from pm_workspace.kpi_documents where kind='system' and id='writes'");
-          if(!row.rows.length||row.rows[0].body?.readOnly)fail('READ_ONLY','KPI period writes are unavailable in maintenance.',503);
+          if(row.rows[0]?.body?.readOnly!==false)fail('READ_ONLY','KPI period writes are unavailable in maintenance.',503);
         }
       };
       const result=await work(tx);

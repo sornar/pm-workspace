@@ -4,6 +4,22 @@ import {DemoKpiStore} from '../server/kpi-store.ts';import {KpiService,versioned
 const pm={id:'pm',name:'PM',role:'PM'},member={id:'member',name:'Member',role:'MEMBER'};
 const row={id:10,name:'Original',owner:'Owner',team:'MASTER&ORDER ALLOCATION',team_id:'MASTER_ORDER_ALLOCATION',workstream_id:null,target:100,actual:0,unit:'%',start_date:'2026-01-01',end_date:'2026-12-31',rating_grade:3,sort_order:0,smart:{},rating_criteria:{},remark:'Preserve'};
 const request=(requestId:string,command:unknown)=>({requestId,command});
+test('annual KPI writes require an explicit writable gate and still replay committed receipts',async()=>{
+ const store=new DemoKpiStore(),service=new KpiService(store);
+ const created=request('gate-created',{type:'save',rows:[row],expected:{10:null}});
+ const [saved]=await service.execute(pm,created);
+ const update=request('gate-update',{type:'save',rows:[{...row,actual:25}],expected:{10:saved.revision}});
+ for(const gate of [{readOnly:true},{},{readOnly:null},{readOnly:0},{readOnly:''},{readOnly:'false'}]){
+  await store.transaction(tx=>tx.writeDocument('system','writes',gate));
+  await assert.rejects(()=>service.execute(pm,update),{code:'READ_ONLY',status:503});
+  assert.deepEqual(await service.execute(pm,created),[saved]);
+ }
+ assert.equal((await store.get([10]))[0].actual,0);
+ assert.deepEqual(await service.outcome(pm,'gate-update'),{status:'unfinished'});
+ await store.transaction(tx=>tx.writeDocument('system','writes',{readOnly:false}));
+ const [updated]=await service.execute(pm,update);
+ assert.equal(updated.actual,25);
+});
 test('versioned updates reject stale writes, immutable receipts survive restart, and audit includes before/after',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'kpi-protocol-'));try{
   const path=join(dir,'kpis.json'),store=new DemoKpiStore(path),service=new KpiService(store);

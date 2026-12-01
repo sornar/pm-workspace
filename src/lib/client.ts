@@ -1,8 +1,8 @@
-import type {Envelope,WorkspaceData,SessionInfo,CommandResult,TeamDefinition,WorkstreamDefinition,PublicMember,Project,WorkspaceAccessView} from '@/domain/model';
-import type {Capability,TeamRole,WorkspaceRole} from '@/domain/access';
+import type {Envelope,WorkspaceData,SessionInfo,CommandResult,PublicMember,Project,WorkspaceAccessView} from '@/domain/model';
 import type {OverviewPage,OverviewQuery} from '@/domain/overview-view';
 import type {TaskDetailPage as ScopedTaskDetailPage} from '@/domain/task-detail-view';
-export interface WorkspaceBootstrap {session:SessionInfo;teams:TeamDefinition[];workstreams:WorkstreamDefinition[];actorScope:{memberId:string;workspaceRole:WorkspaceRole;teamRoles:Array<{teamId:string;role:TeamRole}>;visibleTeamIds:string[];capabilities:Capability[]};features:Record<string,boolean>;}
+import type {WorkspaceBootstrap} from '@/domain/workspace-bootstrap';
+export type {WorkspaceBootstrap} from '@/domain/workspace-bootstrap';
 export interface TaskContext {members:PublicMember[];projects:Project[];access?:WorkspaceAccessView;}
 export class ApiError extends Error {status:number;code:string;outcome?:string;constructor(status:number,code:string,message:string,outcome?:string){super(message);this.name='ApiError';this.status=status;this.code=code;this.outcome=outcome;}}
 export async function api<T>(path:string,options:RequestInit={}):Promise<T>{

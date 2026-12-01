@@ -15,7 +15,6 @@ import {createGoogleGroupDirectory,GoogleGroupsProvisioner} from './google-group
 // Native Next API entry: request work is awaited; coordination never relies on process lifetime.
 export async function createRuntime(){
  const cfg=loadConfig([]);
- if(process.env.VERCEL&&cfg.mode!=='google')throw Error('Vercel requires Google mode and isolated, configured data stores.');
  const store=cfg.mode==='demo'?new FileStore(cfg.demoPath,demoSeed):new PostgresStateStore(cfg.controlUrl!,cfg.workspaceScopeId);
  const repo=new Repository(store);
  const kpis=cfg.mode==='demo'?new DemoKpiStore(cfg.demoPath+'.kpis.json'):new PostgresKpiStore(cfg.kpiUrl!,cfg.workspaceScopeId);

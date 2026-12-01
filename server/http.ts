@@ -44,7 +44,7 @@ import {serveKpiAsset} from './kpi-assets.ts';
 import {DemoKpiStore,type KpiStore} from './kpi-store.ts';
 import {kpiPage} from './kpi-read.ts';
 import {KpiService,versioned} from './kpi-protocol.ts';
-export interface ApiConfig {workspaceId?:string;mode:'demo'|'google';origin:string;secret:string;googleClientId:string;cronSecret?:string;cronHost?:string;integrationEncryptionKey?:string;}
+export interface ApiConfig {workspaceId?:string;mode:'demo'|'google';vercel?:boolean;origin:string;secret:string;googleClientId:string;cronSecret?:string;cronHost?:string;integrationEncryptionKey?:string;}
 const SESSION='pm_session',CHALLENGE='pm_challenge';
 function cookies(req:IncomingMessage):Record<string,string>{
  const result:Record<string,string>={};for(const item of (req.headers.cookie??'').split(';')){const i=item.indexOf('=');if(i>0)result[item.slice(0,i).trim()]=item.slice(i+1).trim();}return result;
@@ -111,7 +111,7 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
     if(req.headers.origin||req.headers['sec-fetch-site']==='cross-site')fail('FORBIDDEN','SCIM endpoints do not accept browser-origin requests.',403);
     await loginLimiter.consume([
      loginBucket(config.secret,'scim-credential',req.headers.authorization??'missing',120),
-     loginBucket(config.secret,'scim-ip',callerAddress(req,!!process.env.VERCEL),240),
+     loginBucket(config.secret,'scim-ip',callerAddress(req,config.vercel),240),
      loginBucket(config.secret,'scim-global','requests',1000)
     ]);
     if(!services.scim)fail('CONFIG','SCIM runtime is not configured.',503);
@@ -169,8 +169,8 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
    if(path==='/api/bootstrap'&&method==='GET'){
     strictQuery(url,[],'Invalid bootstrap query parameter.');const s=session(),checked=await scoped(s),teams=await teamDefinitions();
     const sessionInfo={storage:config.mode==='google'?'supabase' as const:'demo' as const,actor:publicMember(checked.actor),csrf:s.csrf,mode:config.mode,workspaceId:config.workspaceId??config.mode};
-    const bootstrap=buildWorkspaceBootstrap({session:sessionInfo,teams,workstreams:checked.snapshot.workstreams,scope:checked.scope,enforced:checked.snapshot.access.cutover?.mode==='ENFORCED'});
-    json(res,200,{...bootstrap,features:{...bootstrap.features,kpiPeriods:Boolean(services.kpiPeriods),recurringBau:Boolean(services.recurringBau)}});return true;
+    const bootstrap=buildWorkspaceBootstrap({session:sessionInfo,teams,workstreams:checked.snapshot.workstreams,scope:checked.scope,enforced:checked.snapshot.access.cutover?.mode==='ENFORCED',services:{kpiPeriods:Boolean(services.kpiPeriods),recurringBau:Boolean(services.recurringBau)}});
+    json(res,200,bootstrap);return true;
    }
    if(path==='/api/project-review'&&method==='GET'){
     const s=session(),query=normalizeProjectReviewQuery(url.searchParams),checked=await scoped(s);
@@ -321,12 +321,12 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
     json(res,200,{mode:config.mode,clientId:config.mode==='google'?config.googleClientId:undefined,nonce:challenge.nonce,accounts});return true;
    }
    if(path==='/api/auth/demo'&&method==='POST'){
-    if(config.mode!=='demo')fail('NOT_FOUND','ไม่พบ endpoint',404);const nonce=loginNonce();await loginLimiter.consume([loginBucket(config.secret,'challenge',nonce,10),loginBucket(config.secret,'ip',callerAddress(req,!!process.env.VERCEL),60),loginBucket(config.secret,'global','login',600)]);const b=record(await body(req));
+    if(config.mode!=='demo')fail('NOT_FOUND','ไม่พบ endpoint',404);const nonce=loginNonce();await loginLimiter.consume([loginBucket(config.secret,'challenge',nonce,10),loginBucket(config.secret,'ip',callerAddress(req,config.vercel),60),loginBucket(config.secret,'global','login',600)]);const b=record(await body(req));
     if(Object.keys(b).some(k=>k!=='memberId'))fail('VALIDATION','ข้อมูลไม่ถูกต้อง');
     const id=identifier(b.memberId);const member=await repository.transact(state=>recordLogin(state,activeActor(state,id)));loggedIn(member);return true;
    }
    if(path==='/api/auth/google'&&method==='POST'){
-    if(config.mode!=='google')fail('NOT_FOUND','ไม่พบ endpoint',404);const nonce=loginNonce();await loginLimiter.consume([loginBucket(config.secret,'challenge',nonce,10),loginBucket(config.secret,'ip',callerAddress(req,!!process.env.VERCEL),60),loginBucket(config.secret,'global','login',600)]);const b=record(await body(req));
+    if(config.mode!=='google')fail('NOT_FOUND','ไม่พบ endpoint',404);const nonce=loginNonce();await loginLimiter.consume([loginBucket(config.secret,'challenge',nonce,10),loginBucket(config.secret,'ip',callerAddress(req,config.vercel),60),loginBucket(config.secret,'global','login',600)]);const b=record(await body(req));
     if(Object.keys(b).some(k=>!['credential','intent'].includes(k))||(b.intent!==undefined&&b.intent!=='signin'&&b.intent!=='signup'))fail('VALIDATION','ข้อมูลไม่ถูกต้อง');
     const identity=await verifyIdentity(text(b.credential,'Google credential',16384));
     if(!sameSecret(identity.nonce,nonce))fail('UNAUTHENTICATED','nonce ของบัญชีไม่ตรงกับคำขอเข้าสู่ระบบ',401);

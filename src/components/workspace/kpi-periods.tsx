@@ -6,6 +6,7 @@ import {ArrowRight,CalendarRange,History,RefreshCw} from 'lucide-react';
 import type {KpiPeriodCard,KpiPeriodDetail,KpiPeriodHistory,KpiPeriodRow} from '@/domain/kpi-period-view';
 import type {KpiPeriodEditorContext,KpiEditorAmendment} from '@/domain/kpi-period-edit-view';
 import type {WorkspaceBootstrap} from '@/lib/client';
+import {workspaceFeatureEnabled} from '@/domain/workspace-bootstrap';
 import type {SessionInfo} from '@/domain/model';
 import {KpiPeriodAction} from './kpi-period-submit';
 import {KpiPeriodMeasurementForm} from './kpi-period-measurement';
@@ -48,7 +49,7 @@ const number=(value:number|null,language:string)=>value===null?'—':new Intl.Nu
 
 export function KpiPeriods({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstrap;refreshKey?:string}){
  const {language}=useI18n(),th=language==='th';
- return <><KpiSectionNav active="periods"/>{bootstrap.features.kpiPeriods
+ return <><KpiSectionNav active="periods"/>{workspaceFeatureEnabled(bootstrap.features,'kpiPeriods')
   ?<PeriodPage key={JSON.stringify([bootstrap.session.workspaceId??bootstrap.session.mode,bootstrap.session.actor.id,bootstrap.actorScope])} bootstrap={bootstrap} refreshKey={refreshKey}/>
   :<section aria-label={th?'KPI รายงวด':'KPI periods'}><div className="warning-banner" role="status">{th?'พื้นที่ทำงานนี้ยังไม่ได้ตั้งค่าที่เก็บ KPI รายงวด ค่า KPI ปัจจุบันยังอยู่ในหน้าปัจจุบัน':'KPI period storage is not configured in this workspace. Current KPI values remain on the Current KPI page.'}</div></section>}</>;
 }

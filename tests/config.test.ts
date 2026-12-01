@@ -65,6 +65,25 @@ test('Vercel production requires explicit APP_URL and CRON_SECRET',()=>{
  const config=loadConfig([],{...sessionPoolerValid,APP_URL:'https://team.example.invalid',VERCEL:'1'});
  assert.equal(config.origin,'https://team.example.invalid');assert.equal(new URL(config.controlUrl!).port,'6543');
 });
+test('hosting marker selects one runtime and rejects invalid values before choosing a store',()=>{
+ const localEnv={...valid,VERCEL_URL:'ignored.invalid'};
+ for(const VERCEL of [undefined,'']){
+  const direct=loadConfig([],{...localEnv,VERCEL});
+  assert.equal(direct.vercel,false);
+  assert.equal(direct.cronHost,undefined);
+ }
+ for(const VERCEL of ['0','false','yes',' 1','1 ']){
+  assert.throws(()=>loadConfig([],{...localEnv,VERCEL}),/VERCEL must be 1 or unset/);
+ }
+ const hostedEnv={...sessionPoolerValid,VERCEL:'1',APP_URL:'https://workspace.example.invalid'};
+ const hosted=loadConfig([],{...hostedEnv,VERCEL_URL:'workspace-preview.vercel.app'});
+ assert.equal(hosted.vercel,true);
+ assert.equal(hosted.cronHost,'workspace-preview.vercel.app');
+ assert.equal(loadConfig([],hostedEnv).cronHost,undefined);
+ assert.throws(()=>loadConfig([],{...hostedEnv,VERCEL_URL:'invalid.example'}),/VERCEL_URL/);
+ assert.throws(()=>loadConfig([],{...hostedEnv,APP_MODE:'demo'}),/Vercel requires Google mode/);
+ assert.throws(()=>loadConfig(['--demo'],hostedEnv),/Vercel requires Google mode/);
+});
 test('invalid explicit ports cannot silently become the default port',()=>{
  for(const PORT of ['0','','not-a-port','65536','-1','3.5'])assert.throws(()=>loadConfig([],{...valid,PORT}),/CONFIG/);
  assert.equal(loadConfig([],{...valid,PORT:'4000'}).port,4000);
