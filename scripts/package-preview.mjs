@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync,
-  realpathSync, statSync, writeFileSync,
+  realpathSync, renameSync, statSync, writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
@@ -69,6 +69,12 @@ assert.equal(git(source, 'write-tree'), tree, 'Archived source must match the ch
 for (const path of git(source, 'ls-files', '-z').split('\0').filter(Boolean)) {
   assert.ok(path === '.env.example' || !forbiddenFile.test(path), `Unexpected sensitive source path: ${path}`);
 }
+
+// Keep the tracked template outside Vercel's input after verifying the complete source tree.
+const environmentTemplate = join(source, '.env.example');
+assert.ok(lstatSync(environmentTemplate).isFile(), 'Expected the tracked environment template');
+const excludedTemplate = join(work, '.env.example');
+renameSync(environmentTemplate, excludedTemplate);
 
 const packageLock = join(source, 'package-lock.json');
 const lock = json(packageLock);
@@ -173,6 +179,7 @@ writeJson(join(artifactDirectory, 'preview-package.receipt.json'), {
   status: 'PASS', repository, ref, commit, tree, target, runId, runAttempt,
   platform: `${process.platform}/${process.arch}`, node: process.version, npm: npmVersion, next: installedNext,
   vercel: vercelVersion, outputVersion: 3, sourceArchiveSha256: hashFile(sourceArchive),
+  excludedTemplateSha256: hashFile(excludedTemplate),
   lockSha256: hashFile(packageLock), runtimeConfigs: runtimeConfigs.length, releasedAt: '',
   archive: 'smartkpi-preview-prebuilt.tgz', archiveSha256: hash(payload), fileUid: hash(payload, 'sha1'),
   archiveBytes: payload.length, expandedBytes: measured.bytes, verifiedPaths: measured.entries.length,
