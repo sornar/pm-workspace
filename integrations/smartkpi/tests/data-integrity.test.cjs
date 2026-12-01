@@ -91,22 +91,34 @@ test('CSV import rejects duplicate normalized headers instead of silently overwr
 });
 
 test('date normalization converts timestamps to the Bangkok business date', () => {
+  let formatterCount = 0;
   const sandbox = {
     BUSINESS_TIMEZONE: 'Asia/Bangkok',
-    BUSINESS_TIMEZONE_OFFSET: '+07:00'
+    businessDateTimeFormatter: undefined,
+    Intl: {
+      DateTimeFormat: class extends Intl.DateTimeFormat {
+        constructor(...args) {
+          super(...args);
+          formatterCount += 1;
+        }
+      }
+    }
   };
   evaluateFunctions(script, [
     'getBusinessDateTimeParts',
     'buildIsoDate',
     'normalizeDateValue'
   ], sandbox);
+  assert.equal(sandbox.normalizeDateValue('2026-07-10T16:59:59Z'), '2026-07-10');
+  assert.equal(sandbox.normalizeDateValue('2026-07-10T17:00:00Z'), '2026-07-11');
   assert.equal(sandbox.normalizeDateValue('2026-07-10T18:30:00Z'), '2026-07-11');
   assert.equal(sandbox.normalizeDateValue('11/07/2026'), '2026-07-11');
   assert.equal(sandbox.normalizeDateValue('2026-02-29'), '');
+  assert.equal(formatterCount, 1);
 });
 
 test('export filename date follows the Bangkok business day rather than UTC', () => {
-  const sandbox = { BUSINESS_TIMEZONE: 'Asia/Bangkok' };
+  const sandbox = { BUSINESS_TIMEZONE: 'Asia/Bangkok', businessDateTimeFormatter: undefined };
   evaluateFunctions(script, ['getBusinessDateTimeParts', 'getTodayFileDate'], sandbox);
   assert.equal(sandbox.getTodayFileDate(new Date('2026-07-10T18:30:00Z')), '2026-07-11');
 });

@@ -2697,13 +2697,15 @@ function getCurrentBusinessTimestamp() {
     return formatTimestampForStorage(new Date());
 }
 
+let businessDateTimeFormatter;
+
 function getBusinessDateTimeParts(value) {
     const date = value instanceof Date ? value : new Date(value);
     if (Number.isNaN(date.getTime())) {
         return null;
     }
 
-    const parts = new Intl.DateTimeFormat('en-CA', {
+    businessDateTimeFormatter ??= new Intl.DateTimeFormat('en-CA', {
         timeZone: BUSINESS_TIMEZONE,
         year: 'numeric',
         month: '2-digit',
@@ -2713,7 +2715,8 @@ function getBusinessDateTimeParts(value) {
         second: '2-digit',
         hour12: false,
         hourCycle: 'h23'
-    }).formatToParts(date);
+    });
+    const parts = businessDateTimeFormatter.formatToParts(date);
 
     return parts.reduce((accumulator, part) => {
         if (part.type !== 'literal') {
