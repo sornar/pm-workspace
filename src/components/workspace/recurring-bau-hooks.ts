@@ -4,22 +4,11 @@ import type {SessionInfo} from '@/domain/model';
 import type {BauCommand,BauEnvelope,BauWriteResult} from '@/domain/bau-envelope';
 import {createBauRecovery,bauRecoveryKey} from '@/lib/recurring-bau-recovery';
 import {getRecurringBauOutcome,sendRecurringBauCommand} from '@/lib/recurring-bau-client';
+import {useScopedRead} from './use-scoped-read';
 
 export const BAU_JOURNAL_EVENT='pm-bau-journal-changed',BAU_RESULT_EVENT='pm-bau-result-changed';
 export function useBauRead<T>(key:string,reader:((signal:AbortSignal)=>Promise<T>)|null,refresh:unknown){
- const generation=useRef(0),requestKey=JSON.stringify([key,refresh]);
- const [state,setState]=useState<{key:string;data:T|null;error:string;loading:boolean}>({key:'',data:null,error:'',loading:Boolean(reader)});
- useEffect(()=>{
-  const current=++generation.current,abort=new AbortController();
-  setState({key:requestKey,data:null,error:'',loading:Boolean(reader)});
-  if(reader)void reader(abort.signal).then(data=>{
-   if(current===generation.current&&!abort.signal.aborted)setState({key:requestKey,data,error:'',loading:false});
-  }).catch(error=>{
-   if(current===generation.current&&!abort.signal.aborted)setState({key:requestKey,data:null,error:error instanceof Error?error.message:'BAU data is unavailable.',loading:false});
-  });
-  return()=>{abort.abort();};
- },[reader,requestKey]);
- return state.key===requestKey?state:{key:requestKey,data:null,error:'',loading:Boolean(reader)};
+ return useScopedRead(JSON.stringify([key,refresh]),reader,undefined,'BAU data is unavailable.');
 }
 export function useBauRefresh(external:unknown){
  const [revision,setRevision]=useState(0);

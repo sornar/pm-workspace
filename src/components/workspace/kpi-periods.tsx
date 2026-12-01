@@ -1,5 +1,5 @@
 'use client';
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useState} from 'react';
 import Link from 'next/link';
 import {useSearchParams} from 'next/navigation';
 import {ArrowRight,CalendarRange,History,RefreshCw} from 'lucide-react';
@@ -16,6 +16,7 @@ import {getKpiPeriods,getKpiPeriod,getKpiPeriodHistory,getKpiPeriodEditor} from 
 import {useI18n} from '@/lib/i18n/provider';
 import {Dialog} from '@/components/ui/dialog';
 import {Empty,Field} from './shared';
+import {useScopedRead} from './use-scoped-read';
 import './kpi-periods.css';
 
 export function KpiSectionNav({active}:{active:'current'|'periods'}){
@@ -26,24 +27,8 @@ export function KpiSectionNav({active}:{active:'current'|'periods'}){
  </nav>;
 }
 
-/** Three scoped reads share abort + generation ownership; old results never render under a new key. */
 function usePeriodRead<T>(key:string,read:((signal:AbortSignal)=>Promise<T>)|null,refreshKey?:string){
- const [result,setResult]=useState<{key:string;data:T|null;error:string;loading:boolean}|null>(null);
- const [attempt,setAttempt]=useState(0),generation=useRef(0);
- useEffect(()=>{
-  const version=++generation.current,controller=new AbortController();
-  if(read){
-   setResult({key,data:null,error:'',loading:true});
-   void read(controller.signal).then(data=>{
-    if(!controller.signal.aborted&&generation.current===version)setResult({key,data,error:'',loading:false});
-   }).catch((error:unknown)=>{
-    if(!controller.signal.aborted&&generation.current===version)setResult({key,data:null,error:error instanceof Error?error.message:'KPI periods unavailable',loading:false});
-   });
-  }else setResult(null);
-  return()=>controller.abort();
- },[key,read,refreshKey,attempt]);
- const current=result?.key===key?result:null;
- return {data:current?.data??null,error:current?.error??'',loading:read!==null&&(current?.loading??true),retry:()=>setAttempt(value=>value+1)};
+ return useScopedRead(key,read,refreshKey,'KPI periods unavailable');
 }
 const number=(value:number|null,language:string)=>value===null?'—':new Intl.NumberFormat(language==='th'?'th-TH':'en-US',{maximumFractionDigits:2}).format(value);
 
