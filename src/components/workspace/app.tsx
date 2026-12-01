@@ -52,6 +52,10 @@ export function WorkspaceApp(){
  const directTaskRequired=!!directTaskId&&(path==='/'||path==='/tasks'||path==='/mine'||path==='/reviews');
  const taskView=params?.get('view')??'table',narrowTaskTable=path==='/tasks'&&taskView==='table'&&!params?.get('task')&&!selected&&(!editor||editor==='new'),overviewRequired=path==='/',aggregateRequired=!['/','/actions','/portfolio','/project-review','/kpi/periods','/tasks/recurring'].includes(path)&&!narrowTaskTable&&!directTaskRequired,dataRequired=aggregateRequired||narrowTaskTable;
  const [unsupported,setUnsupported]=useState(false);const syncedAt=useRef(0);
+ const [openingTaskForm,setOpeningTaskForm]=useState(false);
+ const [createdTask,setCreatedTask]=useState<{id:string;scope:string}|null>(null);
+ const [taskFormIssue,setTaskFormIssue]=useState<{message:string;scope:string}|null>(null);
+ const taskFormRead=useRef<AbortController|null>(null);
  useEffect(()=>{setUnsupported(!navigator.locks);},[]);
  const [themePreference,setThemePreference]=useState<ThemePreference>('system');
  const pending=useRef<Envelope|null>(null),flight=useRef(false),generation=useRef(0),controller=useRef<AbortController|null>(null),editorRef=useRef<string|null>(null);
@@ -65,7 +69,7 @@ export function WorkspaceApp(){
    if(overviewRequired){const scopedOverview=await getOverview({weekStart:overviewWeek},abort.signal);if(id!==generation.current)return;setOverview(scopedOverview);}else setOverview(null);
    if(directTaskRequired){try{const detail=await getTaskDetail(directTaskId,abort.signal);if(id!==generation.current)return;setScopedTaskDetail(detail);setSelected(detail.task.id);}catch(detailError){if(abort.signal.aborted)return;if(detailError instanceof ApiError&&detailError.status===404){setScopedTaskDetail(null);setSelected(null);}else throw detailError;}}else setScopedTaskDetail(null);
    setLastSync(new Date().toISOString());syncedAt.current=Date.now();setError('');}
-  catch(e){if(abort.signal.aborted)return;if(e instanceof ApiError&&(e.status===401||e.status===403)){clearKpiSessions();setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setError(e.status===403?e.message:'');}else setError(e instanceof Error?e.message:tr("โหลดข้อมูลไม่สำเร็จ"));}
+  catch(e){if(abort.signal.aborted)return;if(e instanceof ApiError&&(e.status===401||e.status===403)){taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);clearKpiSessions();setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setError(e.status===403?e.message:'');}else setError(e instanceof Error?e.message:tr("โหลดข้อมูลไม่สำเร็จ"));}
   finally{if(id===generation.current){setBooting(false);setRefreshing(false);}}
  },[aggregateRequired,narrowTaskTable,overviewRequired,directTaskRequired,directTaskId,tr]);
  const routeReadState=useRef<{path:string;mode:string;language:string}|null>(null);
@@ -79,17 +83,45 @@ export function WorkspaceApp(){
   }
   void refresh();
  },[path,refresh,language,aggregateRequired,narrowTaskTable,overviewRequired,directTaskRequired]);
- useEffect(()=>{setSelected(null);setEditor(null);},[path]);
- const loadAggregate=useCallback(async()=>{
+ useEffect(()=>{
+  setSelected(null);setEditor(null);setCreatedTask(null);setTaskFormIssue(null);
+  return()=>taskFormRead.current?.abort();
+ },[path]);
+ const loadAggregate=useCallback(async(signal?:AbortSignal)=>{
   const id=generation.current,actorId=session?.actor.id,workspaceId=session?.workspaceId??session?.mode;
-  const result=await getWorkspace();
+  const result=await getWorkspace(signal);
+  signal?.throwIfAborted();
   // Callers must not prepare or persist an import from an obsolete read either.
   if(id!==generation.current||result.session.actor.id!==actorId||(result.session.workspaceId??result.session.mode)!==workspaceId){
    throw new Error(language==='th'?'ข้อมูลพื้นที่ทำงานเปลี่ยนระหว่างโหลดไฟล์ กรุณาเลือกไฟล์อีกครั้ง':'Workspace changed while loading import data. Select the file again.');
   }
   setData(result.data);setSession(result.session);return result.data;
  },[session?.actor.id,session?.mode,session?.workspaceId,language]);
- async function openNewTask(){try{if(path==='/'||!data)await loadAggregate();setEditor('new');}catch(e){setError(e instanceof Error?e.message:tr("โหลดข้อมูลไม่สำเร็จ"));}}
+ async function openNewTask(){
+  if(!session||taskFormRead.current)return;
+  const request=new AbortController(),requestGeneration=generation.current;
+  const scope=recoveryKey(session.workspaceId??session.mode,session.actor.id);
+  taskFormRead.current=request;
+  setOpeningTaskForm(true);
+  setTaskFormIssue(null);
+  try{
+   await loadAggregate(request.signal);
+   request.signal.throwIfAborted();
+   if(requestGeneration!==generation.current)throw Error('Task form read superseded');
+   setCreatedTask(null);
+   setEditor('new');
+  }catch(error){
+   if(!request.signal.aborted){
+    const message=requestGeneration===generation.current&&error instanceof ApiError
+     ?error.message
+     :language==='th'?'เปิดฟอร์มสร้างงานไม่สำเร็จ กรุณาลองอีกครั้ง':'Could not open the task form. Try again.';
+    setTaskFormIssue({scope,message});
+   }
+  }finally{
+   taskFormRead.current=null;
+   setOpeningTaskForm(false);
+  }
+ }
  useEffect(()=>{if(directTaskRequired)setSelected(scopedTaskDetail?.task.id===directTaskId?directTaskId:null);},[directTaskId,directTaskRequired,scopedTaskDetail]);
  useEffect(()=>{const check=()=>{if(document.visibilityState==='visible'&&Date.now()-syncedAt.current>60_000)void refresh();};window.addEventListener('focus',check);window.addEventListener('online',check);return()=>{window.removeEventListener('focus',check);window.removeEventListener('online',check);};},[refresh]);
  useEffect(()=>{if(!toast)return;const timer=setTimeout(()=>setToast(''),5000);return()=>clearTimeout(timer);},[toast]);
@@ -118,8 +150,8 @@ export function WorkspaceApp(){
   let periodRequest=true;
   try{periodRequest=localStorage.getItem(kpiPeriodRecoveryKey(session.workspaceId??session.mode,session.actor.id))!==null;}catch{/* Cannot prove that no pending write exists. */}
   if((pending.current||periodRequest)&&!window.confirm(tr("ยังมีคำขอที่ไม่ทราบผล ควรตรวจสอบคำขอเดิมก่อน ออกจากระบบตอนนี้หรือไม่?")))return;
-  generation.current++;controller.current?.abort();setRefreshing(false);
-  try{await api('/api/auth/logout',{method:'POST',headers:{'X-CSRF-Token':session.csrf},body:'{}'});window.google?.accounts.id.disableAutoSelect();clearKpiSessions();pending.current=null;setUncertain(false);setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setSelected(null);setEditor(null);setSearchOpen(false);setError('');}
+  generation.current++;controller.current?.abort();taskFormRead.current?.abort();setRefreshing(false);
+  try{await api('/api/auth/logout',{method:'POST',headers:{'X-CSRF-Token':session.csrf},body:'{}'});window.google?.accounts.id.disableAutoSelect();clearKpiSessions();pending.current=null;setUncertain(false);setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setSelected(null);setEditor(null);setSearchOpen(false);setCreatedTask(null);setTaskFormIssue(null);setError('');}
   catch(e){setError(e instanceof Error?e.message:tr("ออกจากระบบไม่สำเร็จ"));}
  }
  function chooseTheme(value:ThemePreference){setThemePreference(value);localStorage.setItem('pm-theme',value);}
@@ -136,11 +168,25 @@ export function WorkspaceApp(){
  if(!bootstrap||!session)return <Login onAuthenticated={refresh} initialError={error}/>;
  // Keep the authenticated shell mounted while route-specific reads are pending or unavailable.
  const routeDataUnavailable=(dataRequired&&!data)||(overviewRequired&&!overview);
+ const taskFormScope=recoveryKey(session.workspaceId??session.mode,session.actor.id);
+ const openingTask=path==='/'&&openingTaskForm;
+ const openingTaskLabel=language==='th'?'กำลังเปิดฟอร์มสร้างงาน…':'Opening task form…';
  const page=PAGES[path],baseProps:Omit<ViewProps,'data'>={session,mutate,refresh,busy:busy||unsupported,onOpenTask:openTask},props:ViewProps|null=data?{data,...baseProps}:null;const task=directTaskRequired?(scopedTaskDetail?.task.id===directTaskId?scopedTaskDetail.task:undefined):data?.tasks.find(t=>t.id===selected),editingTask=data?.tasks.find(t=>t.id===editor),parentTask=editor?.startsWith('subtask:')?data?.tasks.find(t=>t.id===editor.slice(8)):undefined;
  return <div className="workspace-layout"><a href="#main-content" className="skip-link">{tr("ข้ามไปเนื้อหา")}</a><Sidebar open={open} setOpen={setOpen}><SidebarBody className="justify-between gap-8 border-r border-neutral-200 dark:border-neutral-700"><Navigation session={session} path={path} actorScope={bootstrap.actorScope} onLogout={()=>void logout()}/></SidebarBody></Sidebar>
   <div className="main-column"><header className="topbar"><div className="breadcrumb"><img className="scd-header-logo" src="/brand/scd-horizontal.png" alt="Supply Chain Development" width="2126" height="364"/><ChevronRight size={13}/><span>{page?.label??'NOT FOUND'}</span></div><div className="topbar-right"><button className="icon-button global-search-trigger" aria-label={language==='th'?'ค้นหาในพื้นที่ทำงาน':'Search workspace'} title={language==='th'?'ค้นหาในพื้นที่ทำงาน (Ctrl/⌘ K)':'Search workspace (Ctrl/⌘ K)'} onClick={()=>setSearchOpen(true)}><Search size={18}/></button><Notifications session={session} mutate={mutate} busy={busy||unsupported}/><LanguageToggle/>{data&&<span className="team-count"><UsersRound size={15}/>{data.members.filter(m=>m.active).length}{tr(" คน")}</span>}<button className="icon-button" aria-label={dark?tr("ใช้ธีมสว่าง"):tr("ใช้ธีมมืด")} onClick={toggleTheme}>{dark?<Sun size={18}/>:<Moon size={18}/>}</button><AccountMenu name={session.actor.name} theme={themePreference} onTheme={chooseTheme} onLogout={()=>void logout()} busy={busy}/></div></header>
    {session.mode==='demo'&&<div className="demo-ribbon"><span>DEMO</span>{tr("ข้อมูลสาธิตในเครื่อง · ไม่เชื่อมต่อ Google Sheets · ห้ามใช้บันทึกข้อมูลบริษัทจริง")}</div>}
-   <main id="main-content" className="main-content"><div className="page-heading"><div><span className="eyebrow">{page?.label??'NOT FOUND'}</span><h1>{tr(page?.title) || tr("ไม่พบหน้านี้")}</h1><p>{tr(page?.subtitle)}</p></div><div className="page-actions"><button className="button secondary" onClick={()=>void refresh()} disabled={refreshing||busy}><RefreshCw size={16} className={refreshing?'spinning':''}/><span>{tr("รีเฟรช")}</span></button>{['/','/mine','/tasks'].includes(path)&&<button className="button primary" onClick={()=>{if(path==='/')void openNewTask();else setEditor('new');}} disabled={busy||uncertain||unsupported||routeDataUnavailable}><Plus size={17}/>{tr("สร้างงาน")}</button>}</div></div>
+   <main id="main-content" className="main-content"><div className="page-heading"><div><span className="eyebrow">{page?.label??'NOT FOUND'}</span><h1>{tr(page?.title) || tr("ไม่พบหน้านี้")}</h1><p>{tr(page?.subtitle)}</p></div><div className="page-actions"><button className="button secondary" onClick={()=>void refresh()} disabled={refreshing||busy}><RefreshCw size={16} className={refreshing?'spinning':''}/><span>{tr("รีเฟรช")}</span></button>
+    {['/','/mine','/tasks'].includes(path)&&<button className="button primary" onClick={()=>{if(path==='/')void openNewTask();else setEditor('new');}}
+     aria-busy={openingTask} aria-label={tr("สร้างงาน")} aria-disabled={openingTask||undefined} disabled={busy||uncertain||unsupported||routeDataUnavailable}>
+     {openingTask?<RefreshCw size={16} className="spinning" aria-hidden="true"/>:<Plus size={17} aria-hidden="true"/>}
+     {openingTask?openingTaskLabel:tr("สร้างงาน")}
+    </button>}
+   </div></div>
+    <span className="sr-only" aria-live="polite">{openingTask?openingTaskLabel:''}</span>
+    {path==='/'&&taskFormIssue?.scope===taskFormScope&&<p className="error-banner" role="alert">{tr(taskFormIssue.message)}</p>}
+    {path==='/'&&createdTask?.scope===taskFormScope&&<p className="info-banner"><span role="status">{tr("บันทึกแล้ว")}</span>{' '}
+     <Link className="text-link" href={'/?task='+encodeURIComponent(createdTask.id)}>{language==='th'?'เปิดงานที่สร้าง':'Open created task'}</Link>
+    </p>}
     {routeDataUnavailable&&<div className="app-loading" role="status" data-testid="route-data-state"><span className="brand-mark"/><p>{refreshing?(language==='th'?'กำลังโหลดข้อมูล…':'Loading data…'):error||tr("โหลดข้อมูลไม่สำเร็จ")}</p>{!refreshing&&<button className="button secondary" onClick={()=>void refresh()}>{language==='th'?'ลองอีกครั้ง':'Retry'}</button>}</div>}
     {directTaskRequired&&!refreshing&&!scopedTaskDetail&&<div className="warning-banner" role="status" data-testid="entity-unavailable">{language==='th'?'ไม่สามารถเปิดงานนี้ได้: งานอาจถูกลบหรือคุณไม่มีสิทธิ์เข้าถึง':'Task unavailable: it may no longer exist or you may not have access.'}</div>}
     {data?.capacity?.warnings.map(warning=><div className="warning-banner" role="alert" key={warning}>{warning}</div>)}
@@ -154,7 +200,10 @@ export function WorkspaceApp(){
   </div>{toast&&<div className="toast" role="status"><CheckCircle2 size={18}/>{tr(toast)}</div>}
   {searchOpen&&<GlobalSearch open onClose={()=>setSearchOpen(false)}/>}
   {task&&(props||scopedTaskDetail)&&<TaskDetail key={task.id} {...baseProps} data={data??undefined} loadData={loadAggregate} task={task} scoped={scopedTaskDetail?.task.id===task.id?scopedTaskDetail:undefined} onAddSubtask={()=>void openEditorFromDetail('subtask:'+task.id)} onClose={closeTaskDetail} onEdit={()=>void openEditorFromDetail(task.id)}/>}
-  {props&&editor&&(editor==='new'||editingTask||parentTask)&&<TaskEditor key={editor} {...props} task={editingTask} parentTask={parentTask} onClose={()=>setEditor(null)} onSaved={id=>{setEditor(null);setSelected(id);}}/>}
+  {props&&editor&&(editor==='new'||editingTask||parentTask)&&<TaskEditor key={editor} {...props} task={editingTask} parentTask={parentTask} onClose={()=>setEditor(null)} onSaved={id=>{
+   setEditor(null);setSelected(id);
+   if(path==='/'&&editor==='new'){setToast('');setCreatedTask({id,scope:taskFormScope});}
+  }}/>}
  </div>;
 }
 
