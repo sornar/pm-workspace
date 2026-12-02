@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {emptyAccessState} from '../src/domain/access.ts';
 import {member} from './fixtures.ts';
-import {MemoryKpiPeriodStore} from '../server/kpi-period-store.ts';
+import {MemoryKpiPeriodStore,type KpiPeriodStore} from '../server/kpi-period-store.ts';
 import {KpiPeriodService} from '../server/kpi-period-service.ts';
+import type {CutoverAdmission,KpiWriteIntent} from '../server/write-cutover.ts';
 
 const at='2026-10-09T03:00:00Z';
 const membership=(id:string,teamId:string,role:'TEAM_MEMBER'|'TEAM_PM')=>({
@@ -61,6 +62,55 @@ test('KP1 Task3: current Team boundaries deny hidden read, command and receipt r
   store.updateAccess(access=>{access.teamMemberships=access.teamMemberships.filter(x=>x.memberId!=='pm')});
   await assert.rejects(service.execute('pm',create(),at),/FORBIDDEN/);
   await assert.rejects(service.outcome('pm','create-req-001'),/FORBIDDEN/);
+});
+
+test('Period requires a native authorized receipt and reserves before claiming a new write',async()=>{
+  const fixture=testStore();
+  const native=new KpiPeriodService(fixture),created=create();
+  const first=await native.execute('pm',created,at);
+  const trail:Array<[string,KpiWriteIntent]>=[];
+  let transactionActive=false;
+  let outcomeChecks=0;
+  let decision:CutoverAdmission='committed';
+  const store:KpiPeriodStore={
+    scope:fixture.scope,
+    cutover:{
+      reserve:async intent=>{assert.equal(transactionActive,false);trail.push(['reserve',intent]);return decision;},
+      missingOutcomeHeld:async lane=>{assert.equal(transactionActive,false);assert.equal(lane,'period');outcomeChecks++;return true;},
+    },
+    transaction:(scope,work)=>fixture.transaction(scope,async tx=>{
+      transactionActive=true;
+      let claimed=false;
+      try{
+        return await work({...tx,
+          claimWrite:async intent=>{claimed=true;trail.push(['claim',intent]);},
+          writeCycle:async cycle=>{assert.equal(claimed,true);return tx.writeCycle(cycle);},
+        });
+      }finally{transactionActive=false;}
+    }),
+  };
+  const service=new KpiPeriodService(store),input=save(1,'guarded-period-save');
+  assert.deepEqual(await service.execute('pm',created,at),first);
+  assert.deepEqual(await service.outcome('pm',created.requestId),{status:'completed',result:first});
+  await assert.rejects(()=>service.execute('bob',input,at),/FORBIDDEN/);
+  const memberCreate={requestId:'unauthorized-create',command:{...created.command,id:'another-period'}};
+  await assert.rejects(()=>service.execute('alice',memberCreate,at),/FORBIDDEN/);
+  await assert.rejects(()=>service.outcome('alice',input.requestId,'wrong-subject'),/FORBIDDEN/);
+  assert.deepEqual(trail,[]);
+  assert.equal(outcomeChecks,0);
+  await assert.rejects(()=>service.execute('alice',input,at),{code:'WRITE_CUTOVER_HELD',status:503});
+  await assert.rejects(()=>service.outcome('alice',input.requestId),{code:'WRITE_CUTOVER_HELD',status:503});
+  assert.equal(outcomeChecks,1);
+  assert.equal(fixture.measurementHistory().length,0);
+  trail.length=0;
+  decision='reserved';
+  const result=await service.execute('alice',input,at);
+  assert.equal(trail.length,2);
+  const receipt=await fixture.transaction(fixture.scope,tx=>tx.readReceipt('alice',input.requestId));
+  const intent={lane:'period',actorId:'alice',requestId:input.requestId,digest:receipt?.hash};
+  assert.deepEqual(trail,[['reserve',intent],['claim',intent]]);
+  assert.deepEqual(await service.outcome('alice',input.requestId),{status:'completed',result});
+  assert.equal(fixture.measurementHistory().length,1);
 });
 
 test('KP1 Task3: stale version, failed transaction and same-ID concurrent writers do not append phantom revisions',async()=>{

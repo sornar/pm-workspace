@@ -1,4 +1,5 @@
 import {createReadiness} from './readiness.ts';
+import {postgresWriteCutover} from './write-cutover.ts';
 import {KpiPeriodService} from './kpi-period-service.ts';
 import {BauService} from './bau-service.ts';
 import {PostgresStateStore} from './postgres-state.ts';
@@ -13,7 +14,8 @@ async function main(){
  const store=cfg.mode==='demo'?new FileStore(cfg.demoPath,demoSeed):new PostgresStateStore(cfg.controlUrl!,cfg.workspaceScopeId);
  // One repository for the lifetime of this single process, including Next development mode.
  const repo=new Repository(store);await repo.read();
- const kpiStore=cfg.mode==='demo'?new DemoKpiStore(cfg.demoPath+'.kpis.json'):new PostgresKpiStore(cfg.kpiUrl!,cfg.workspaceScopeId);
+ const cutover=cfg.kpiCutoverIngressUrl?postgresWriteCutover(cfg.kpiCutoverIngressUrl,cfg.workspaceScopeId):undefined;
+ const kpiStore=cfg.mode==='demo'?new DemoKpiStore(cfg.demoPath+'.kpis.json'):new PostgresKpiStore(cfg.kpiUrl!,cfg.workspaceScopeId,undefined,cutover);
  if(kpiStore instanceof PostgresKpiStore){await kpiStore.list(1,0);await kpiStore.teams();}
  const kpiPeriods=kpiStore instanceof PostgresKpiStore?new KpiPeriodService(kpiStore.periodStore()):undefined;
  const recurringBau=store instanceof PostgresStateStore?new BauService(store.bauStore(),cfg.secret):undefined;

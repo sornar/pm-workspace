@@ -4,18 +4,22 @@ import {fail} from '../src/domain/validation.ts';
 import type {Member} from '../src/domain/model.ts';
 import type {KpiCycleState} from '../src/domain/kpi-period-model.ts';
 import type {KpiPeriodStore, KpiPeriodTransaction} from './kpi-period-store.ts';
+import {claimCutover,noteCutoverRejection,type KpiWriteIntent,type WriteCutover} from './write-cutover.ts';
 
 /** Server-role-only KPI-period persistence, independent of the legacy aggregate state writer. */
 export class PostgresKpiPeriodStore implements KpiPeriodStore {
   readonly scope: string;
+  readonly cutover?:WriteCutover;
   private readonly pool: Pool;
-  constructor(pool: Pool, scope: string) {
+  constructor(pool: Pool, scope: string,cutover?:WriteCutover) {
     this.scope = scope;
     this.pool = pool;
+    this.cutover=cutover;
   }
-  async transaction<T>(scope: string, work: (tx: KpiPeriodTransaction) => Promise<T>): Promise<T> {
+  async transaction<T>(scope: string, work: (tx: KpiPeriodTransaction) => Promise<T>,cutoverIntent?:KpiWriteIntent): Promise<T> {
     if (scope !== this.scope) fail('FORBIDDEN','Wrong workspace scope.',403);
     const db: PoolClient = await this.pool.connect();
+    let commitStarted=false,discard=false,rejection:unknown;
     try {
       await db.query('begin');
       await db.query("set local lock_timeout='5s'");
@@ -23,6 +27,7 @@ export class PostgresKpiPeriodStore implements KpiPeriodStore {
       // Serialize KPI snapshots with the legacy KPI writer, without mutating legacy state.
       await db.query("select pg_advisory_xact_lock(hashtextextended('pm_workspace:kpi',0))");
       const tx:KpiPeriodTransaction={
+        claimWrite:this.cutover?intent=>claimCutover(db,scope,intent):undefined,
         context:async actorId=>{
           const record=(await db.query('select "id","name","email","googleSub","role","active","version","createdAt","defaultWeeklyCapacityHours" from pm_workspace.pm_members where scope=$1 and id=$2',[scope,actorId])).rows[0];
           if(!record||!record.active)fail('FORBIDDEN','Current actor is inactive or missing.',403);
@@ -110,9 +115,17 @@ export class PostgresKpiPeriodStore implements KpiPeriodStore {
         }
       };
       const result=await work(tx);
+      commitStarted=true;
       await db.query('commit');
       return result;
-    }catch(error){await db.query('rollback').catch(()=>{});throw error;}
-    finally{db.release();}
+    }catch(error){
+      const rollback=await db.query('rollback').catch(()=>null);
+      discard=rollback?.command!=='ROLLBACK';
+      if(!commitStarted&&!discard)rejection=error;
+      throw error;
+    }finally{
+      db.release(discard);
+      await noteCutoverRejection(this.cutover,cutoverIntent,rejection);
+    }
   }
 }

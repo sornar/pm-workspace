@@ -1,6 +1,7 @@
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {DomainError,fail,record} from '../src/domain/validation.ts';
 import {validateKpiRows,type KpiRow,type KpiStore,type KpiTeam,type KpiWorkstream} from './kpi-store.ts';
+import {holdCutover,type KpiWriteIntent} from './write-cutover.ts';
 
 export type KpiActor={id:string;name:string;role:string;admin?:boolean};
 const kpiAdmin=(actor:KpiActor)=>actor.admin??actor.role==='PM';
@@ -16,6 +17,7 @@ export interface KpiTransaction {
  writeDocument(kind:string,id:string,body:JsonDoc):Promise<void>;
  receipt(id:string):Promise<JsonDoc|null>;
  writeReceipt(id:string,body:JsonDoc):Promise<void>;
+ claimWrite?(intent:KpiWriteIntent):Promise<void>;
  audit(event:JsonDoc):Promise<void>;
  events(limit:number,offset:number):Promise<JsonDoc[]>;
 }
@@ -51,14 +53,44 @@ export class KpiService {
  async execute(actor:KpiActor,input:unknown,onValidated?:(requestId:string,operation:unknown)=>void):Promise<any>{
   const envelope=record(input),rid=requestId(envelope.requestId),command=record(envelope.command),hash=digest(command),key=actor.id+':'+rid;
   onValidated?.(rid,command.type);
+  const cutover=this.store.cutover;
+  const intent:KpiWriteIntent={lane:'classic',actorId:actor.id,requestId:rid,digest:hash};
+  const readReceipt=async(tx:KpiTransaction)=>{
+   const receipt=await tx.receipt(key);
+   if(receipt&&receipt.hash!==hash)fail('IDEMPOTENCY_CONFLICT','Request ID already used for different data.',409);
+   return receipt;
+  };
+  if(cutover){
+   const prior=await this.store.transaction(readReceipt);
+   if(prior)return prior.result;
+   const decision=await cutover.reserve(intent);
+   if(decision==='committed'){
+    const receipt=await this.store.transaction(readReceipt);
+    if(!receipt)holdCutover();
+    return receipt.result;
+   }
+   if(decision==='conflict')fail('IDEMPOTENCY_CONFLICT','Request ID already used for different data.',409);
+   if(decision!=='reserved')holdCutover();
+  }
   return this.store.transaction(async tx=>{
-   const receipt=await tx.receipt(key);if(receipt){if(receipt.hash!==hash)fail('IDEMPOTENCY_CONFLICT','Request ID already used for different data.',409);return receipt.result;}
+   const receipt=await readReceipt(tx);
+   if(receipt)return receipt.result;
    const gate=await tx.document('system','writes');if(gate?.readOnly!==false)fail('READ_ONLY','Workspace is temporarily read-only for maintenance.',503);
+   if(cutover){
+    if(!tx.claimWrite)holdCutover();
+    await tx.claimWrite(intent);
+   }
    const result=await this.apply(tx,actor,command,rid);
    await tx.writeReceipt(key,{hash,result,createdAt:new Date().toISOString()});return result;
-  });
+  },cutover?intent:undefined);
  }
- async outcome(actor:KpiActor,rid:string){return this.store.transaction(async tx=>{const found=await tx.receipt(actor.id+':'+requestId(rid));return found?{status:'completed',result:found.result}:{status:'unfinished'};});}
+ async outcome(actor:KpiActor,rid:string){
+  const id=requestId(rid),key=actor.id+':'+id;
+  const receipt=await this.store.transaction(tx=>tx.receipt(key));
+  if(receipt)return {status:'completed' as const,result:receipt.result};
+  if(await this.store.cutover?.missingOutcomeHeld('classic',actor.id,id))holdCutover();
+  return {status:'unfinished' as const};
+ }
  private async apply(tx:KpiTransaction,actor:KpiActor,c:JsonDoc,rid:string):Promise<any>{
   if(c.type==='save'){
    const rows=validateKpiRows(c.rows),expected=record(c.expected),current=await tx.get(rows.map(r=>r.id));

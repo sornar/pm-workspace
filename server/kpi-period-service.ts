@@ -8,6 +8,7 @@ import {parseKpiPeriodEnvelope,kpiPeriodCycleId} from '../src/domain/kpi-period-
 import type {KpiCycleState, KpiPeriodActorContext, KpiPeriodCommand} from '../src/domain/kpi-period-model.ts';
 import {fail, identifier} from '../src/domain/validation.ts';
 import type {KpiPeriodStore, KpiPeriodSource, KpiPeriodTransaction} from './kpi-period-store.ts';
+import {holdCutover,type KpiWriteIntent} from './write-cutover.ts';
 
 function digest(value: unknown): string {
   const sort = (item: unknown): unknown => item && typeof item === 'object'
@@ -72,7 +73,9 @@ export class KpiPeriodService {
     const parsed=parseKpiPeriodEnvelope(envelope),rid=parsed.requestId,command=parsed.command;
     const cycleId=kpiPeriodCycleId(parsed);
     const hash = digest({cycleId,command});
-    return this.store.transaction(this.store.scope, async tx => {
+    const cutover = this.store.cutover;
+    const intent: KpiWriteIntent = {lane:'period',actorId,requestId:rid,digest:hash};
+    const inspect = async (tx: KpiPeriodTransaction) => {
       const ctx = await tx.context(actorId);
       checkActor(ctx,expectedSubject);
       const previous = await tx.readCycle(cycleId);
@@ -83,14 +86,42 @@ export class KpiPeriodService {
       if (receipt) {
         if (receipt.cycleId !== cycleId || receipt.hash !== hash) fail('IDEMPOTENCY_CONFLICT', 'Request ID reused for different data.', 409);
         if (previous) receiptCapability(ctx,previous,receipt.action);
-        return receipt.result;
       }
+      return {ctx,previous,receipt};
+    };
+    const prepare = async (tx: KpiPeriodTransaction, ctx: KpiPeriodActorContext, previous: KpiCycleState|null) => {
       await tx.assertWritable();
       if (command.type === 'CREATE_KPI_CYCLE') {
         if (previous) fail('CONFLICT', 'KPI period ID already used.', 409);
         await catalogMatches(tx, ctx, command);
       }
-      const applied = applyKpiPeriodCommand(previous, ctx, command, now);
+      return applyKpiPeriodCommand(previous, ctx, command, now);
+    };
+    if (cutover) {
+      const prior = await this.store.transaction(this.store.scope, async tx => {
+        const {ctx,previous,receipt} = await inspect(tx);
+        // Validate the actor's authority for this specific command without persisting an effect.
+        if (!receipt) await prepare(tx, ctx, previous);
+        return receipt;
+      });
+      if (prior) return prior.result;
+      const decision = await cutover.reserve(intent);
+      if (decision === 'committed') {
+        const {receipt} = await this.store.transaction(this.store.scope, inspect);
+        if (!receipt) holdCutover();
+        return receipt.result;
+      }
+      if (decision === 'conflict') fail('IDEMPOTENCY_CONFLICT', 'Request ID reused for different data.', 409);
+      if (decision !== 'reserved') holdCutover();
+    }
+    return this.store.transaction(this.store.scope, async tx => {
+      const {ctx,previous,receipt} = await inspect(tx);
+      if (receipt) return receipt.result;
+      const applied = await prepare(tx, ctx, previous);
+      if (cutover) {
+        if (!tx.claimWrite) holdCutover();
+        await tx.claimWrite(intent);
+      }
       await tx.writeCycle(applied.state);
       for (const row of applied.state.measurements.slice(previous?.measurements.length ?? 0)) await tx.appendMeasurement(row,cycleId);
       for (const row of applied.state.publications.slice(previous?.publications.length ?? 0)) await tx.appendPublication(row,cycleId);
@@ -98,7 +129,7 @@ export class KpiPeriodService {
         beforeVersion:previous?.version ?? null,afterVersion:applied.state.version,at:now});
       await tx.writeReceipt(actorId,rid,{hash,action:command.type,cycleId,result:applied.result});
       return applied.result;
-    });
+    },cutover?intent:undefined);
   }
   private async readDetail<T>(actorId:string,cycleId:string,project:(cycle:KpiCycleState,ctx:KpiPeriodActorContext)=>T,expectedSubject?:string):Promise<T> {
     return this.store.transaction(this.store.scope, async tx => {
@@ -188,15 +219,18 @@ export class KpiPeriodService {
   }
   async outcome(actorId: string, id: string, expectedSubject?: string): Promise<{status:'completed';result:{id:string;version:number}}|{status:'unfinished'}> {
     const rid = requestId(id);
-    return this.store.transaction(this.store.scope, async tx => {
+    const receipt = await this.store.transaction(this.store.scope, async tx => {
       const ctx=await tx.context(actorId);checkActor(ctx,expectedSubject);
       const receipt=await tx.readReceipt(actorId,rid);
-      if (!receipt) return {status:'unfinished' as const};
+      if (!receipt) return null;
       const cycle=await tx.readCycle(receipt.cycleId);
       if (!cycle) fail('NOT_FOUND', 'Receipt cycle no longer exists.', 404);
       readAllowed(ctx,cycle);
       receiptCapability(ctx,cycle,receipt.action);
-      return {status:'completed' as const,result:receipt.result};
+      return receipt;
     });
+    if (receipt) return {status:'completed',result:receipt.result};
+    if (await this.store.cutover?.missingOutcomeHeld('period',actorId,rid)) holdCutover();
+    return {status:'unfinished'};
   }
 }

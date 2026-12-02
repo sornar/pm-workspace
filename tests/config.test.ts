@@ -8,6 +8,24 @@ const valid={SUPABASE_KPI_DB_URL:'postgresql://pm_kpi_server:test@db.test.supaba
 const sessionPoolerValid={...valid,SUPABASE_DB_URL:'postgresql://pm_workspace_writer.test:test@aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres',SUPABASE_KPI_DB_URL:'postgresql://pm_kpi_server.test:test@aws-1-ap-southeast-1.pooler.supabase.com:5432/postgres'};
 const poolerValid={...sessionPoolerValid,SUPABASE_DB_URL:sessionPoolerValid.SUPABASE_DB_URL.replace(':5432/',':6543/'),SUPABASE_KPI_DB_URL:sessionPoolerValid.SUPABASE_KPI_DB_URL.replace(':5432/',':6543/')};
 
+test('KPI cutover requires a different login on the same database and Supavisor project',()=>{
+ const ingress='postgresql://pm_fixture_ingress:test@db.test.supabase.co:5432/postgres';
+ assert.equal(loadConfig([],valid).kpiCutoverIngressUrl,undefined);
+ assert.equal(loadConfig([],{...valid,SMARTKPI_KPI_CUTOVER_INGRESS_DB_URL:ingress}).kpiCutoverIngressUrl,ingress);
+ for(const bad of [valid.SUPABASE_KPI_DB_URL,ingress.replace('db.test','db.other'),ingress.replace('/postgres','/different'),'']){
+  assert.throws(()=>loadConfig([],{...valid,SMARTKPI_KPI_CUTOVER_INGRESS_DB_URL:bad}),{code:'CONFIG'});
+ }
+ assert.throws(()=>loadConfig([],{...poolerValid,SMARTKPI_KPI_CUTOVER_INGRESS_DB_URL:poolerValid.SUPABASE_KPI_DB_URL.replace('pm_kpi_server.test','ingress.other')}),{code:'CONFIG'});
+ assert.throws(()=>loadConfig(['--demo'],{SMARTKPI_KPI_CUTOVER_INGRESS_DB_URL:ingress}),{code:'CONFIG'});
+});
+
+test('whole-instance write hold is opt-in and rejects invalid settings',()=>{
+ assert.equal(loadConfig([],valid).writeCutoverHold,undefined);
+ assert.equal(loadConfig([],{...valid,SMARTKPI_WRITE_CUTOVER_HOLD:'1'}).writeCutoverHold,true);
+ assert.equal(loadConfig([],{...valid,SMARTKPI_WRITE_CUTOVER_HOLD:'0'}).writeCutoverHold,undefined);
+ assert.throws(()=>loadConfig([],{...valid,SMARTKPI_WRITE_CUTOVER_HOLD:'true'}),{code:'CONFIG'});
+});
+
 test('workspace scope alias preserves database scope and recovery identity',()=>{
  const legacy=loadConfig([],valid);
  const primary=loadConfig([],{...valid,GOOGLE_SPREADSHEET_ID:undefined,WORKSPACE_SCOPE_ID:'test-sheet'});

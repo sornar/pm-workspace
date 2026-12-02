@@ -44,8 +44,26 @@ import {serveKpiAsset} from './kpi-assets.ts';
 import {DemoKpiStore,type KpiStore} from './kpi-store.ts';
 import {kpiPage} from './kpi-read.ts';
 import {KpiService,versioned} from './kpi-protocol.ts';
-export interface ApiConfig {workspaceId?:string;mode:'demo'|'google';vercel?:boolean;origin:string;secret:string;googleClientId:string;cronSecret?:string;cronHost?:string;integrationEncryptionKey?:string;}
+export interface ApiConfig {workspaceId?:string;mode:'demo'|'google';vercel?:boolean;origin:string;secret:string;googleClientId:string;cronSecret?:string;cronHost?:string;integrationEncryptionKey?:string;writeCutoverHold?:boolean;}
 const SESSION='pm_session',CHALLENGE='pm_challenge';
+const legacyKpiWrites=new Set(['/api/kpi/records','/api/kpi/delete']);
+const heldPostRoutes=new Set([
+ '/api/commands','/api/kpi/commands','/api/kpi-periods/commands','/api/kpi-periods/outcome/check',
+ '/api/recurring-bau/commands','/api/auth/demo','/api/auth/google',...legacyKpiWrites,
+]);
+function isHeldCutoverRoute(method:string,path:string,cronRoute:boolean):boolean{
+ // The SCIM limiter mutates storage even on reads and unsupported methods.
+ if(cronRoute||path.startsWith('/api/scim/v2/'))return true;
+ if(method==='POST')return heldPostRoutes.has(path);
+ return method==='GET'&&(path==='/api/auth/status'||path==='/api/kpi/outcome'||
+  /^\/api\/kpi-periods\/outcome\/[^/]+$/.test(path)||path.startsWith('/api/recurring-bau/outcome/'));
+}
+function writeCutoverHeld(res:ServerResponse):true{
+ res.statusCode=503;
+ res.setHeader('Cache-Control','no-store');
+ res.end();
+ return true;
+}
 function cookies(req:IncomingMessage):Record<string,string>{
  const result:Record<string,string>={};for(const item of (req.headers.cookie??'').split(';')){const i=item.indexOf('=');if(i>0)result[item.slice(0,i).trim()]=item.slice(i+1).trim();}return result;
 }
@@ -90,6 +108,12 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
    // Only the two internal cron routes accept the provider's exact deployment hostname.
    const method=req.method??'GET',path=url.pathname;
    const cronRoute=(method==='GET'||method==='POST')&&(path==='/api/internal/automation/tick'||path==='/api/internal/provisioning/google-groups/sync');
+   // Return an ambiguous hold before origin or auth can give a legacy client
+   // a definite rejection that clears its pending request.
+   if(config.writeCutoverHold===true&&isHeldCutoverRoute(method,path,cronRoute)){
+    errorCode='WRITE_CUTOVER_HELD';
+    return writeCutoverHeld(res);
+   }
    const cronHost=cronRoute&&config.cronHost!==undefined&&req.headers.host===config.cronHost;
    if(req.headers.host!==new URL(config.origin).host&&!cronHost)fail('ORIGIN','โดเมนไม่ตรงกับ APP_URL',403);
    if(path==='/api/internal/automation/tick'&&(method==='GET'||method==='POST')){
@@ -306,7 +330,7 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
      if(!Number.isInteger(limit)||limit<1||limit>500||!Number.isSafeInteger(offset)||offset<0)fail('VALIDATION','Invalid KPI page.',400);
      const visibleTeamIds=enforced&&!admin?checked.scope.visibleTeamIds:undefined;const rows=await kpiPage(kpis,limit,offset,visibleTeamIds);json(res,200,rows.map(versioned));return true;
     }
-    if((path==='/api/kpi/records'||path==='/api/kpi/delete')&&method==='POST'){csrf(s);fail('VERSION_REQUIRED','Use versioned KPI commands with a stable request ID.',400);}
+    if(legacyKpiWrites.has(path)&&method==='POST'){csrf(s);fail('VERSION_REQUIRED','Use versioned KPI commands with a stable request ID.',400);}
     fail('NOT_FOUND','Unknown KPI endpoint.',404);
    }
    if(path.startsWith('/api/kpi-app/')&&method==='GET'){
@@ -396,6 +420,7 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
   }catch(error){
    errorCode=safeErrorCode(error);
    if(res.writableEnded)return true;
+   if(error instanceof DomainError&&error.code==='WRITE_CUTOVER_HELD')return writeCutoverHeld(res);
    if(error instanceof DomainError){json(res,error.status,{error:{code:error.code,message:error.message.replace(`${error.code}: `,''),...('outcome' in error?{outcome:error.outcome}:{}),...('details' in error?{details:error.details}:{})}});}
    else{json(res,500,{error:{code:'INTERNAL',message:'ระบบทำงานไม่สำเร็จ กรุณาลองใหม่ โดยใช้คำขอเดิมเมื่อเป็นการบันทึก'}});}
    return true;

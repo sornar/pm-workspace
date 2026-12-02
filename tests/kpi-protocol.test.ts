@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import {join} from 'node:path';
-import {DemoKpiStore} from '../server/kpi-store.ts';import {KpiService,versioned} from '../server/kpi-protocol.ts';
+import {DemoKpiStore} from '../server/kpi-store.ts';import {digest,KpiService,versioned,type KpiTransaction} from '../server/kpi-protocol.ts';
+import type {CutoverAdmission,KpiWriteIntent,WriteCutover} from '../server/write-cutover.ts';
 const pm={id:'pm',name:'PM',role:'PM'},member={id:'member',name:'Member',role:'MEMBER'};
 const row={id:10,name:'Original',owner:'Owner',team:'MASTER&ORDER ALLOCATION',team_id:'MASTER_ORDER_ALLOCATION',workstream_id:null,target:100,actual:0,unit:'%',start_date:'2026-01-01',end_date:'2026-12-31',rating_grade:3,sort_order:0,smart:{},rating_criteria:{},remark:'Preserve'};
 const request=(requestId:string,command:unknown)=>({requestId,command});
@@ -19,6 +20,47 @@ test('annual KPI writes require an explicit writable gate and still replay commi
  await store.transaction(tx=>tx.writeDocument('system','writes',{readOnly:false}));
  const [updated]=await service.execute(pm,update);
  assert.equal(updated.actual,25);
+});
+test('Classic holds unresolved outcomes and claims a reserved command before writing its native receipt',async()=>{
+ const trail:Array<[string,KpiWriteIntent]>=[];
+ let transactionActive=false;
+ let decision:CutoverAdmission='held';
+ class ControlledStore extends DemoKpiStore {
+  cutover?:WriteCutover;
+  override transaction<T>(work:(tx:KpiTransaction)=>Promise<T>):Promise<T>{
+   return super.transaction(async tx=>{
+    transactionActive=true;
+    let claimed=false;
+    try{
+     return await work({...tx,
+      claimWrite:async intent=>{claimed=true;trail.push(['claim',intent]);},
+      put:async rows=>{if(this.cutover)assert.equal(claimed,true);return tx.put(rows);},
+     });
+    }finally{transactionActive=false;}
+   });
+  }
+ }
+ const store=new ControlledStore(),service=new KpiService(store);
+ const created=request('pre-cutover-create',{type:'save',rows:[row],expected:{10:null}});
+ const [saved]=await service.execute(pm,created);
+ const update=request('guarded-update',{type:'save',rows:[{...row,actual:25}],expected:{10:saved.revision}});
+ store.cutover={
+  reserve:async intent=>{assert.equal(transactionActive,false);trail.push(['reserve',intent]);return decision;},
+  missingOutcomeHeld:async lane=>{assert.equal(transactionActive,false);assert.equal(lane,'classic');return true;},
+ };
+ assert.deepEqual(await service.execute(pm,created),[saved]);
+ assert.deepEqual(await service.outcome(pm,created.requestId),{status:'completed',result:[saved]});
+ assert.deepEqual(trail,[]);
+ await assert.rejects(()=>service.execute(pm,update),{code:'WRITE_CUTOVER_HELD',status:503});
+ await assert.rejects(()=>service.outcome(pm,update.requestId),{code:'WRITE_CUTOVER_HELD',status:503});
+ assert.equal((await store.get([10]))[0].actual,0);
+ trail.length=0;
+ decision='reserved';
+ const result=await service.execute(pm,update);
+ const intent={lane:'classic',actorId:pm.id,requestId:update.requestId,digest:digest(update.command)};
+ assert.deepEqual(trail,[['reserve',intent],['claim',intent]]);
+ assert.deepEqual(await service.outcome(pm,update.requestId),{status:'completed',result});
+ assert.equal((await store.get([10]))[0].actual,25);
 });
 test('versioned updates reject stale writes, immutable receipts survive restart, and audit includes before/after',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'kpi-protocol-'));try{

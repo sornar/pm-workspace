@@ -1,18 +1,35 @@
 import {randomBytes,createHash} from 'node:crypto';import {resolve} from 'node:path';import {fail} from '../src/domain/validation.ts';import type {ApiConfig} from './http.ts';
 import {validateControlUrl} from './supabase-control.ts';
 import {workspaceScope} from './workspace-scope.ts';
-export interface Config extends ApiConfig {vercel:boolean;kpiUrl?:string;controlUrl?:string;port:number;hostname:string;demoPath:string;workspaceScopeId:string;serviceAccountEmail:string;privateKey:string;googleDirectoryAdminEmail:string;}
+export interface Config extends ApiConfig {vercel:boolean;kpiUrl?:string;controlUrl?:string;kpiCutoverIngressUrl?:string;port:number;hostname:string;demoPath:string;workspaceScopeId:string;serviceAccountEmail:string;privateKey:string;googleDirectoryAdminEmail:string;}
 function databaseUrl(value:string,vercel:boolean):string {
  validateControlUrl(value);
  if(!vercel)return value;
  const url=new URL(value);if(!url.hostname.endsWith('.pooler.supabase.com'))fail('CONFIG','Vercel requires a Supabase Supavisor pooler host.',503);
  url.port='6543';const normalized=url.toString();validateControlUrl(normalized,true);return normalized;
 }
+function assertSeparateKpiIngress(kpi:string,ingress:string) {
+ const [writer,admitter]=[new URL(kpi),new URL(ingress)];
+ let writerLogin:string,ingressLogin:string;
+ try{[writerLogin,ingressLogin]=[writer.username,admitter.username].map(value=>decodeURIComponent(value));}
+ catch{fail('CONFIG','KPI cutover login encoding is invalid.',503);}
+ const pooler=writer.hostname.endsWith('.pooler.supabase.com');
+ const tenant=(login:string)=>login.split('.').slice(1).join('.');
+ if(writer.hostname!==admitter.hostname||(writer.port||'5432')!==(admitter.port||'5432')||
+  writer.pathname==='/'||!writer.pathname||writer.pathname!==admitter.pathname||writerLogin===ingressLogin||
+  (pooler&&(!tenant(writerLogin)||tenant(writerLogin)!==tenant(ingressLogin)||writerLogin.split('.')[0]===ingressLogin.split('.')[0]))) {
+  fail('CONFIG','KPI cutover ingress must use a distinct login on the same database and project.',503);
+ }
+}
 export function loadConfig(args=process.argv.slice(2),env:Record<string,string|undefined>=process.env):Config{
  const marker=env.VERCEL;
  if(marker!==undefined&&marker!==''&&marker!=='1')fail('CONFIG','VERCEL must be 1 or unset.',503);
  const vercel=marker==='1';
  const mode=args.includes('--demo')?'demo':(env.APP_MODE??'google');if(mode!=='demo'&&mode!=='google')fail('CONFIG','APP_MODE ต้องเป็น demo หรือ google',503);
+ const writeCutoverHold=env.SMARTKPI_WRITE_CUTOVER_HOLD;
+ if(writeCutoverHold!==undefined&&writeCutoverHold!=='0'&&writeCutoverHold!=='1')fail('CONFIG','SMARTKPI_WRITE_CUTOVER_HOLD must be 0 or 1.',503);
+ const ingress=env.SMARTKPI_KPI_CUTOVER_INGRESS_DB_URL;
+ if(ingress!==undefined&&(!ingress||mode!=='google'))fail('CONFIG','SMARTKPI_KPI_CUTOVER_INGRESS_DB_URL requires a Google-mode ingress connection.',503);
  if(vercel&&mode!=='google')fail('CONFIG','Vercel requires Google mode and isolated, configured data stores.',503);
  if(vercel&&!env.APP_URL)fail('CONFIG','ต้องตั้งค่า APP_URL สำหรับ Vercel production',503);
  const origin=env.APP_URL??'http://localhost:3000';let parsed:URL;
@@ -25,6 +42,7 @@ export function loadConfig(args=process.argv.slice(2),env:Record<string,string|u
  if(cronHost!==undefined&&!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.vercel\.app$/.test(cronHost))fail('CONFIG','VERCEL_URL must be an exact generated Vercel deployment hostname.',503);
  const port=Number(env.PORT??(parsed.port||'3000'));if(!Number.isInteger(port)||port<1||port>65535)fail('CONFIG','PORT ไม่ถูกต้อง',503);
  const config:Config={mode,vercel,origin,secret:env.SESSION_SECRET??(mode==='demo'?randomBytes(48).toString('base64url'):''),googleClientId:env.GOOGLE_CLIENT_ID??'',cronSecret:env.CRON_SECRET??'',cronHost,integrationEncryptionKey:env.INTEGRATION_ENCRYPTION_KEY??'',port,hostname:mode==='demo'?'127.0.0.1':env.HOST??'127.0.0.1',demoPath:resolve(/* turbopackIgnore: true */ env.DEMO_DATA_PATH??'.data/demo.json'),workspaceScopeId:workspaceScope(env),serviceAccountEmail:env.GOOGLE_SERVICE_ACCOUNT_EMAIL??'',privateKey:env.GOOGLE_PRIVATE_KEY??'',googleDirectoryAdminEmail:env.GOOGLE_DIRECTORY_ADMIN_EMAIL??''};
+ if(writeCutoverHold==='1')config.writeCutoverHold=true;
  if(mode==='google'){
   const required:Record<string,string>={SESSION_SECRET:config.secret,GOOGLE_CLIENT_ID:config.googleClientId,WORKSPACE_SCOPE_ID:config.workspaceScopeId,INTEGRATION_ENCRYPTION_KEY:config.integrationEncryptionKey??'',...(vercel?{CRON_SECRET:config.cronSecret??''}:{})};
   const missing=Object.keys(required).filter(k=>!required[k]);if(missing.length)fail('CONFIG',`ยังขาดค่าตั้งค่า: ${missing.join(', ')}`,503);
@@ -35,6 +53,10 @@ export function loadConfig(args=process.argv.slice(2),env:Record<string,string|u
   const kpiUrl=env.SUPABASE_KPI_DB_URL;
   if(!kpiUrl)fail('CONFIG','SUPABASE_KPI_DB_URL is required for KPI data.',503);
   config.kpiUrl=databaseUrl(kpiUrl,vercel);
+  if(ingress!==undefined){
+   config.kpiCutoverIngressUrl=databaseUrl(ingress,vercel);
+   assertSeparateKpiIngress(config.kpiUrl,config.kpiCutoverIngressUrl);
+  }
  }
  config.workspaceId=createHash('sha256').update(`${mode}:${mode==='demo'?config.demoPath:config.workspaceScopeId}`).digest('hex');
  if(config.secret.length<32)fail('CONFIG','SESSION_SECRET ต้องมีอย่างน้อย 32 ตัวอักษร',503);return config;

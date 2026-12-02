@@ -1,4 +1,5 @@
 import {createReadiness} from './readiness.ts';
+import {postgresWriteCutover} from './write-cutover.ts';
 import {KpiPeriodService} from './kpi-period-service.ts';
 import {BauService} from './bau-service.ts';
 import {PostgresStateStore} from './postgres-state.ts';
@@ -17,7 +18,8 @@ export async function createRuntime(){
  const cfg=loadConfig([]);
  const store=cfg.mode==='demo'?new FileStore(cfg.demoPath,demoSeed):new PostgresStateStore(cfg.controlUrl!,cfg.workspaceScopeId);
  const repo=new Repository(store);
- const kpis=cfg.mode==='demo'?new DemoKpiStore(cfg.demoPath+'.kpis.json'):new PostgresKpiStore(cfg.kpiUrl!,cfg.workspaceScopeId);
+ const cutover=cfg.kpiCutoverIngressUrl?postgresWriteCutover(cfg.kpiCutoverIngressUrl,cfg.workspaceScopeId):undefined;
+ const kpis=cfg.mode==='demo'?new DemoKpiStore(cfg.demoPath+'.kpis.json'):new PostgresKpiStore(cfg.kpiUrl!,cfg.workspaceScopeId,undefined,cutover);
  const kpiPeriods=kpis instanceof PostgresKpiStore?new KpiPeriodService(kpis.periodStore()):undefined;
  const recurringBau=store instanceof PostgresStateStore?new BauService(store.bauStore(),cfg.secret):undefined;
  const webhookDelivery=createWebhookOutboxDelivery(repo,cfg.integrationEncryptionKey??(cfg.mode==='demo'?cfg.secret:''));

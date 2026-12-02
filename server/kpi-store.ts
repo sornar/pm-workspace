@@ -7,11 +7,12 @@ import {fail,record} from '../src/domain/validation.ts';
 import {validateControlUrl} from './supabase-control.ts';
 import type {KpiTransaction,JsonDoc} from './kpi-protocol.ts';
 import {DEFAULT_TEAMS,DEFAULT_WORKSTREAM_TEAM_ID} from '../src/domain/model.ts';
+import {claimCutover,noteCutoverRejection,type KpiWriteIntent,type WriteCutover} from './write-cutover.ts';
 
 export type KpiRow=Record<string,unknown> & {id:number;team:string;team_id:string;workstream_id:string|null};
 export interface KpiTeam {team_id:string;team_name:string;sort_order:number;is_active:boolean;}
 export interface KpiWorkstream {id:string;team_id:string;name:string;is_active:boolean;}
-export interface KpiStore {get(ids:number[]):Promise<KpiRow[]>;list(limit:number,offset:number,visibleTeamIds?:ReadonlySet<string>):Promise<KpiRow[]>;teams():Promise<KpiTeam[]>;workstreams():Promise<KpiWorkstream[]>;transaction<T>(work:(tx:KpiTransaction)=>Promise<T>):Promise<T>;}
+export interface KpiStore {readonly cutover?:WriteCutover;get(ids:number[]):Promise<KpiRow[]>;list(limit:number,offset:number,visibleTeamIds?:ReadonlySet<string>):Promise<KpiRow[]>;teams():Promise<KpiTeam[]>;workstreams():Promise<KpiWorkstream[]>;transaction<T>(work:(tx:KpiTransaction)=>Promise<T>,cutoverIntent?:KpiWriteIntent):Promise<T>;}
 const fields=['id','name','owner','team','team_id','workstream_id','department','target','actual','unit','start_date','end_date','remark','smart','sort_order','rating_grade','midyear_comment','yearend_comment','rating_criteria','last_year_result','rating_justification'];
 const dbFields=['id','name','owner','team','team_id','workstream_scope','workstream_id','department','target','actual','unit','start_date','end_date','remark','smart','sort_order','rating_grade','midyear_comment','yearend_comment','rating_criteria','last_year_result','rating_justification'];
 export function validateKpiRows(value:unknown):KpiRow[]{
@@ -72,15 +73,17 @@ export class DemoKpiStore implements KpiStore{
 
 /** Dedicated server role, fixed tables and parameterized values; never a REST proxy. */
 export class PostgresKpiStore implements KpiStore{
- private pool:Pool;private scope:string;
- constructor(url:string,scope:string,pool?:Pool){validateControlUrl(url);this.scope=scope;this.pool=pool??new Pool({connectionString:url,ssl:supabaseTls(),max:1,idleTimeoutMillis:1000,connectionTimeoutMillis:10000,query_timeout:15000,statement_timeout:12000,application_name:'pm-workspace-kpi'});this.pool.on('error',()=>{});}
+ private pool:Pool;private scope:string;readonly cutover?:WriteCutover;
+ constructor(url:string,scope:string,pool?:Pool,cutover?:WriteCutover|((writer:Pool)=>WriteCutover)){validateControlUrl(url);this.scope=scope;this.pool=pool??new Pool({connectionString:url,ssl:supabaseTls(),max:1,idleTimeoutMillis:1000,connectionTimeoutMillis:10000,query_timeout:15000,statement_timeout:12000,application_name:'pm-workspace-kpi'});this.cutover=typeof cutover==='function'?cutover(this.pool):cutover;this.pool.on('error',()=>{});}
  /** KP1 shares this existing server-role pool and its KPI transaction lock. */
- periodStore():PostgresKpiPeriodStore{return new PostgresKpiPeriodStore(this.pool,this.scope);}
+ periodStore():PostgresKpiPeriodStore{return new PostgresKpiPeriodStore(this.pool,this.scope,this.cutover);}
  async close(){await this.pool.end();}
- async transaction<T>(work:(tx:KpiTransaction)=>Promise<T>):Promise<T>{
-  const client=await this.pool.connect();try{
+ async transaction<T>(work:(tx:KpiTransaction)=>Promise<T>,cutoverIntent?:KpiWriteIntent):Promise<T>{
+  const client=await this.pool.connect();let commitStarted=false,discard=false,rejection:unknown;
+  try{
    await client.query('begin');await client.query("set local lock_timeout='5s'");await client.query("select pg_advisory_xact_lock(hashtextextended('pm_workspace:kpi',0))");
    const tx:KpiTransaction={
+    claimWrite:this.cutover?intent=>claimCutover(client,this.scope,intent):undefined,
     teams:async()=>(await client.query('select team_id,team_name,sort_order,is_active from public.teams order by sort_order,team_name')).rows,
     workstreams:async()=>(await client.query('select id,"teamId" as team_id,name,coalesce(active,true) as is_active from pm_workspace.pm_workstreams where scope=$1 order by position,id',[this.scope])).rows,
     get:async ids=>(await client.query('select *, start_date::text as start_date,end_date::text as end_date from public.kpis where id=any($1::bigint[]) for update',[ids])).rows.map(normalizeDatabaseRow),
@@ -93,8 +96,16 @@ export class PostgresKpiStore implements KpiStore{
     writeReceipt:async(id,doc)=>{await client.query('insert into pm_workspace.kpi_receipts(id,body) values($1,$2)',[id,JSON.stringify(doc)]);},
     audit:async doc=>{await client.query('insert into pm_workspace.kpi_audit(id,body) values($1,$2)',[doc.id,JSON.stringify(doc)]);},
     events:async(limit,offset)=>(await client.query('select body from pm_workspace.kpi_audit order by created_at desc,id desc limit $1 offset $2',[limit,offset])).rows.map(r=>r.body)
-   };const result=await work(tx);await client.query('commit');return result;
-  }catch(error){await client.query('rollback').catch(()=>{});throw error;}finally{client.release();}
+   };const result=await work(tx);commitStarted=true;await client.query('commit');return result;
+  }catch(error){
+   const rollback=await client.query('rollback').catch(()=>null);
+   discard=rollback?.command!=='ROLLBACK';
+   if(!commitStarted&&!discard)rejection=error;
+   throw error;
+  }finally{
+   client.release(discard);
+   await noteCutoverRejection(this.cutover,cutoverIntent,rejection);
+  }
  }
  async get(ids:number[]){const wanted=validateKpiIds(ids);const result=await this.pool.query('select *,start_date::text as start_date,end_date::text as end_date from public.kpis where id=any($1::bigint[])',[wanted]);return result.rows.map(normalizeDatabaseRow);}
  async list(limit:number,offset:number,visibleTeamIds?:ReadonlySet<string>){const teams=visibleTeamIds?[...visibleTeamIds]:null;const result=await this.pool.query('select *, start_date::text as start_date, end_date::text as end_date from public.kpis where ($3::text[] is null or team_id=any($3::text[])) order by sort_order,id limit $1 offset $2',[limit,offset,teams]);return result.rows.map(normalizeDatabaseRow);}

@@ -2,6 +2,7 @@ import type {Member} from '../src/domain/model.ts';
 import type {AccessState} from '../src/domain/access.ts';
 import type {KpiCycleState, KpiMeasurementRevision, KpiCyclePublication, KpiPeriodActorContext} from '../src/domain/kpi-period-model.ts';
 import {fail} from '../src/domain/validation.ts';
+import type {KpiWriteIntent,WriteCutover} from './write-cutover.ts';
 
 export interface KpiPeriodSource {
   id: number;
@@ -46,10 +47,12 @@ export interface KpiPeriodTransaction {
   writeReceipt(actorId: string, requestId: string, receipt: KpiPeriodReceipt): Promise<void>;
   audit(event: KpiPeriodAudit): Promise<void>;
   assertWritable(): Promise<void>;
+  claimWrite?(intent: KpiWriteIntent): Promise<void>;
 }
 export interface KpiPeriodStore {
   readonly scope: string;
-  transaction<T>(scope: string, work: (tx: KpiPeriodTransaction) => Promise<T>): Promise<T>;
+  readonly cutover?: WriteCutover;
+  transaction<T>(scope: string, work: (tx: KpiPeriodTransaction) => Promise<T>, cutoverIntent?: KpiWriteIntent): Promise<T>;
 }
 export interface MemoryKpiPeriodInit {
   scope: string; members: Member[]; access: AccessState; activeTeamIds: string[]; kpis: KpiPeriodSource[];
