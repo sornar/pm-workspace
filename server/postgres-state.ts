@@ -38,6 +38,7 @@ import {fail} from '../src/domain/validation.ts';
 import {authenticationOnlyChange} from './maintenance-auth.ts';
 import {supabaseTls} from './supabase-tls.ts';
 import {SupabaseControl,archiveEvents,validateControlUrl} from './supabase-control.ts';
+import {claimCutover,holdCutover,noteCutoverRejection,type KpiWriteIntent,type WriteCutover} from './write-cutover.ts';
 import type {Client} from 'pg';
 type Connection=Pick<Client,'query'>;
 const quote=(value:string)=>'"'+value+'"';
@@ -85,8 +86,13 @@ export async function writePmAudit(client:Connection,scope:string,events:Activit
  * A lost COMMIT response is retried with the original request ID, never a new ID. */
 export class PostgresStateStore implements StateStore {
  private pool:Pool;private scope:string;private active:PoolClient|null=null;private control:SupabaseControl;
- constructor(url:string,scope:string){validateControlUrl(url);this.scope=scope;this.control=new SupabaseControl(url,scope);this.pool=new Pool({connectionString:url,ssl:supabaseTls(),max:1,connectionTimeoutMillis:10000,idleTimeoutMillis:10000,query_timeout:20000});this.pool.on('error',()=>{});}
- bauStore(){return new PostgresBauStore(this.pool,this.scope);}
+ readonly cutover?:WriteCutover;
+ constructor(url:string,scope:string,pool?:Pool,cutover?:WriteCutover|((writer:Pool)=>WriteCutover)){
+  validateControlUrl(url);this.scope=scope;this.control=new SupabaseControl(url,scope);
+  this.pool=pool??new Pool({connectionString:url,ssl:supabaseTls(),max:1,connectionTimeoutMillis:10000,idleTimeoutMillis:10000,query_timeout:20000});this.pool.on('error',()=>{});
+  this.cutover=typeof cutover==='function'?cutover(this.pool):cutover;
+ }
+ bauStore(){return new PostgresBauStore(this.pool,this.scope,this.cutover);}
  async close(){await this.pool.end();}
  async activityPage(query:ActivityQuery){return this.control.activityPage(query);}
  async bootstrapPage(memberId:string):Promise<BootstrapReadState>{
@@ -148,16 +154,34 @@ export class PostgresStateStore implements StateStore {
   if(this.active){await this.ensureMigrated(this.active);return readPmState(this.active,this.scope);}
   const client=await this.pool.connect();try{await client.query('begin isolation level repeatable read read only');await this.ensureMigrated(client);const state=await readPmState(client,this.scope);await client.query('commit');return state;}catch(error){await client.query('rollback').catch(()=>{});throw error;}finally{client.release();}
  }
- async withWriter<T>(work:()=>Promise<T>):Promise<T>{
-  const client=await this.pool.connect();try{
+ async withWriter<T>(work:()=>Promise<T>,cutoverIntent?:KpiWriteIntent):Promise<T>{
+  const client=await this.pool.connect().catch(error=>{if(cutoverIntent)holdCutover();throw error;});
+  let commitStarted=false,discard=false,rejection:unknown;
+  try{
    await client.query('begin');await client.query("set local lock_timeout='5s'");await client.query("set local statement_timeout='20s'");
    const lock=await client.query('select pg_try_advisory_xact_lock(hashtextextended($1,0)) as acquired',['pm_workspace:'+this.scope]);if(!lock.rows[0].acquired)fail('WRITER_BUSY','Another request is saving. Retry the same request.',503);
-   this.active=client;const result=await work();await client.query('commit');return result;
-  }catch(error){await client.query('rollback').catch(()=>{});throw error;}finally{this.active=null;client.release();}
+   this.active=client;const result=await work();commitStarted=true;
+   const commit=await client.query('commit');
+   if(cutoverIntent&&commit.command!=='COMMIT')holdCutover();
+   return result;
+  }catch(error){
+   const rollback=await client.query('rollback').catch(()=>null);
+   discard=rollback?.command!=='ROLLBACK';
+   if(!commitStarted&&!discard)rejection=error;
+   if(cutoverIntent&&(commitStarted||discard))holdCutover();
+   throw error;
+  }finally{
+   this.active=null;client.release(discard);
+   await noteCutoverRejection(this.cutover,cutoverIntent,rejection);
+  }
  }
- async save(before:State,after:State):Promise<void>{
+ async save(before:State,after:State,cutoverIntent?:KpiWriteIntent):Promise<void>{
   const client=this.active;if(!client)fail('WRITER_REQUIRED','Saving requires a database transaction.',503);
   const gate=await client.query("select body from pm_workspace.kpi_documents where kind='system' and id='writes'");if(!gate.rowCount||gate.rows[0].body.readOnly&&!authenticationOnlyChange(before,after))fail('READ_ONLY','Workspace is read-only for maintenance.',503);
+  if(cutoverIntent){
+   if(!this.cutover||cutoverIntent.lane!=='workspace')holdCutover();
+   await claimCutover(client,this.scope,cutoverIntent);
+  }
   await writePmState(client,this.scope,before,after);
   const known=new Set(before.activity.map(e=>e.id));await writePmAudit(client,this.scope,after.activity.filter(e=>!known.has(e.id)));
  }

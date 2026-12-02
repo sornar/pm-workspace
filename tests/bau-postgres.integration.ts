@@ -1,10 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import {createServer,type Server} from 'node:http';
+import type {AddressInfo} from 'node:net';
+import {Pool} from 'pg';
 import {postgresFixture} from './support/postgres-fixture.ts';
-import {fixture,NOW} from './fixtures.ts';
+import {envelope,fixture,NOW} from './fixtures.ts';
 import {materializeCurrent} from '../src/domain/current-state.ts';
-import {applyCommand} from '../src/domain/engine.ts';
-import {readPmState,writePmState} from '../server/postgres-state.ts';
+import {parseEnvelope} from '../src/domain/validation.ts';
+import {applyCommand,commandHash} from '../src/domain/engine.ts';
+import {PostgresStateStore,readPmState,writePmState} from '../server/postgres-state.ts';
+import {createApiHandler} from '../server/http.ts';
+import {issueSession} from '../server/auth.ts';
+import {Repository} from '../server/store.ts';
+import {PostgresWriteCutover} from '../server/write-cutover.ts';
 import {PostgresBauStore} from '../server/bau-postgres.ts';
 import {BauService} from '../server/bau-service.ts';
 import type {State} from '../src/domain/model.ts';
@@ -24,6 +33,142 @@ const template=()=>({id:'weekly-maintenance',teamId:'MASTER_ORDER_ALLOCATION',ow
  rule:{kind:'WEEKLY',anchor:'2026-10-12',interval:1,weekdays:[1]},
  dueRule:{kind:'CALENDAR_DAYS',offset:4}});
 const window={start:'2026-10-12',endExclusive:'2026-11-01'};
+
+test('Workspace and BAU cutover: native receipts, guarded writes and fenced rollback',async()=>{
+ const f=await postgresFixture(), state=seed();
+ const roles:string[]=[], pools:Pool[]=[], servers:Server[]=[];
+ const secret='local-only-workspace-bau-fixture-session-secret';
+ const localUrl='postgresql://fixture:fixture@fixture.supabase.co/postgres';
+ async function login(group:'pm_kpi_server'|'pm_workspace_writer'|'pm_cutover_ingress'){
+  const name='pm_cutover_test_'+randomBytes(6).toString('hex'),password=randomBytes(24).toString('hex');
+  await f.admin.query(`create role ${name} login password '${password}' nosuperuser nocreatedb nocreaterole inherit nobypassrls`);
+  roles.push(name);
+  await f.admin.query(`grant ${group} to ${name}`);
+  const url=new URL(f.adminUrl);url.username=name;url.password=password;
+  const pool=new Pool({connectionString:url.href,ssl:false,max:2});pools.push(pool);
+  return {name,pool};
+ }
+ async function surface(writer:Pool,cutover?:PostgresWriteCutover){
+  const store=new PostgresStateStore(localUrl,scope,writer,cutover);
+  const bau=new BauService(store.bauStore(),secret);
+  const cfg={mode:'google' as const,origin:'http://127.0.0.1',secret,googleClientId:'synthetic'};
+  const handler=createApiHandler(cfg,new Repository(store),undefined,undefined,undefined,{log:()=>{}},{recurringBau:bau});
+  const server=createServer((req,res)=>{void handler(req,res);});servers.push(server);
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  cfg.origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;
+  const request=(path:string,payload?:unknown,member=state.members[0])=>{
+   const session=issueSession(member,secret);
+   return fetch(cfg.origin+path,{method:payload===undefined?'GET':'POST',signal:AbortSignal.timeout(5000),
+    headers:{Cookie:'pm_session='+session.token,Origin:cfg.origin,'Content-Type':'application/json','X-CSRF-Token':session.claims.csrf},
+    ...(payload===undefined?{}:{body:JSON.stringify(payload)})});
+  };
+  return {bau,request};
+ }
+ const workspaceCommand=(id:string,title:string)=>envelope({type:'CREATE_TASK',fields:{title,workstream:'MASTER_DATA',workType:'BAU',estimatedHours:2}},id);
+ async function held(response:Response){
+  assert.equal(response.status,503);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.equal(await response.text(),'');
+ }
+ const cutoff=()=>f.admin.query('select pm_cutover.close_generation()');
+ try{
+  await f.admin.query("insert into pm_workspace.pm_storage(scope,source_fingerprint) values($1,'isolated write cutover')",[scope]);
+  const empty={...structuredClone(state),members:[],tasks:[],links:[],updates:[],activity:[],projects:[],current:[],access:undefined};
+  await f.admin.query('begin');await writePmState(f.admin,scope,empty,state);await f.admin.query('commit');
+  const currentWorkspace=await login('pm_workspace_writer'), currentIngress=await login('pm_cutover_ingress');
+  const fallbackWorkspace=await login('pm_workspace_writer'),fallbackKpi=await login('pm_kpi_server'),fallbackIngress=await login('pm_cutover_ingress');
+  const before=await surface(currentWorkspace.pool);
+  const legacy=workspaceCommand('workspace-cutover-legacy','Legacy Workspace task');
+  const historical=await before.request('/api/commands',legacy);
+  assert.equal(historical.status,200);const historicalBody=await historical.json();
+  await before.bau.saveSchedule('pm','bau-cutover-legacy',template(),now);
+
+  await cutoff();
+  const rolesToRegister=[
+   [new URL(f.runtimeUrl).username,'kpi','synthetic-current'],[currentWorkspace.name,'workspace','synthetic-current'],[currentIngress.name,'ingress','synthetic-current'],
+   [fallbackKpi.name,'kpi','synthetic-fallback'],[fallbackWorkspace.name,'workspace','synthetic-fallback'],[fallbackIngress.name,'ingress','synthetic-fallback']
+  ];
+  for(const [name,store,deployment] of rolesToRegister)await f.admin.query('select pm_cutover.register_writer($1,$2,$3,$4)',[name,store,scope,deployment]);
+  const control=new PostgresWriteCutover(currentIngress.pool,currentWorkspace.pool,scope);
+  const candidate=await surface(currentWorkspace.pool,control);
+  await held(await candidate.request('/api/commands',workspaceCommand('workspace-during-cutoff','Must stay held')));
+  assert.deepEqual(await (await candidate.request('/api/commands',legacy)).json(),historicalBody);
+  const legacyBau=await candidate.request('/api/recurring-bau/outcome/bau-cutover-legacy');
+  assert.equal(legacyBau.status,200);await legacyBau.arrayBuffer();
+  for(const lane of ['classic','period','workspace','bau'])await f.admin.query("select pm_cutover.resolve_inherited_hold('*',$1,'synthetic prior cohort was verified')",[lane]);
+  await f.admin.query("select pm_cutover.reopen('synthetic-current',$1)",[scope]);
+
+  const create=workspaceCommand('workspace-cutover-current','Guarded Workspace task');
+  const submitted=await candidate.request('/api/commands',create);
+  assert.equal(submitted.status,200);const result=await submitted.json();
+  assert.deepEqual(await (await candidate.request('/api/commands',create)).json(),result);
+  const different={...create,command:workspaceCommand('same-input','Conflicting Workspace task').command};
+  assert.equal((await candidate.request('/api/commands',different)).status,409);
+  const stale=envelope({type:'UPDATE_TASK',id:result.result.id,version:10,patch:{title:'Must remain rejected'}},'workspace-cutover-stale');
+  assert.equal((await candidate.request('/api/commands',stale)).status,409);
+  assert.equal((await f.admin.query("select status from pm_cutover.admission where lane='workspace' and request=$1",[stale.requestId])).rows[0].status,'rejected');
+
+  await candidate.bau.setStatus('pm','bau-cutover-active','weekly-maintenance',1,'ACTIVE',now);
+  const preview=await candidate.bau.preview('alice','weekly-maintenance',window,now);
+  const ba={requestId:'bau-cutover-confirm',scheduleId:'weekly-maintenance',expectedVersion:2,previewToken:preview.token,selected:['2026-10-19']};
+  const generated=await candidate.bau.confirm('alice',ba,now);
+  assert.deepEqual(await candidate.bau.confirm('alice',ba,now),generated);
+  const stored=await readPmState(f.admin,scope);
+  assert.equal(stored.tasks.filter(task=>task.title==='Guarded Workspace task').length,1);
+  assert.equal(stored.tasks.filter(task=>task.title==='Weekly master-data maintenance').length,1);
+  assert.deepEqual((await f.admin.query("select lane,request,status from pm_cutover.admission where status='committed' order by lane,request")).rows,[
+   {lane:'bau',request:'bau-cutover-active',status:'committed'},
+   {lane:'bau',request:ba.requestId,status:'committed'},
+   {lane:'workspace',request:create.requestId,status:'committed'},
+  ]);
+  await assert.rejects(currentWorkspace.pool.query('update pm_workspace.pm_tasks set title=title where scope=$1',[scope]),{code:'55000'});
+  await assert.rejects(f.admin.query('truncate pm_workspace.pm_webhook_outbox'),{code:'55000'});
+
+  const pending=workspaceCommand('workspace-cutover-unknown','Unknown Workspace task');
+  const intent={lane:'workspace' as const,actorId:'pm',requestId:pending.requestId,digest:commandHash(parseEnvelope(pending).command)};
+  assert.equal(await control.reserve(intent),'reserved');
+  // Inject a failure after the native receipt trigger has marked the admission.
+  // An independent read must still see neither the receipt nor its effects.
+  await f.admin.query(`
+   create function pm_workspace.fixture_fail_after_receipt() returns trigger
+   language plpgsql security definer set search_path=pg_catalog as $$
+   begin
+    if exists(select from pm_cutover.admission
+      where scope=new.scope and lane='workspace' and actor='pm'
+        and request=new.request_id and digest=new.request_hash and status='committed'
+        and claim_xid=pg_current_xact_id_if_assigned()) then
+      raise exception using errcode='PZ001',message='synthetic failure after receipt';
+    end if;
+    raise exception using errcode='PZ002',message='fixture never reached the receipt';
+   end; $$;
+   create trigger fixture_fail_after_receipt before insert on pm_workspace.pm_event_requests
+   for each row when(new.request_id='workspace-cutover-unknown')
+   execute function pm_workspace.fixture_fail_after_receipt();
+  `);
+  const repository=new Repository(new PostgresStateStore(localUrl,scope,currentWorkspace.pool,control));
+  await assert.rejects(repository.transact(s=>applyCommand(s,'pm',pending),intent),{code:'PZ001'});
+  assert.equal((await f.admin.query("select count(*)::int as count from pm_workspace.request_receipts where scope=$1 and request_id=$2",[scope,pending.requestId])).rows[0].count,0);
+  assert.equal((await readPmState(f.admin,scope)).tasks.some(task=>task.title==='Unknown Workspace task'),false);
+  await held(await candidate.request('/api/commands',pending));
+  await cutoff();
+  await f.admin.query("select pm_cutover.reopen('synthetic-fallback',$1)",[scope]);
+  const rolledBack=await surface(fallbackWorkspace.pool,new PostgresWriteCutover(fallbackIngress.pool,fallbackWorkspace.pool,scope));
+  await held(await rolledBack.request('/api/commands',pending));
+  await held(await rolledBack.request('/api/commands',{...pending,requestId:'workspace-cutover-rekeyed'}));
+  assert.deepEqual(await (await rolledBack.request('/api/commands',create)).json(),result);
+  assert.deepEqual(await rolledBack.bau.confirm('alice',ba,now),generated);
+  assert.equal((await rolledBack.request('/api/recurring-bau/outcome/'+ba.requestId,undefined,{...state.members[1],googleSub:'revoked-session'})).status,403);
+  const schedule=await rolledBack.bau.setStatus('pm','bau-cutover-fallback','weekly-maintenance',2,'PAUSED',now);
+  assert.deepEqual(schedule,{id:'weekly-maintenance',version:3});
+  assert.equal((await f.admin.query('select body->>\'status\' as status from pm_workspace.bau_schedules where scope=$1 and id=$2',[scope,schedule.id])).rows[0].status,'PAUSED');
+  await assert.rejects(candidate.bau.setStatus('pm','bau-cutover-retired','weekly-maintenance',3,'ACTIVE',now),{code:'WRITE_CUTOVER_HELD'});
+  assert.equal((await f.admin.query("select status from pm_cutover.admission where lane='workspace' and request=$1",[pending.requestId])).rows[0].status,'quarantined');
+ }finally{
+  await Promise.all(servers.map(server=>new Promise<void>(resolve=>server.close(()=>resolve()))));
+  await Promise.all(pools.map(pool=>pool.end()));
+  try{for(const role of roles)await f.admin.query(`drop role ${role}`);}finally{await f.close();}
+ }
+});
 test('BA1 SQL: sidecars private; two request IDs and restart map one Task, legacy writer preserves mapping',async()=>{
  const f=await postgresFixture();
  try{

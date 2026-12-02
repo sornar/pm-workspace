@@ -44,6 +44,7 @@ import {serveKpiAsset} from './kpi-assets.ts';
 import {DemoKpiStore,type KpiStore} from './kpi-store.ts';
 import {kpiPage} from './kpi-read.ts';
 import {KpiService,versioned} from './kpi-protocol.ts';
+import {holdCutover,type KpiWriteIntent} from './write-cutover.ts';
 export interface ApiConfig {workspaceId?:string;mode:'demo'|'google';vercel?:boolean;origin:string;secret:string;googleClientId:string;cronSecret?:string;cronHost?:string;integrationEncryptionKey?:string;writeCutoverHold?:boolean;}
 const SESSION='pm_session',CHALLENGE='pm_challenge';
 const legacyKpiWrites=new Set(['/api/kpi/records','/api/kpi/delete']);
@@ -379,10 +380,31 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
    }
    if(path==='/api/commands'&&method==='POST'){
     const s=session();csrf(s);const b=await body(req,1_048_576);const candidate=b as {command?:{type?:unknown}};if(Buffer.byteLength(JSON.stringify(b),'utf8')>65_536&&!isPlanningCommand({type:typeof candidate?.command?.type==='string'?candidate.command.type:''}))fail('PAYLOAD_TOO_LARGE','ข้อมูลมีขนาดใหญ่เกินไป',413);const envelope=parseEnvelope(b);durableRequestId=envelope.requestId;operation=envelope.command.type;
-    const result=await repository.transact(async state=>{const checked=checkActorScope(state,s);const receipt=await repository.receipt(s.uid,envelope.requestId);
-     if(receipt){if(receipt.requestHash!==commandHash(envelope.command))fail('IDEMPOTENCY_CONFLICT','รหัสคำขอนี้ถูกใช้กับข้อมูลอื่นแล้ว',409);return {state,result:receipt.result};}
+    const cutover=repository.cutover;
+    const intent:KpiWriteIntent|undefined=cutover?{lane:'workspace',actorId:s.uid,requestId:envelope.requestId,digest:commandHash(envelope.command)}:undefined;
+    const readReplay=async(state:State)=>{
+     const receipt=await repository.receipt(s.uid,envelope.requestId);
+     if(receipt){if(receipt.requestHash!==(intent?.digest??commandHash(envelope.command)))fail('IDEMPOTENCY_CONFLICT','รหัสคำขอนี้ถูกใช้กับข้อมูลอื่นแล้ว',409);return receipt.result;}
      // Replays are resolved before any optional cross-store read, including in demo mode.
-     if(state.activity.some(event=>event.actorId===s.uid&&event.requestId===envelope.requestId))return applyCommand(state,s.uid,envelope);
+     if(state.activity.some(event=>event.actorId===s.uid&&event.requestId===envelope.requestId))return applyCommand(state,s.uid,envelope).result;
+     return null;
+    };
+    if(cutover&&intent){
+     const inspect=()=>repository.transact(async state=>{checkActorScope(state,s);return {state,result:await readReplay(state)};});
+     const prior=await inspect();
+     if(prior){json(res,200,{result:prior});return true;}
+     const decision=await cutover.reserve(intent);
+     if(decision==='committed'){
+      const result=await inspect();
+      if(!result)holdCutover();
+      json(res,200,{result});return true;
+     }
+     if(decision==='conflict')fail('IDEMPOTENCY_CONFLICT','รหัสคำขอนี้ถูกใช้กับข้อมูลอื่นแล้ว',409);
+     if(decision!=='reserved')holdCutover();
+    }
+    const result=await repository.transact(async state=>{
+     const checked=checkActorScope(state,s),replay=await readReplay(state);
+     if(replay)return {state,result:replay};
      const context:CommandContext={actorScope:checked.scope};
      if(envelope.command.type==='SET_PROVISIONING_MODE'&&envelope.command.mode!==state.provisioning?.mode){
       const p=state.provisioning??emptyProvisioningState(),mappings=p.groupMappings??[];
@@ -413,7 +435,7 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
      const needsTeams=envelope.command.type==='CREATE_WORKSTREAM'||isPlanningCommand(envelope.command);
      const teams=needsTeams?await teamDefinitions():DEFAULT_TEAMS;
      return applyCommand(state,s.uid,envelope,new Date().toISOString(),teams,context);
-    });
+    },intent);
     json(res,200,{result});return true;
    }
    fail('NOT_FOUND','ไม่พบ endpoint',404);

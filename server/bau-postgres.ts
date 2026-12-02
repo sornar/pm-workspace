@@ -3,6 +3,7 @@ import {readPmState,writePmAudit,writePmState} from './postgres-state.ts';
 import type {BauLedger,BauReceipt,BauSnapshot,BauGeneratedOccurrence,BauStore,BauHistoryData,BauHistoryPage} from './bau-service.ts';
 import {decodeBauScheduleDocument,encodeBauScheduleDocument} from './bau-schedule-document.ts';
 import {fail} from '../src/domain/validation.ts';
+import {claimCutover,holdCutover,noteCutoverRejection,type KpiWriteIntent,type WriteCutover} from './write-cutover.ts';
 
 const clone=<T>(x:T):T=>structuredClone(x);
 const identity=(a:string,b:string)=>JSON.stringify([a,b]);
@@ -73,8 +74,9 @@ async function persist(client:PoolClient,scope:string,before:BauSnapshot,after:B
 /** Transactional BAU sidecar in the SAME PM writer lock/transaction as generated Tasks. */
 export class PostgresBauStore implements BauStore {
  readonly scope:string;
+ readonly cutover?:WriteCutover;
  private pool:Pool;
- constructor(pool:Pool,scope:string){this.pool=pool;this.scope=scope;}
+ constructor(pool:Pool,scope:string,cutover?:WriteCutover){this.pool=pool;this.scope=scope;this.cutover=cutover;}
  private async load(client:PoolClient):Promise<BauSnapshot>{
   const marker=await client.query('select 1 from pm_workspace.pm_storage where scope=$1',[this.scope]);
   if(!marker.rows.length)fail('MIGRATION_REQUIRED','PM workspace is not initialized.',503);
@@ -107,8 +109,9 @@ export class PostgresBauStore implements BauStore {
   }catch(error){await client.query('rollback').catch(()=>{});throw error;}
   finally{client.release();}
  }
- async transact<T>(work:(draft:BauSnapshot)=>Promise<T>):Promise<T>{
-  const client=await this.pool.connect();
+ async transact<T>(work:(draft:BauSnapshot,claimWrite?:()=>Promise<void>)=>Promise<T>,intent?:KpiWriteIntent):Promise<T>{
+  const client=await this.pool.connect().catch(error=>{if(intent)holdCutover();throw error;});
+  let commitStarted=false,discard=false,rejection:unknown;
   try{
    await client.query('begin');
    await client.query("set local lock_timeout='5s'");
@@ -116,10 +119,21 @@ export class PostgresBauStore implements BauStore {
    // Same lock used by PostgresStateStore.withWriter: never commit BAU occurrence without the PM Task.
    await client.query("select pg_advisory_xact_lock(hashtextextended($1,0))",['pm_workspace:'+this.scope]);
    const before=await this.load(client),after=clone(before);
-   const result=await work(after);
+   const result=await work(after,this.cutover&&intent?()=>claimCutover(client,this.scope,intent):undefined);
    await persist(client,this.scope,before,after);
-   await client.query('commit');return clone(result);
-  }catch(error){await client.query('rollback').catch(()=>{});throw error;}
-  finally{client.release();}
+   commitStarted=true;
+   const committed=await client.query('commit');
+   if(intent&&committed.command!=='COMMIT')holdCutover();
+   return clone(result);
+  }catch(error){
+   const rollback=await client.query('rollback').catch(()=>null);
+   discard=rollback?.command!=='ROLLBACK';
+   if(intent&&(commitStarted||discard))holdCutover();
+   rejection=error;
+   throw error;
+  }finally{
+   client.release(discard);
+   await noteCutoverRejection(this.cutover,intent,rejection);
+  }
  }
 }

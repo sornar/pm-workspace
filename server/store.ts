@@ -31,7 +31,9 @@ import {DEFAULT_TEAMS,type Member,type State} from '../src/domain/model.ts';
 import {publicData} from '../src/domain/engine.ts';
 import type {RequestReceipt} from './control-store.ts';
 import {fail} from '../src/domain/validation.ts';
+import {holdCutover,type KpiWriteIntent,type WriteCutover} from './write-cutover.ts';
 export interface StateStore {
+ readonly cutover?:WriteCutover;
  activityPage?(q:ActivityQuery):Promise<ActivityPage>;
  bootstrapPage?(memberId:string):Promise<BootstrapReadState>;
  taskContext?(memberId:string):Promise<{actor:Member;context:TaskContext}>;
@@ -43,12 +45,13 @@ export interface StateStore {
  outcomePage?(scope:ActorScope,q:OutcomePortfolioQuery,kpis:KpiRow[],now:Date):Promise<OutcomePortfolioPage>;
  portfolioPage?(scope:ActorScope,q:PortfolioQuery,kpis:readonly KpiRow[],now:Date):Promise<PortfolioPage>;
  projectReviewPage?(scope:ActorScope,q:ProjectReviewQuery,now:Date,readers:ProjectReviewSourceReaders):Promise<ProjectReviewPage>;
- load():Promise<State>;save(before:State,after:State):Promise<void>;withWriter?<T>(work:()=>Promise<T>):Promise<T>;receipt?(actor:string,request:string):Promise<RequestReceipt|null>;
+ load():Promise<State>;save(before:State,after:State,cutoverIntent?:KpiWriteIntent):Promise<void>;withWriter?<T>(work:()=>Promise<T>,cutoverIntent?:KpiWriteIntent):Promise<T>;receipt?(actor:string,request:string):Promise<RequestReceipt|null>;
 }
 /** Serializes the complete read/check/write operation. One repository, one Node process. */
 export class Repository {
  private store:StateStore;private tail:Promise<void>=Promise.resolve();private reading:Promise<State>|null=null;
  constructor(store:StateStore){this.store=store;}
+ get cutover(){return this.store.cutover;}
  private async locked<T>(fn:()=>Promise<T>):Promise<T>{
   const previous=this.tail;let release!:()=>void;this.tail=new Promise<void>(resolve=>{release=resolve;});
   await previous;try{return await fn();}finally{release();}
@@ -103,13 +106,14 @@ export class Repository {
   // No production aggregate fallback while the scoped SQL adapter/integration gate is pending.
   fail('DEPENDENCY_UNAVAILABLE','Scoped project review is unavailable in this runtime.',503);
  }
- async transact<T>(change:(s:State)=>{state:State;result:T}|Promise<{state:State;result:T}>):Promise<T>{
+ async transact<T>(change:(s:State)=>{state:State;result:T}|Promise<{state:State;result:T}>,cutoverIntent?:KpiWriteIntent):Promise<T>{
+  if(cutoverIntent&&(!this.store.cutover||!this.store.withWriter))holdCutover();
   // A read arriving after a queued mutation must wait for that mutation.
   this.reading=null;
   return this.locked(()=>{const work=async()=>{const before=await this.store.load();const outcome=await change(before);
-   if(outcome.state!==before)await this.store.save(before,outcome.state);
+   if(outcome.state!==before)await this.store.save(before,outcome.state,cutoverIntent);
    return structuredClone(outcome.result);
-  };return this.store.withWriter?this.store.withWriter(work):work();});
+  };return this.store.withWriter?this.store.withWriter(work,cutoverIntent):work();});
  }
 }
 export class MemoryStore implements StateStore {

@@ -16,9 +16,9 @@ import {createGoogleGroupDirectory,GoogleGroupsProvisioner} from './google-group
 // Native Next API entry: request work is awaited; coordination never relies on process lifetime.
 export async function createRuntime(){
  const cfg=loadConfig([]);
- const store=cfg.mode==='demo'?new FileStore(cfg.demoPath,demoSeed):new PostgresStateStore(cfg.controlUrl!,cfg.workspaceScopeId);
- const repo=new Repository(store);
  const cutover=cfg.kpiCutoverIngressUrl?postgresWriteCutover(cfg.kpiCutoverIngressUrl,cfg.workspaceScopeId):undefined;
+ const store=cfg.mode==='demo'?new FileStore(cfg.demoPath,demoSeed):new PostgresStateStore(cfg.controlUrl!,cfg.workspaceScopeId,undefined,cutover);
+ const repo=new Repository(store);
  const kpis=cfg.mode==='demo'?new DemoKpiStore(cfg.demoPath+'.kpis.json'):new PostgresKpiStore(cfg.kpiUrl!,cfg.workspaceScopeId,undefined,cutover);
  const kpiPeriods=kpis instanceof PostgresKpiStore?new KpiPeriodService(kpis.periodStore()):undefined;
  const recurringBau=store instanceof PostgresStateStore?new BauService(store.bauStore(),cfg.secret):undefined;

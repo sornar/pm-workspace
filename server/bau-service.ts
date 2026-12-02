@@ -9,6 +9,7 @@ import {bauCard,bauDetail,bauEditorContext,bauRows,bauDefinition} from './bau-re
 import {previewBauSchedule,requiredBauDate,type BauOccurrencePageOptions} from './bau-schedule-preview.ts';
 import {dateOnly,fail,identifier,record,text} from '../src/domain/validation.ts';
 import type {State} from '../src/domain/model.ts';
+import {holdCutover,type KpiWriteIntent,type WriteCutover} from './write-cutover.ts';
 
 import type {BauStatus,BauTaskTemplate,BauSchedule,BauGeneratedOccurrence,BauOverride} from '../src/domain/bau-model.ts';
 export type {BauStatus,BauTaskTemplate,BauScheduleDefinition,BauScheduleSegment,BauSchedule,BauGeneratedOccurrence,BauOverride} from '../src/domain/bau-model.ts';
@@ -20,10 +21,12 @@ export interface BauHistoryData {items:BauHistoryEntry[];total:number;}
 export interface BauHistoryPage {limit:number;offset:number;}
 export interface BauStore {
  readonly scope:string;
+ readonly cutover?:WriteCutover;
  read<T>(work:(draft:BauSnapshot)=>T|Promise<T>):Promise<T>;
  readHistory?<T>(scheduleId:string,page:BauHistoryPage,work:(draft:BauSnapshot,history:BauHistoryData)=>T|Promise<T>):Promise<T>;
- transact<T>(work:(draft:BauSnapshot)=>Promise<T>):Promise<T>;
+ transact<T>(work:(draft:BauSnapshot,claimWrite?:()=>Promise<void>)=>Promise<T>,intent?:KpiWriteIntent):Promise<T>;
 }
+type PreparedBauCommand<T>={replay:T}|{apply:()=>T};
 const clone=<T>(value:T):T=>structuredClone(value);
 const key=(a:string,b:string)=>JSON.stringify([a,b]);
 const checksum=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -111,12 +114,40 @@ export class BauService {
    if(!subject||actor.googleSub!==subject)fail('FORBIDDEN','Session identity has changed. Sign in again.',403);
   };
   const store=this.store;
-  return new BauService({scope:store.scope,
+  return new BauService({scope:store.scope,cutover:store.cutover,
    read:work=>store.read(draft=>{verify(draft);return work(draft);}),
    ...(store.readHistory?{readHistory:<T>(id:string,page:BauHistoryPage,work:(draft:BauSnapshot,history:BauHistoryData)=>T|Promise<T>)=>
     store.readHistory!(id,page,(draft,history)=>{verify(draft);return work(draft,history);})}:{}),
-   transact:work=>store.transact(draft=>{verify(draft);return work(draft);}),
+   transact:(work,intent)=>store.transact((draft,claimWrite)=>{verify(draft);return work(draft,claimWrite);},intent),
   },this.secret);
+ }
+ private async command<T>(actorId:string,requestId:string,digest:string,prepare:(draft:BauSnapshot)=>PreparedBauCommand<T>):Promise<T> {
+  const cutover=this.store.cutover,intent:KpiWriteIntent={lane:'bau',actorId,requestId,digest};
+  if(cutover){
+   const readReplay=()=>this.store.read(draft=>{
+    const prepared=prepare(draft);
+    return 'replay' in prepared?prepared:undefined;
+   });
+   const prior=await readReplay();
+   if(prior)return prior.replay;
+   const decision=await cutover.reserve(intent);
+   if(decision==='committed'){
+    const saved=await readReplay();
+    if(!saved)holdCutover();
+    return saved.replay;
+   }
+   if(decision==='conflict')fail('IDEMPOTENCY_CONFLICT','BAU request ID payload differs.',409);
+   if(decision!=='reserved')holdCutover();
+  }
+  return this.store.transact(async(draft,claimWrite)=>{
+   const prepared=prepare(draft);
+   if('replay' in prepared)return prepared.replay;
+   if(cutover){
+    if(!claimWrite)holdCutover();
+    await claimWrite();
+   }
+   return prepared.apply();
+  },cutover?intent:undefined);
  }
  private sign(body:string){return createHmac('sha256',this.secret).update(body).digest('base64url');}
  private parseToken(token:string):PreviewToken {
@@ -130,35 +161,39 @@ export class BauService {
  }
  async saveSchedule(actorId:string,requestId:string,definition:unknown,now=new Date().toISOString()):Promise<{id:string;version:number}> {
   const id=rid(requestId),hash=checksum(definition);
-  return this.store.transact(async draft=>{
+  return this.command<{id:string;version:number}>(actorId,id,hash,draft=>{
    const parsed=validateSchedule(draft.state,definition,actorId),actor=activeActor(draft.state,actorId);
    if(!manager(draft.state,actorId,parsed.teamId))fail('FORBIDDEN','Only Team PM or Workspace Admin can manage BAU schedules.',403);
    const identity=key(actorId,id),previous=draft.ledger.receipts[identity];
-   if(previous){if(previous.hash!==hash)fail('IDEMPOTENCY_CONFLICT','BAU request ID payload differs.',409);return clone(previous.result as {id:string;version:number});}
-   if(draft.ledger.schedules[parsed.id])fail('CONFLICT','BAU schedule ID exists.',409);
-   const result={id:parsed.id,version:1};
-   draft.ledger.schedules[parsed.id]={...parsed,status:'DRAFT',version:1,calendarVersion:getCalendar(draft.state).version,
-     segments:[{effectiveFrom:parsed.rule.anchor,rule:clone(parsed.rule),dueRule:clone(parsed.dueRule),task:clone(parsed.task),version:1}],
-     createdBy:actor.id,createdAt:now,updatedAt:now};
-   draft.ledger.receipts[identity]={hash,action:'SAVE',scheduleId:parsed.id,result};
-   return result;
+   if(previous){if(previous.hash!==hash)fail('IDEMPOTENCY_CONFLICT','BAU request ID payload differs.',409);return {replay:clone(previous.result as {id:string;version:number})};}
+   return {apply:()=>{
+    if(draft.ledger.schedules[parsed.id])fail('CONFLICT','BAU schedule ID exists.',409);
+    const result={id:parsed.id,version:1};
+    draft.ledger.schedules[parsed.id]={...parsed,status:'DRAFT',version:1,calendarVersion:getCalendar(draft.state).version,
+      segments:[{effectiveFrom:parsed.rule.anchor,rule:clone(parsed.rule),dueRule:clone(parsed.dueRule),task:clone(parsed.task),version:1}],
+      createdBy:actor.id,createdAt:now,updatedAt:now};
+    draft.ledger.receipts[identity]={hash,action:'SAVE',scheduleId:parsed.id,result};
+    return result;
+   }};
   });
  }
  async setStatus(actorId:string,requestId:string,scheduleId:string,version:number,status:BauStatus,now=new Date().toISOString()):Promise<{id:string;version:number}> {
   const id=rid(requestId),sched=identifier(scheduleId);
   if(!['ACTIVE','PAUSED','ARCHIVED'].includes(status)||!Number.isSafeInteger(version)||version<1)fail('VALIDATION','Invalid BAU state transition.');
   const hash=checksum({sched,version,status});
-  return this.store.transact(async draft=>{
+  return this.command<{id:string;version:number}>(actorId,id,hash,draft=>{
    const source=draft.ledger.schedules[sched];
    if(!source)fail('NOT_FOUND','Recurring schedule not found.',404);
    if(!manager(draft.state,actorId,source.teamId))fail('FORBIDDEN','BAU management forbidden.',403);
    const identity=key(actorId,id),previous=draft.ledger.receipts[identity];
-   if(previous){if(previous.hash!==hash)fail('IDEMPOTENCY_CONFLICT','BAU request ID payload differs.',409);return clone(previous.result as {id:string;version:number});}
-   if(source.version!==version||source.status==='ARCHIVED')fail('CONFLICT','Recurring schedule was changed.',409);
-   const result={id:sched,version:version+1};
-   draft.ledger.schedules[sched]={...source,status,version:result.version,updatedAt:now};
-   draft.ledger.receipts[identity]={hash,action:'STATE',scheduleId:sched,result};
-   return result;
+   if(previous){if(previous.hash!==hash)fail('IDEMPOTENCY_CONFLICT','BAU request ID payload differs.',409);return {replay:clone(previous.result as {id:string;version:number})};}
+   return {apply:()=>{
+    if(source.version!==version||source.status==='ARCHIVED')fail('CONFLICT','Recurring schedule was changed.',409);
+    const result={id:sched,version:version+1};
+    draft.ledger.schedules[sched]={...source,status,version:result.version,updatedAt:now};
+    draft.ledger.receipts[identity]={hash,action:'STATE',scheduleId:sched,result};
+    return result;
+   }};
   });
  }
  private async editSchedule(
@@ -168,22 +203,24 @@ export class BauService {
   const request=rid(requestId),sched=identifier(scheduleId);
   if(!Number.isSafeInteger(version)||version<1)fail('VALIDATION','Invalid schedule version.');
   const hash=checksum({action,sched,version,payload});
-  return this.store.transact(async draft=>{
+  return this.command<{id:string;version:number}>(actorId,request,hash,draft=>{
    const source=draft.ledger.schedules[sched];
    if(!source)fail('NOT_FOUND','Recurring schedule not found.',404);
    if(!manager(draft.state,actorId,source.teamId))fail('FORBIDDEN','Only Team PM or Workspace Admin may change recurring work.',403);
    const identity=key(actorId,request),previous=draft.ledger.receipts[identity];
    if(previous){
     if(previous.hash!==hash||previous.action!==action)fail('IDEMPOTENCY_CONFLICT','BAU request ID payload differs.',409);
-    return clone(previous.result as {id:string;version:number});
+    return {replay:clone(previous.result as {id:string;version:number})};
    }
-   if(source.version!==version||source.status==='ARCHIVED')fail('CONFLICT','Recurring schedule was changed or archived.',409);
-   edit(draft,source);
-   source.version=version+1;source.updatedAt=now;
-   source.calendarVersion=getCalendar(draft.state).version;
-   const result={id:sched,version:source.version};
-   draft.ledger.receipts[identity]={hash,action,scheduleId:sched,result};
-   return result;
+   return {apply:()=>{
+    if(source.version!==version||source.status==='ARCHIVED')fail('CONFLICT','Recurring schedule was changed or archived.',409);
+    edit(draft,source);
+    source.version=version+1;source.updatedAt=now;
+    source.calendarVersion=getCalendar(draft.state).version;
+    const result={id:sched,version:source.version};
+    draft.ledger.receipts[identity]={hash,action,scheduleId:sched,result};
+    return result;
+   }};
   });
  }
  async overrideThis(
@@ -354,10 +391,10 @@ export class BauService {
  }
  async receipt(actorId:string,requestId:string):Promise<unknown> {
   const request=rid(requestId);
-  return this.store.read(draft=>{
+  const receipt=await this.store.read(draft=>{
    activeActor(draft.state,actorId);
    const saved=draft.ledger.receipts[key(actorId,request)];
-   if(!saved)fail('NOT_FOUND','BAU request receipt not found.',404);
+   if(!saved)return undefined;
    const schedule=draft.ledger.schedules[saved.scheduleId];
    if(!schedule||!visible(draft.state,actorId,schedule.teamId))fail('FORBIDDEN','BAU receipt outside current Team.',403);
    if(saved.action==='CONFIRM'){
@@ -367,6 +404,9 @@ export class BauService {
    }
    return {action:saved.action,scheduleId:saved.scheduleId,result:saved.result};
   });
+  if(receipt)return receipt;
+  if(await this.store.cutover?.missingOutcomeHeld('bau',actorId,request))holdCutover();
+  return fail('NOT_FOUND','BAU request receipt not found.',404);
  }
  async preview(actorId:string,scheduleId:string,window:{start:string;endExclusive:string},now=new Date().toISOString(),page:BauOccurrencePageOptions={}):Promise<BauPreview> {
   const sched=identifier(scheduleId);
@@ -393,7 +433,7 @@ export class BauService {
   if(new Set(selected).size!==selected.length)fail('VALIDATION','Duplicate selected BAU occurrence.');
   const catchUpReason=c.catchUpReason===undefined?'':text(c.catchUpReason,'catch-up reason',2000,true);
   const rawToken=this.parseToken(c.previewToken as string),hash=checksum({scheduleId,version,selected,catchUpReason});
-  return this.store.transact(async draft=>{
+  return this.command<BauGeneratedOccurrence[]>(actorId,ridValue,hash,draft=>{
    const source=draft.ledger.schedules[scheduleId];
    if(!source)fail('NOT_FOUND','Recurring schedule not found.',404);
    confirmAllowed(draft.state,actorId,source);
@@ -403,47 +443,49 @@ export class BauService {
     const result=existing.result as BauGeneratedOccurrence[];
     if(!Array.isArray(result))fail('STATE_DATA','Invalid generated occurrence receipt.',503);
     for(const occurrence of result)requireGeneratedTaskRead(draft.state,actorId,occurrence);
-    return clone(result);
+    return {replay:clone(result)};
    }
-   if(source.status!=='ACTIVE'||source.version!==version)fail('CONFLICT','BAU schedule is not active/current.',409);
-   const cal=getCalendar(draft.state),date=bangkokDay(now);
-   if(rawToken.actorId!==actorId||rawToken.scope!==this.store.scope||rawToken.scheduleId!==scheduleId||
-     rawToken.version!==source.version||rawToken.calendarVersion!==cal.version||
-     !Number.isFinite(rawToken.exp)||rawToken.exp<Date.parse(now))fail('TOKEN_EXPIRED','Refresh the BAU preview.',409);
-   // Confirm the exact nominal slots using the same versioned segments and overrides as Preview.
-   const fresh=previewBauSchedule(draft,source,rawToken.window,date,rawToken.page);
-   const available=new Map(fresh.items.map(item=>[item.originalRecurrenceId,item]));
-   let state=draft.state;
-   const output:BauGeneratedOccurrence[]=[];
-   for(const keyOfCycle of selected){
-    if(!rawToken.keys.includes(keyOfCycle))fail('TOKEN_INVALID','Selected occurrence not in preview.',400);
-    const row=available.get(keyOfCycle);
-    if(!row||row.status==='FUTURE')fail('FUTURE','Cannot generate before occurrence start.',409);
-    if(row.status==='SKIPPED')fail('SKIPPED','A skipped occurrence cannot generate a Task.',409);
-    if(row.status==='BLOCKED')fail('CONFLICT','This occurrence is not eligible for confirmation.',409);
-    confirmAllowed(state,actorId,source,row.task);
-    if(row.status==='OVERDUE_UNCREATED'){
-     if(!catchUpReason)fail('VALIDATION','Overdue catch-up requires a reason.');
-     if(!manager(state,actorId,source.teamId))fail('FORBIDDEN','Only a Team PM or Workspace Admin may confirm overdue catch-up.',403);
+   return {apply:()=>{
+    if(source.status!=='ACTIVE'||source.version!==version)fail('CONFLICT','BAU schedule is not active/current.',409);
+    const cal=getCalendar(draft.state),date=bangkokDay(now);
+    if(rawToken.actorId!==actorId||rawToken.scope!==this.store.scope||rawToken.scheduleId!==scheduleId||
+      rawToken.version!==source.version||rawToken.calendarVersion!==cal.version||
+      !Number.isFinite(rawToken.exp)||rawToken.exp<Date.parse(now))fail('TOKEN_EXPIRED','Refresh the BAU preview.',409);
+    // Confirm the exact nominal slots using the same versioned segments and overrides as Preview.
+    const fresh=previewBauSchedule(draft,source,rawToken.window,date,rawToken.page);
+    const available=new Map(fresh.items.map(item=>[item.originalRecurrenceId,item]));
+    let state=draft.state;
+    const output:BauGeneratedOccurrence[]=[];
+    for(const keyOfCycle of selected){
+     if(!rawToken.keys.includes(keyOfCycle))fail('TOKEN_INVALID','Selected occurrence not in preview.',400);
+     const row=available.get(keyOfCycle);
+     if(!row||row.status==='FUTURE')fail('FUTURE','Cannot generate before occurrence start.',409);
+     if(row.status==='SKIPPED')fail('SKIPPED','A skipped occurrence cannot generate a Task.',409);
+     if(row.status==='BLOCKED')fail('CONFLICT','This occurrence is not eligible for confirmation.',409);
+     confirmAllowed(state,actorId,source,row.task);
+     if(row.status==='OVERDUE_UNCREATED'){
+      if(!catchUpReason)fail('VALIDATION','Overdue catch-up requires a reason.');
+      if(!manager(state,actorId,source.teamId))fail('FORBIDDEN','Only a Team PM or Workspace Admin may confirm overdue catch-up.',403);
+     }
+     const compound=key(scheduleId,keyOfCycle),prior=draft.ledger.occurrences[compound];
+     if(prior){
+      requireGeneratedTaskRead(state,actorId,prior);
+      output.push(clone(prior));continue;
+     }
+     validateSchedule(state,bauDefinition(source,row.task),actorId);
+     const taskFields={...row.task,plannedStartDate:row.startDate,dueDate:row.dueDate,workType:'BAU' as const};
+     const innerRequest='bau_'+checksum([scheduleId,keyOfCycle]).slice(0,38);
+     const applied=applyCommand(state,actorId,{requestId:innerRequest,command:{type:'CREATE_TASK',fields:taskFields}},now);
+     state=applied.state;
+     const occurrence:BauGeneratedOccurrence={scheduleId,originalRecurrenceId:keyOfCycle,
+       taskId:applied.result.id,dueDate:row.dueDate,createdBy:actorId,createdAt:now,calendarVersion:cal.version};
+     draft.ledger.occurrences[compound]=occurrence;
+     output.push(clone(occurrence));
     }
-    const compound=key(scheduleId,keyOfCycle),prior=draft.ledger.occurrences[compound];
-    if(prior){
-     requireGeneratedTaskRead(state,actorId,prior);
-     output.push(clone(prior));continue;
-    }
-    validateSchedule(state,bauDefinition(source,row.task),actorId);
-    const taskFields={...row.task,plannedStartDate:row.startDate,dueDate:row.dueDate,workType:'BAU' as const};
-    const innerRequest='bau_'+checksum([scheduleId,keyOfCycle]).slice(0,38);
-    const applied=applyCommand(state,actorId,{requestId:innerRequest,command:{type:'CREATE_TASK',fields:taskFields}},now);
-    state=applied.state;
-    const occurrence:BauGeneratedOccurrence={scheduleId,originalRecurrenceId:keyOfCycle,
-      taskId:applied.result.id,dueDate:row.dueDate,createdBy:actorId,createdAt:now,calendarVersion:cal.version};
-    draft.ledger.occurrences[compound]=occurrence;
-    output.push(clone(occurrence));
-   }
-   draft.state=state;
-   draft.ledger.receipts[identity]={hash,action:'CONFIRM',scheduleId,result:clone(output)};
-   return output;
+    draft.state=state;
+    draft.ledger.receipts[identity]={hash,action:'CONFIRM',scheduleId,result:clone(output)};
+    return output;
+   }};
   });
  }
 }

@@ -8,17 +8,19 @@ function databaseUrl(value:string,vercel:boolean):string {
  const url=new URL(value);if(!url.hostname.endsWith('.pooler.supabase.com'))fail('CONFIG','Vercel requires a Supabase Supavisor pooler host.',503);
  url.port='6543';const normalized=url.toString();validateControlUrl(normalized,true);return normalized;
 }
-function assertSeparateKpiIngress(kpi:string,ingress:string) {
- const [writer,admitter]=[new URL(kpi),new URL(ingress)];
- let writerLogin:string,ingressLogin:string;
- try{[writerLogin,ingressLogin]=[writer.username,admitter.username].map(value=>decodeURIComponent(value));}
- catch{fail('CONFIG','KPI cutover login encoding is invalid.',503);}
- const pooler=writer.hostname.endsWith('.pooler.supabase.com');
- const tenant=(login:string)=>login.split('.').slice(1).join('.');
- if(writer.hostname!==admitter.hostname||(writer.port||'5432')!==(admitter.port||'5432')||
-  writer.pathname==='/'||!writer.pathname||writer.pathname!==admitter.pathname||writerLogin===ingressLogin||
-  (pooler&&(!tenant(writerLogin)||tenant(writerLogin)!==tenant(ingressLogin)||writerLogin.split('.')[0]===ingressLogin.split('.')[0]))) {
-  fail('CONFIG','KPI cutover ingress must use a distinct login on the same database and project.',503);
+function assertSeparateCutoverLogins(ingress:string,kpi:string,workspace:string) {
+ const urls=[ingress,kpi,workspace].map(value=>new URL(value));
+ const [admitter]=urls,pooler=admitter.hostname.endsWith('.pooler.supabase.com');
+ let usernames:string[];
+ try{usernames=urls.map(url=>decodeURIComponent(url.username));}
+ catch{fail('CONFIG','Write cutover login encoding is invalid.',503);}
+ const identities=pooler?usernames.map(login=>login.split('.')):usernames.map(login=>[login]);
+ const project=(identity:string[])=>identity.slice(1).join('.');
+ if(!admitter.pathname||admitter.pathname==='/'||
+  urls.some(url=>url.hostname!==admitter.hostname||(url.port||'5432')!==(admitter.port||'5432')||url.pathname!==admitter.pathname)||
+  identities.some(identity=>!identity[0]||(pooler&&(!project(identity)||project(identity)!==project(identities[0]))))||
+  new Set(identities.map(identity=>identity[0])).size!==urls.length) {
+  fail('CONFIG','Write cutover requires distinct ingress, KPI and Workspace logins on the same database and project.',503);
  }
 }
 export function loadConfig(args=process.argv.slice(2),env:Record<string,string|undefined>=process.env):Config{
@@ -55,7 +57,7 @@ export function loadConfig(args=process.argv.slice(2),env:Record<string,string|u
   config.kpiUrl=databaseUrl(kpiUrl,vercel);
   if(ingress!==undefined){
    config.kpiCutoverIngressUrl=databaseUrl(ingress,vercel);
-   assertSeparateKpiIngress(config.kpiUrl,config.kpiCutoverIngressUrl);
+   assertSeparateCutoverLogins(config.kpiCutoverIngressUrl,config.kpiUrl,config.controlUrl);
   }
  }
  config.workspaceId=createHash('sha256').update(`${mode}:${mode==='demo'?config.demoPath:config.workspaceScopeId}`).digest('hex');

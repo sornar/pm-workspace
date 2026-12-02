@@ -2,7 +2,7 @@ import {Pool,type PoolClient} from 'pg';
 import {DomainError,fail} from '../src/domain/validation.ts';
 import {supabaseTls} from './supabase-tls.ts';
 
-export type KpiWriteLane='classic'|'period';
+export type KpiWriteLane='classic'|'period'|'workspace'|'bau';
 export interface KpiWriteIntent {
  lane:KpiWriteLane;
  actorId:string;
@@ -54,7 +54,7 @@ export class PostgresWriteCutover implements WriteCutover {
 
 export function postgresWriteCutover(url:string,scope:string):(writer:Pool)=>WriteCutover {
  const pool=new Pool({connectionString:url,ssl:supabaseTls(),max:1,idleTimeoutMillis:1000,
-  connectionTimeoutMillis:10000,query_timeout:15000,statement_timeout:12000,application_name:'pm-kpi-cutover-ingress'});
+  connectionTimeoutMillis:10000,query_timeout:15000,statement_timeout:12000,application_name:'pm-cutover-ingress'});
  pool.on('error',()=>{});
  return writer=>new PostgresWriteCutover(pool,writer,scope);
 }

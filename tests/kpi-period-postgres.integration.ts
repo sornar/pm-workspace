@@ -40,7 +40,7 @@ test('KPI cutover: native Classic and Period commits, legacy replay and fenced r
  const db=await postgresFixture();
  const scope='test-scope',actor={id:'pm',name:'PM',role:'PM'},syntheticUrl='postgresql://fixture:fixture@fixture.supabase.co/postgres';
  const addedRoles:string[]=[],pools:Pool[]=[];
- const newLogin=async(capability:'pm_cutover_ingress'|'pm_kpi_server')=>{
+ const newLogin=async(capability:'pm_cutover_ingress'|'pm_kpi_server'|'pm_workspace_writer')=>{
   const login='pm_cutover_test_'+randomBytes(6).toString('hex'),password=randomBytes(24).toString('hex');
   await db.admin.query(`create role ${login} login password '${password}' nosuperuser nocreatedb nocreaterole inherit nobypassrls`);
   addedRoles.push(login);
@@ -64,13 +64,15 @@ test('KPI cutover: native Classic and Period commits, legacy replay and fenced r
   const admission=await newLogin('pm_cutover_ingress');
   const fallbackIngress=await newLogin('pm_cutover_ingress');
   const fallbackWriter=await newLogin('pm_kpi_server');
+  const currentWorkspace=await newLogin('pm_workspace_writer');
+  const fallbackWorkspace=await newLogin('pm_workspace_writer');
   const control=new PostgresWriteCutover(admission.pool,db.pool,scope);
   const guarded=new PostgresKpiStore(syntheticUrl,scope,db.pool,control);
   const classicService=new KpiService(guarded),periodService=new KpiPeriodService(guarded.periodStore());
   await assert.rejects(periodService.execute(actor.id,create('compatibility-claim'),at,'sub-pm'),held);
   assert.deepEqual(await classicService.execute(actor,classic),historical);
   await close();
-  assert.equal((await db.admin.query('select count(*)::int as count from pm_cutover.inherited_hold where released_at is null')).rows[0].count,2);
+  assert.equal((await db.admin.query('select count(*)::int as count from pm_cutover.inherited_hold where released_at is null')).rows[0].count,4);
   await assert.rejects(db.admin.query("update public.teams set team_name=team_name where team_id='MASTER_ORDER_ALLOCATION'"),{code:'55000'});
   await assert.rejects(db.admin.query('truncate pm_workspace.kpi_audit'),{code:'55000'});
   await assert.rejects(legacy.transaction(tx=>tx.put([{...draft,id:777}])),{code:'55000'});
@@ -79,14 +81,16 @@ test('KPI cutover: native Classic and Period commits, legacy replay and fenced r
 
   const currentLogin=new URL(db.runtimeUrl).username;
   await register(currentLogin,'kpi','synthetic-current');await register(admission.login,'ingress','synthetic-current');
+  await register(currentWorkspace.login,'workspace','synthetic-current');
   await register(fallbackWriter.login,'kpi','synthetic-fallback');await register(fallbackIngress.login,'ingress','synthetic-fallback');
+  await register(fallbackWorkspace.login,'workspace','synthetic-fallback');
   await assert.rejects(register(currentLogin,'kpi','synthetic-borrowed-login'),{code:'23505'});
   const ownerMember=await newLogin('pm_kpi_server');
   const {rows:[ownerRow]}=await db.admin.query("select tableowner from pg_tables where schemaname='public' and tablename='kpis'");
   await db.admin.query('select format(\'grant %I to %I\',$1::name,$2::name) as grant_sql',[ownerRow.tableowner,ownerMember.login])
    .then(({rows:[script]})=>db.admin.query(script.grant_sql));
   await assert.rejects(register(ownerMember.login,'kpi','synthetic-table-owner-member'),{code:'55000'});
-  for(const lane of ['classic','period']) await db.admin.query("select pm_cutover.resolve_inherited_hold('*',$1,'synthetic prior cohort independently empty')",[lane]);
+  for(const lane of ['classic','period','workspace','bau']) await db.admin.query("select pm_cutover.resolve_inherited_hold('*',$1,'synthetic prior cohort independently empty')",[lane]);
   await open('synthetic-current');
 
   const freshClassic={requestId:'classic-cutover-new',command:{type:'save',rows:[{...draft,id:223}],expected:{223:null}}};
