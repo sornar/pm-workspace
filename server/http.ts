@@ -122,7 +122,7 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
     if(req.headers.origin||req.headers['sec-fetch-site']==='cross-site')fail('FORBIDDEN','Internal automation endpoint does not accept browser-origin requests.',403);
     const expected=config.cronSecret??'';if(!expected||!sameSecret(req.headers.authorization,`Bearer ${expected}`))fail('UNAUTHENTICATED','Automation scheduler authority is invalid.',401);
     if(!services.automationRuntime)fail('CONFIG','Automation runtime is not configured.',503);
-    const run=await services.automationRuntime.tick();json(res,200,{run});return true;
+    const run=await services.automationRuntime.tick(undefined,{secret:config.secret,requestId});json(res,200,{run});return true;
    }
    if(path==='/api/internal/provisioning/google-groups/sync'&&(method==='GET'||method==='POST')){
     strictQuery(url,[],'Invalid query parameter.');
@@ -130,7 +130,7 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
     const expected=config.cronSecret??'';if(!expected||!sameSecret(req.headers.authorization,`Bearer ${expected}`))fail('UNAUTHENTICATED','Provisioning scheduler authority is invalid.',401);
     const state=await repository.read();if(state.provisioning?.mode!=='GOOGLE_GROUP'){json(res,200,{skipped:true,reason:'GOOGLE_GROUP_NOT_AUTHORITATIVE'});return true;}
     if(!services.googleGroups)fail('CONFIG','Google Group provisioning runtime is not configured.',503);
-    const run=await services.googleGroups.sync();json(res,200,{run});return true;
+    const run=await services.googleGroups.sync({secret:config.secret,requestId});json(res,200,{run});return true;
    }
    if(path.startsWith('/api/scim/v2/')){
     if(req.headers.origin||req.headers['sec-fetch-site']==='cross-site')fail('FORBIDDEN','SCIM endpoints do not accept browser-origin requests.',403);

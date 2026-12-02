@@ -3,7 +3,8 @@ import {Pool,type PoolClient} from 'pg';
 import {DomainError,fail} from '../src/domain/validation.ts';
 import {supabaseTls} from './supabase-tls.ts';
 
-export type InternalWriteLane='auth'|'scim'|'limiter';
+export type InternalWriteLane='auth'|'scim'|'limiter'|'google_groups'|'automation';
+export interface InternalJobContext {secret:string;requestId:string;}
 export type KpiWriteLane='classic'|'period'|'workspace'|'bau'|InternalWriteLane;
 export interface KpiWriteIntent {
  lane:KpiWriteLane;
@@ -23,7 +24,7 @@ export function holdCutover():never {
 }
 
 export function isInternalWriteLane(lane:KpiWriteLane):lane is InternalWriteLane {
- return lane==='auth'||lane==='scim'||lane==='limiter';
+ return lane==='auth'||lane==='scim'||lane==='limiter'||lane==='google_groups'||lane==='automation';
 }
 
 // These server-generated phases intentionally have no caller retry key or identity data.

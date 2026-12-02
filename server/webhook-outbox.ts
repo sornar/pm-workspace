@@ -5,13 +5,14 @@ import {DomainError} from '../src/domain/validation.ts';
 import type {Repository} from './store.ts';
 import {decryptIntegrationSecret,signWebhook} from './integration-secrets.ts';
 import {assertWebhookPayloadSize,resolvePublicWebhookTarget,WEBHOOK_REDIRECT_MODE,WEBHOOK_TIMEOUT_MS,type DnsAddress,type DnsResolver} from './webhook-security.ts';
+import {holdCutover,type KpiWriteIntent} from './write-cutover.ts';
 
 export interface WebhookTransportRequest {url:URL;address:DnsAddress;body:string;headers:Record<string,string>;timeoutMs:number;}
 export interface WebhookTransportResponse {status:number;retryAfter:string|null;}
 export type WebhookTransport=(request:WebhookTransportRequest)=>Promise<WebhookTransportResponse>;
 export interface WebhookDeliverySummary {claimed:number;delivered:number;retried:number;dead:number;}
 export interface WebhookOutboxOptions {resolver?:DnsResolver;transport?:WebhookTransport;batchSize?:number;leaseMs?:number;}
-export interface WebhookOutboxDelivery {deliverDue(now?:string):Promise<WebhookDeliverySummary>;}
+export interface WebhookOutboxDelivery {deliverDue(now?:string,parent?:KpiWriteIntent):Promise<WebhookDeliverySummary>;}
 
 const RETRY_DELAYS_MS=[60_000,5*60_000,30*60_000,2*60*60_000] as const;
 const TERMINAL_SECURITY_CODES=new Set(['VALIDATION','WEBHOOK_IP_LITERAL','WEBHOOK_PRIVATE_ADDRESS','WEBHOOK_REDIRECT','PAYLOAD_TOO_LARGE']);
@@ -76,7 +77,9 @@ export function createWebhookOutboxDelivery(repository:Repository,encryptionKey:
    return finalize(claimed,now,{kind:terminal?'dead':'retry',status:null,code:code==='WEBHOOK_TIMEOUT'?'WEBHOOK_TIMEOUT':code,retryAfter:null});
   }
  };
- return {deliverDue:async(now=new Date().toISOString())=>{
+ return {deliverDue:async(now=new Date().toISOString(),parent)=>{
+  // Durable child admission and an egress fence are required before guarded sends.
+  if(repository.cutover||parent)holdCutover();
   if(!Number.isFinite(Date.parse(now)))throw new Error('Invalid webhook delivery timestamp.');
   const claimToken=randomUUID(),leaseExpiresAt=addMs(now,leaseMs);
   const claimed=await repository.transact(state=>{

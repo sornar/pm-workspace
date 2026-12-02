@@ -4,10 +4,12 @@ import {emptyAutomationState} from '../src/domain/automation-model.ts';
 import {evaluateAutomation,type AutomationMatch} from '../src/domain/automation-evaluator.ts';
 import type {State} from '../src/domain/model.ts';
 import {actorScope,can,workspaceAdmin} from '../src/domain/access.ts';
+import {DomainError} from '../src/domain/validation.ts';
 import type {Repository} from './store.ts';
 import type {WebhookOutboxDelivery} from './webhook-outbox.ts';
+import {holdCutover,reserveInternalWrite,type InternalJobContext} from './write-cutover.ts';
 
-export interface AutomationRuntime {tick(now?:string):Promise<AutomationRun>;}
+export interface AutomationRuntime {tick(now?:string,context?:InternalJobContext):Promise<AutomationRun>;}
 
 const id=(prefix:string)=>`${prefix}_${randomUUID()}`;
 const occurrenceIdentity=(ruleId:string,subjectKey:string,conditionKey:string)=>`${ruleId}\0${subjectKey}\0${conditionKey}`;
@@ -24,7 +26,10 @@ function recipients(state:State,ruleTeamId:string|null,match:AutomationMatch,eff
 }
 
 export function createAutomationRuntime(repository:Repository,workspaceId:string,delivery?:WebhookOutboxDelivery):AutomationRuntime{
- return {tick:async(now=new Date().toISOString())=>{
+ return {tick:async(now=new Date().toISOString(),context)=>{
+  const cutover=repository.cutover;
+  if(cutover&&!context)holdCutover();
+  const intent=context?await reserveInternalWrite(cutover,context.secret,'automation','tick',context.requestId):undefined;
   const run=await repository.transact(state=>{
    const next=structuredClone(state),automation:AutomationState=next.automation??emptyAutomationState();next.automation=automation;
    const matches=evaluateAutomation(next,automation.rules,now),live=new Set(matches.map(match=>occurrenceIdentity(match.ruleId,match.subjectKey,match.conditionKey)));
@@ -50,10 +55,17 @@ export function createAutomationRuntime(repository:Repository,workspaceId:string
      }
     });
    }
-   const result:AutomationRun={id:id('run'),startedAt:now,finishedAt:now,rulesEvaluated:automation.rules.filter(rule=>rule.enabled&&!rule.deletedAt).length,subjectsMatched:matches.length,occurrencesCreated,notificationsCreated,outboxCreated,resolved,status:'COMPLETED',errorCode:null};automation.runs.push(result);
+   const result:AutomationRun={id:intent&&context?`run_${context.requestId}`:id('run'),startedAt:now,finishedAt:now,rulesEvaluated:automation.rules.filter(rule=>rule.enabled&&!rule.deletedAt).length,subjectsMatched:matches.length,occurrencesCreated,notificationsCreated,outboxCreated,resolved,status:'COMPLETED',errorCode:null};automation.runs.push(result);
    return {state:next,result};
-  });
-  if(delivery)await delivery.deliverDue(now);
+  },intent);
+  if(delivery){
+   try{
+    if(intent)await delivery.deliverDue(now,intent);
+    else await delivery.deliverDue(now);
+   }catch(error){
+    if(!intent||!(error instanceof DomainError)||error.code!=='WRITE_CUTOVER_HELD')throw error;
+   }
+  }
   return run;
  }};
 }

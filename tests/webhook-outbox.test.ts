@@ -5,6 +5,7 @@ import {createWebhookOutboxDelivery,type WebhookTransport} from '../server/webho
 import {encryptIntegrationSecret} from '../server/integration-secrets.ts';
 import type {DnsResolver} from '../server/webhook-security.ts';
 import {MemoryStore,Repository} from '../server/store.ts';
+import type {KpiWriteIntent,WriteCutover} from '../server/write-cutover.ts';
 import {emptyAutomationState} from '../src/domain/automation-model.ts';
 import {fixture} from './fixtures.ts';
 
@@ -34,6 +35,32 @@ test('due webhook delivery pins a validated public address, signs the exact body
  assert.deepEqual(result,{claimed:1,delivered:1,retried:0,dead:0});assert.equal(row.status,'DELIVERED');assert.equal(row.attempts,1);assert.equal(row.deliveredAt,NOW);assert.equal(row.leaseToken,null);
  assert.equal(seen[0].address,'93.184.216.34');assert.equal(seen[0].headers['content-type'],'application/json');assert.equal(seen[0].headers['x-pm-timestamp'],NOW);
  const expected='sha256='+createHmac('sha256','shared-secret').update(`${NOW}.${seen[0].body}`,'utf8').digest('hex');assert.equal(seen[0].headers['x-pm-signature'],expected);
+});
+
+test('Guarded outbox holds before starting any lease, DNS lookup, or transport',async()=>{
+ const initial=stateWithOutbox();
+ const cutover:WriteCutover={
+  reserve:async()=>{assert.fail('Outbox must not claim a stub reservation');},
+  missingOutcomeHeld:async()=>true,
+ };
+ class MeasuredStore extends MemoryStore {
+  reads=0;
+  override async load(){this.reads++;return super.load();}
+ }
+ let dns=0,sends=0;
+ const options={resolver:async()=>{dns++;return resolvePublic('hooks.example.com');},
+  transport:async()=>{sends++;return {status:204,retryAfter:null};}};
+ const guarded=Object.assign(new MeasuredStore(initial),{cutover});
+ const guard=createWebhookOutboxDelivery(new Repository(guarded),KEY,options);
+ const compatibility=new MeasuredStore(initial);
+ const legacy=createWebhookOutboxDelivery(new Repository(compatibility),KEY,options);
+ const parent:KpiWriteIntent={lane:'automation',actorId:'opaque',requestId:'fixture.tick',digest:'e'.repeat(64)};
+ const held={code:'WRITE_CUTOVER_HELD',status:503};
+ await assert.rejects(()=>guard.deliverDue(NOW),held);
+ await assert.rejects(()=>guard.deliverDue(NOW,parent),held);
+ await assert.rejects(()=>legacy.deliverDue(NOW,parent),held);
+ assert.deepEqual([guarded.reads,compatibility.reads,dns,sends],[0,0,0,0]);
+ assert.deepEqual(await guarded.load(),initial);
 });
 
 test('retryable failures follow +1m, +5m, +30m, +2h then dead-letter on attempt five',async()=>{

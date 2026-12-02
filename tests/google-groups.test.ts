@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {MemoryStore,Repository} from '../server/store.ts';
 import {GoogleGroupsProvisioner,type GoogleGroupDirectory,type GoogleGroupMemberPage} from '../server/google-groups.ts';
+import type {CutoverAdmission,KpiWriteIntent,WriteCutover} from '../server/write-cutover.ts';
 import {emptyAccessState} from '../src/domain/access.ts';
 import {emptyProvisioningState} from '../src/domain/provisioning.ts';
 import {fixture,NOW} from './fixtures.ts';
 import type {State} from '../src/domain/model.ts';
+import {DomainError} from '../src/domain/validation.ts';
 
 class FakeDirectory implements GoogleGroupDirectory {
  calls:Array<{groupKey:string;pageToken:string|undefined;pageSize:number}>=[];
@@ -29,6 +31,106 @@ function googleState():State{
  ]};
  return state;
 }
+
+class GoogleSyncStore extends MemoryStore {
+ readonly admissions:KpiWriteIntent[]=[];
+ readonly writes:KpiWriteIntent[]=[];
+ decision:CutoverAdmission='reserved';
+ readonly cutover:WriteCutover={
+  reserve:async intent=>{this.admissions.push(intent);return this.decision;},
+  missingOutcomeHeld:async()=>true,
+ };
+ async withWriter<T>(work:()=>Promise<T>){return work();}
+ async save(before:State,after:State,intent?:KpiWriteIntent){
+  if(intent)this.writes.push(intent);
+  await super.save(before,after);
+ }
+ async changeState(change:(draft:State)=>void){
+  const before=await this.load(),after=structuredClone(before);change(after);
+  await super.save(before,after);
+ }
+}
+const context={secret:'synthetic-google-groups-cutover-secret',requestId:'google-cutover-fixture-01'};
+
+test('guarded Google Groups preflights mode and reserves once before any paginated Directory read',async()=>{
+ const store=new GoogleSyncStore(googleState()),fake=new FakeDirectory();
+ fake.pages.set('team-a@example.com',[{members:[]},{members:[{email:'alice@gmail.com',type:'USER'}]}]);
+ const directory:GoogleGroupDirectory={listMembers:async(...args)=>{
+  assert.equal(store.admissions.at(-1)?.requestId,context.requestId+'.sync');
+  assert.equal(store.writes.length,0);
+  return fake.listMembers(...args);
+ }};
+ const service=new GoogleGroupsProvisioner(new Repository(store),directory);
+ await assert.rejects(service.sync(),{code:'WRITE_CUTOVER_HELD'});
+ await assert.rejects(new GoogleGroupsProvisioner(new Repository(store),directory,{maxGroups:1}).sync(context),{code:'CONFIG'});
+ await store.changeState(state=>{state.provisioning!.mode='SCIM';});
+ await assert.rejects(service.sync(context),{code:'FORBIDDEN'});
+ assert.equal(store.admissions.length,0);assert.equal(fake.calls.length,0);
+ await store.changeState(state=>{state.provisioning!.mode='GOOGLE_GROUP';});
+ store.decision='held';await assert.rejects(service.sync(context),{code:'WRITE_CUTOVER_HELD'});
+ assert.equal(fake.calls.length,0);assert.equal(store.writes.length,0);
+ store.decision='reserved';
+ assert.deepEqual(await service.sync(context),{groups:2,members:1,assignments:1});
+ assert.equal(fake.calls.length,3);assert.equal(store.admissions.length,2);
+ assert.deepEqual(store.writes,store.admissions.slice(1));
+ assert.equal(store.writes[0].lane,'google_groups');
+ assert.equal(JSON.stringify(store.writes[0]).includes('alice@gmail.com'),false);
+ assert.equal(JSON.stringify(store.writes[0]).includes('team-a@example.com'),false);
+ assert.equal((await store.load()).access?.teamMemberships[0]?.memberId,'alice');
+});
+
+test('guarded Google Groups discards a full Directory result when authority, mapping or member inputs change',async()=>{
+ const changes:Record<string,{apply:(state:State)=>void;code:string}>={
+  'mode switch':{apply:state=>{state.provisioning!.mode='MANUAL';},code:'FORBIDDEN'},
+  'mode round trip':{apply:state=>{state.provisioning!.version+=2;},code:'CONFLICT'},
+  'mapping edit':{apply:state=>{state.provisioning!.groupMappings![0].role='TEAM_PM';},code:'CONFLICT'},
+  'matched member edit':{apply:state=>{state.members.find(row=>row.id==='alice')!.version++;},code:'CONFLICT'},
+  'member identity rebind':{apply:state=>{state.members.find(row=>row.id==='alice')!.googleSub='new-synthetic-subject';},code:'CONFLICT'},
+  'newly eligible member':{apply:state=>{state.members.find(row=>row.id==='bob')!.active=true;},code:'CONFLICT'},
+  'newer sync':{apply:state=>{state.provisioning!.assignments.push({externalId:'newer-synthetic-assignment',memberId:'alice',teamId:'MASTER_ORDER_ALLOCATION',role:'TEAM_MEMBER',source:'GOOGLE_GROUP'});},code:'CONFLICT'},
+ };
+ for(const [scenario,{apply,code}] of Object.entries(changes)){
+  const state=googleState();state.members.find(row=>row.id==='bob')!.active=false;
+  const store=new GoogleSyncStore(state),fake=new FakeDirectory();
+  fake.pages.set('team-a@example.com',[{members:[{email:'alice@gmail.com'}]},{members:[{email:'bob@gmail.com'}]}]);
+  const directory:GoogleGroupDirectory={listMembers:async(...args)=>{
+   const page=await fake.listMembers(...args);
+   if(args[1]==='1')await store.changeState(apply);
+   return page;
+  }};
+  await assert.rejects(new GoogleGroupsProvisioner(new Repository(store),directory).sync(context),{code},scenario);
+  const expected=structuredClone(state);apply(expected);
+  assert.equal(fake.calls.length,3,scenario);
+  assert.equal(store.admissions.length,1,scenario);
+  assert.deepEqual(store.writes,[],scenario);
+  assert.deepEqual(await store.load(),expected,scenario);
+ }
+});
+
+test('guarded Google Groups rejects only a failed read-only Directory phase and preserves its original error',async()=>{
+ const initial=googleState(),store=new GoogleSyncStore(initial),fake=new FakeDirectory();
+ const upstream=new DomainError('UPSTREAM','Synthetic second-page failure',503);
+ const writer=new DomainError('WRITE_CUTOVER_HELD','Synthetic ambiguous writer result',503);
+ const rejected:KpiWriteIntent[]=[];
+ store.cutover.reject=async intent=>{rejected.push(intent);throw Error('Synthetic acknowledgement loss for ledger rejection');};
+ fake.pages.set('team-a@example.com',[{members:[{email:'alice@gmail.com'}]},{members:[]}]);
+ const directory:GoogleGroupDirectory={listMembers:async(...args)=>{
+  if(args[1]==='1')throw upstream;
+  return fake.listMembers(...args);
+ }};
+ await assert.rejects(new GoogleGroupsProvisioner(new Repository(store),directory).sync(context),error=>error===upstream);
+ assert.deepEqual(rejected,store.admissions);
+ assert.equal(store.writes.length,0);
+ assert.deepEqual(await store.load(),initial);
+
+ const writerStore=new GoogleSyncStore(initial);
+ writerStore.cutover.reject=async intent=>{rejected.push(intent);};
+ writerStore.withWriter=async()=>{throw writer;};
+ await assert.rejects(new GoogleGroupsProvisioner(new Repository(writerStore),fake).sync(context),error=>error===writer);
+ assert.equal(writerStore.admissions.length,1);
+ assert.equal(rejected.length,1);
+ assert.deepEqual(await writerStore.load(),initial);
+});
 
 test('Google Group sync queries only explicit configured mappings and grants no access for unknown users/groups',async()=>{
  const directory=new FakeDirectory();
