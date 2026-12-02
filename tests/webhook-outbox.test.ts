@@ -5,7 +5,8 @@ import {createWebhookOutboxDelivery,type WebhookTransport} from '../server/webho
 import {encryptIntegrationSecret} from '../server/integration-secrets.ts';
 import type {DnsResolver} from '../server/webhook-security.ts';
 import {MemoryStore,Repository} from '../server/store.ts';
-import type {KpiWriteIntent,WriteCutover} from '../server/write-cutover.ts';
+import type {GuardedOutbox,GuardedOutboxLease,OutboxFinish} from '../server/guarded-outbox.ts';
+import {holdCutover,type KpiWriteIntent,type WriteCutover} from '../server/write-cutover.ts';
 import {emptyAutomationState} from '../src/domain/automation-model.ts';
 import {fixture} from './fixtures.ts';
 
@@ -61,6 +62,75 @@ test('Guarded outbox holds before starting any lease, DNS lookup, or transport',
  await assert.rejects(()=>legacy.deliverDue(NOW,parent),held);
  assert.deepEqual([guarded.reads,compatibility.reads,dns,sends],[0,0,0,0]);
  assert.deepEqual(await guarded.load(),initial);
+});
+
+const parent:KpiWriteIntent={lane:'automation',actorId:'opaque',requestId:'fixture.tick',digest:'e'.repeat(64)};
+
+function controlledFixture(count:number){
+ const state=stateWithOutbox(count),control:WriteCutover={
+  reserve:async()=>assert.fail('Outbox must use its distinct admission adapter'),
+  missingOutcomeHeld:async()=>true,
+ };
+ const repo=new Repository(Object.assign(new MemoryStore(state),{cutover:control}));
+ const leases:GuardedOutboxLease[]=state.automation!.outbox.map((row,index)=>({eventId:`evt_${index}`,row,
+  endpoint:state.automation!.endpoints[0],leaseToken:`lease_${index}`}));
+ return {repo,leases};
+}
+
+test('Guarded handoff preserves the signed event body and isolates held and uncertain attempts',async()=>{
+ const {repo,leases}=controlledFixture(5),started:string[]=[],sent:string[]=[],finished:Array<[string,string,OutboxFinish]>=[];
+ const expectedBodies=new Map(leases.map(lease=>[lease.eventId,JSON.stringify(lease.row.payload)]));
+ const guarded:GuardedOutbox={
+  lease:async(admission,ttl)=>{assert.equal(admission,parent);assert.equal(ttl,12_000);return leases.shift()??null;},
+  async handoff<T>(lease:GuardedOutboxLease,begin:()=>Promise<T>){
+   if(lease.eventId==='evt_0')holdCutover();
+   started.push(lease.eventId);
+   const completion=begin().then<PromiseSettledResult<T>,PromiseSettledResult<T>>(
+    value=>({status:'fulfilled',value}),reason=>({status:'rejected',reason}));
+   return {dispatchId:`dispatch_${lease.eventId}`,completion};
+  },
+  finish:async(eventId,permit,outcome)=>{finished.push([eventId,permit,outcome]);return outcome.kind;},
+ };
+ const worker=createWebhookOutboxDelivery(repo,KEY,{resolver:resolvePublic,guarded,batchSize:4,leaseMs:12_000,transport:async request=>{
+  const {id}=JSON.parse(request.body) as {id:string};
+  assert.ok(started.includes(id));sent.push(id);
+  assert.equal(request.body,expectedBodies.get(id));
+  assert.equal(request.headers['x-pm-timestamp'],NOW);
+  assert.equal(request.headers['x-pm-signature'],'sha256='+createHmac('sha256','shared-secret').update(`${NOW}.${request.body}`).digest('hex'));
+  assert.equal(request.address.address,'93.184.216.34');
+  if(id==='evt_2')return {status:429,retryAfter:'600'};
+  if(id==='evt_3')throw Object.assign(new Error('Synthetic receiver accepted then dropped its response'),{code:'PRIVATE_ENDPOINT_DETAIL'});
+  return {status:204,retryAfter:null};
+ }});
+ await assert.rejects(()=>worker.deliverDue(NOW),{code:'WRITE_CUTOVER_HELD',status:503});
+ assert.deepEqual(await worker.deliverDue(NOW,parent),{claimed:4,delivered:1,retried:0,dead:0});
+ assert.deepEqual(sent.sort(),['evt_1','evt_2','evt_3']);
+ assert.deepEqual(leases.map(lease=>lease.eventId),['evt_4']);
+ assert.deepEqual(finished.sort(([a],[b])=>a.localeCompare(b)),[
+  ['evt_1','dispatch_evt_1',{kind:'delivered',status:204,code:null,retryAt:null}],
+  ['evt_2','dispatch_evt_2',{kind:'unknown',status:429,code:'HTTP_429',retryAt:null}],
+  ['evt_3','dispatch_evt_3',{kind:'unknown',status:null,code:'WEBHOOK_TRANSPORT',retryAt:null}],
+ ]);
+});
+
+test('Guarded pre-send failures use the lease and existing backoff without starting transport',async()=>{
+ const {repo,leases}=controlledFixture(3),finished:Array<[string,string,OutboxFinish]>=[];
+ leases[0].row.attempts=2;
+ leases[1].row.attempts=4;
+ leases[2].endpoint=null;
+ const guarded:GuardedOutbox={
+  lease:async()=>leases.shift()??null,
+  handoff:async()=>assert.fail('A preparation failure must prevent handoff'),
+  finish:async(eventId,permit,outcome)=>{finished.push([eventId,permit,outcome]);return outcome.kind;},
+ };
+ const worker=createWebhookOutboxDelivery(repo,KEY,{guarded,resolver:async()=>[],
+  transport:async()=>assert.fail('Preparation failure must not send')});
+ assert.deepEqual(await worker.deliverDue(NOW,parent),{claimed:3,delivered:0,retried:1,dead:2});
+ assert.deepEqual(finished.sort(([a],[b])=>a.localeCompare(b)),[
+  ['evt_0','lease_0',{kind:'retry',status:null,code:'WEBHOOK_DNS',retryAt:'2026-09-19T03:30:00.000Z'}],
+  ['evt_1','lease_1',{kind:'dead',status:null,code:'WEBHOOK_DNS',retryAt:null}],
+  ['evt_2','lease_2',{kind:'dead',status:null,code:'ENDPOINT_UNAVAILABLE',retryAt:null}],
+ ]);
 });
 
 test('retryable failures follow +1m, +5m, +30m, +2h then dead-letter on attempt five',async()=>{

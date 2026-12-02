@@ -19,7 +19,8 @@ async function main(){
  if(kpiStore instanceof PostgresKpiStore){await kpiStore.list(1,0);await kpiStore.teams();}
  const kpiPeriods=kpiStore instanceof PostgresKpiStore?new KpiPeriodService(kpiStore.periodStore()):undefined;
  const recurringBau=store instanceof PostgresStateStore?new BauService(store.bauStore(),cfg.secret):undefined;
- const webhookDelivery=createWebhookOutboxDelivery(repo,cfg.integrationEncryptionKey??(cfg.mode==='demo'?cfg.secret:''));
+ const webhookDelivery=createWebhookOutboxDelivery(repo,cfg.integrationEncryptionKey??(cfg.mode==='demo'?cfg.secret:''),
+  {guarded:store instanceof PostgresStateStore?store.guardedOutbox:undefined});
  const googleGroups=cfg.mode==='google'&&cfg.serviceAccountEmail&&cfg.privateKey&&cfg.googleDirectoryAdminEmail?new GoogleGroupsProvisioner(repo,createGoogleGroupDirectory({serviceAccountEmail:cfg.serviceAccountEmail,privateKey:cfg.privateKey,delegatedAdminEmail:cfg.googleDirectoryAdminEmail})):undefined;
  const api=createApiHandler(cfg,repo,undefined,kpiStore,store instanceof PostgresStateStore?store.loginLimiter:new MemoryLoginLimiter(),{readiness:createReadiness(cfg)},{automationRuntime:createAutomationRuntime(repo,cfg.workspaceId??cfg.workspaceScopeId,webhookDelivery),scim:new ScimService(repo),googleGroups,kpiPeriods,recurringBau});
  let nextHandler:((req:import('node:http').IncomingMessage,res:import('node:http').ServerResponse)=>Promise<void>)|undefined;

@@ -1,6 +1,7 @@
 import {Pool,type PoolClient} from 'pg';
 import {PostgresBauStore} from './bau-postgres.ts';
 import {PostgresLoginLimiter} from './login-limiter.ts';
+import {PostgresGuardedOutbox} from './guarded-outbox.ts';
 import type {State,Activity} from '../src/domain/model.ts';
 import type {StateStore} from './store.ts';
 import type {ActivityQuery} from './activity-query.ts';
@@ -89,11 +90,13 @@ export class PostgresStateStore implements StateStore {
  private pool:Pool;private scope:string;private active:PoolClient|null=null;private control:SupabaseControl;
  readonly cutover?:WriteCutover;
  readonly loginLimiter:PostgresLoginLimiter;
+ readonly guardedOutbox?:PostgresGuardedOutbox;
  constructor(url:string,scope:string,pool?:Pool,cutover?:WriteCutover|((writer:Pool)=>WriteCutover)){
   validateControlUrl(url);this.scope=scope;this.control=new SupabaseControl(url,scope);
   this.pool=pool??new Pool({connectionString:url,ssl:supabaseTls(),max:1,connectionTimeoutMillis:10000,idleTimeoutMillis:10000,query_timeout:20000});this.pool.on('error',()=>{});
   this.cutover=typeof cutover==='function'?cutover(this.pool):cutover;
   this.loginLimiter=new PostgresLoginLimiter(url,this.pool,this.cutover?{scope,control:this.cutover}:undefined);
+  if(this.cutover)this.guardedOutbox=new PostgresGuardedOutbox(this.pool,scope);
  }
  bauStore(){return new PostgresBauStore(this.pool,this.scope,this.cutover);}
  async close(){await this.pool.end();}
