@@ -3,7 +3,7 @@ import {postgresWriteCutover} from './write-cutover.ts';
 import {KpiPeriodService} from './kpi-period-service.ts';
 import {BauService} from './bau-service.ts';
 import {PostgresStateStore} from './postgres-state.ts';
-import {PostgresLoginLimiter,MemoryLoginLimiter} from './login-limiter.ts';
+import {MemoryLoginLimiter} from './login-limiter.ts';
 import {createServer} from 'node:http';
 import {DemoKpiStore,PostgresKpiStore} from './kpi-store.ts';
 import {loadConfig} from './config.ts';import {Repository,FileStore} from './store.ts';
@@ -21,7 +21,7 @@ async function main(){
  const recurringBau=store instanceof PostgresStateStore?new BauService(store.bauStore(),cfg.secret):undefined;
  const webhookDelivery=createWebhookOutboxDelivery(repo,cfg.integrationEncryptionKey??(cfg.mode==='demo'?cfg.secret:''));
  const googleGroups=cfg.mode==='google'&&cfg.serviceAccountEmail&&cfg.privateKey&&cfg.googleDirectoryAdminEmail?new GoogleGroupsProvisioner(repo,createGoogleGroupDirectory({serviceAccountEmail:cfg.serviceAccountEmail,privateKey:cfg.privateKey,delegatedAdminEmail:cfg.googleDirectoryAdminEmail})):undefined;
- const api=createApiHandler(cfg,repo,undefined,kpiStore,cfg.mode==='google'?new PostgresLoginLimiter(cfg.controlUrl!):new MemoryLoginLimiter(),{readiness:createReadiness(cfg)},{automationRuntime:createAutomationRuntime(repo,cfg.workspaceId??cfg.workspaceScopeId,webhookDelivery),scim:new ScimService(repo),googleGroups,kpiPeriods,recurringBau});
+ const api=createApiHandler(cfg,repo,undefined,kpiStore,store instanceof PostgresStateStore?store.loginLimiter:new MemoryLoginLimiter(),{readiness:createReadiness(cfg)},{automationRuntime:createAutomationRuntime(repo,cfg.workspaceId??cfg.workspaceScopeId,webhookDelivery),scim:new ScimService(repo),googleGroups,kpiPeriods,recurringBau});
  let nextHandler:((req:import('node:http').IncomingMessage,res:import('node:http').ServerResponse)=>Promise<void>)|undefined;
  if(!apiOnly){const {default:next}=await import('next');const app=next({dev,hostname:cfg.hostname,port:cfg.port});await app.prepare();nextHandler=app.getRequestHandler();}
  const server=createServer(async(req,res)=>{

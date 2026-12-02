@@ -1,8 +1,10 @@
+import {createHmac} from 'node:crypto';
 import {Pool,type PoolClient} from 'pg';
 import {DomainError,fail} from '../src/domain/validation.ts';
 import {supabaseTls} from './supabase-tls.ts';
 
-export type KpiWriteLane='classic'|'period'|'workspace'|'bau';
+export type InternalWriteLane='auth'|'scim'|'limiter';
+export type KpiWriteLane='classic'|'period'|'workspace'|'bau'|InternalWriteLane;
 export interface KpiWriteIntent {
  lane:KpiWriteLane;
  actorId:string;
@@ -18,6 +20,20 @@ export interface WriteCutover {
 
 export function holdCutover():never {
  fail('WRITE_CUTOVER_HELD','This write outcome is temporarily unavailable.',503);
+}
+
+export function isInternalWriteLane(lane:KpiWriteLane):lane is InternalWriteLane {
+ return lane==='auth'||lane==='scim'||lane==='limiter';
+}
+
+// These server-generated phases intentionally have no caller retry key or identity data.
+export async function reserveInternalWrite(control:WriteCutover|undefined,secret:string,lane:InternalWriteLane,phase:string,requestId:string):Promise<KpiWriteIntent|undefined> {
+ if(!control)return undefined;
+ const fingerprint=(parts:string[])=>createHmac('sha256',secret).update(JSON.stringify(parts)).digest('hex');
+ const intent={lane,actorId:fingerprint(['cutover-internal-actor',lane,phase]),requestId:requestId+'.'+phase,
+  digest:fingerprint(['cutover-internal-intent',lane,phase,requestId])};
+ if(await control.reserve(intent)!=='reserved')holdCutover();
+ return intent;
 }
 
 function argumentsFor(scope:string,intent:KpiWriteIntent) {
@@ -62,6 +78,14 @@ export function postgresWriteCutover(url:string,scope:string):(writer:Pool)=>Wri
 export async function claimCutover(client:Pick<PoolClient,'query'>,scope:string,intent:KpiWriteIntent):Promise<void> {
  try {
   await client.query('select pm_cutover.claim($1,$2,$3,$4,$5)',argumentsFor(scope,intent));
+ }catch{
+  holdCutover();
+ }
+}
+
+export async function completeInternalCutover(client:Pick<PoolClient,'query'>,scope:string,intent:KpiWriteIntent):Promise<void> {
+ try {
+  await client.query('select pm_cutover.complete_internal($1,$2,$3,$4,$5)',argumentsFor(scope,intent));
  }catch{
   holdCutover();
  }

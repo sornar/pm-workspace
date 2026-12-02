@@ -44,7 +44,7 @@ import {serveKpiAsset} from './kpi-assets.ts';
 import {DemoKpiStore,type KpiStore} from './kpi-store.ts';
 import {kpiPage} from './kpi-read.ts';
 import {KpiService,versioned} from './kpi-protocol.ts';
-import {holdCutover,type KpiWriteIntent} from './write-cutover.ts';
+import {holdCutover,reserveInternalWrite,type KpiWriteIntent} from './write-cutover.ts';
 export interface ApiConfig {workspaceId?:string;mode:'demo'|'google';vercel?:boolean;origin:string;secret:string;googleClientId:string;cronSecret?:string;cronHost?:string;integrationEncryptionKey?:string;writeCutoverHold?:boolean;}
 const SESSION='pm_session',CHALLENGE='pm_challenge';
 const legacyKpiWrites=new Set(['/api/kpi/records','/api/kpi/delete']);
@@ -134,15 +134,16 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
    }
    if(path.startsWith('/api/scim/v2/')){
     if(req.headers.origin||req.headers['sec-fetch-site']==='cross-site')fail('FORBIDDEN','SCIM endpoints do not accept browser-origin requests.',403);
+    const limiterIntent=await reserveInternalWrite(repository.cutover,config.secret,'limiter','scim',requestId);
     await loginLimiter.consume([
      loginBucket(config.secret,'scim-credential',req.headers.authorization??'missing',120),
      loginBucket(config.secret,'scim-ip',callerAddress(req,config.vercel),240),
      loginBucket(config.secret,'scim-global','requests',1000)
-    ]);
+    ],limiterIntent);
     if(!services.scim)fail('CONFIG','SCIM runtime is not configured.',503);
     const supported=['GET','POST','PATCH'];if(!supported.includes(method))fail('METHOD_NOT_ALLOWED','SCIM method is not supported.',405);
     const payload=method==='GET'?undefined:await body(req);
-    const result=await services.scim.handle({method,path:path.slice('/api/scim/v2'.length),query:url.searchParams,headers:{authorization:req.headers.authorization},body:payload});
+    const result=await services.scim.handle({method,path:path.slice('/api/scim/v2'.length),query:url.searchParams,headers:{authorization:req.headers.authorization},body:payload},{secret:config.secret,requestId});
     scimJson(res,result.status,result.body);return true;
    }
    if(method!=='GET'){
@@ -183,12 +184,15 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
     const s=session(),state=await repository.read(),member=state.members.find(m=>m.id===s.uid&&m.googleSub===s.sub);
     if(!member)fail('UNAUTHENTICATED','กรุณาเข้าสู่ระบบอีกครั้ง',401);
     const status=member.active?'authenticated':signupStatus(state,member.id);
-    if(status==='authenticated'&&!lastLoginTimes(state).has(member.id))await repository.transact(current=>{
-     const active=current.members.find(m=>m.id===s.uid&&m.googleSub===s.sub);
-     if(!active)fail('UNAUTHENTICATED','กรุณาเข้าสู่ระบบอีกครั้ง',401);
-     if(!active.active||lastLoginTimes(current).has(active.id))return {state:current,result:null};
-     return {state:recordLogin(current,active).state,result:null};
-    });
+    if(status==='authenticated'&&!lastLoginTimes(state).has(member.id)){
+     const intent=await reserveInternalWrite(repository.cutover,config.secret,'auth','first-login-audit',requestId);
+     await repository.transact(current=>{
+      const active=current.members.find(m=>m.id===s.uid&&m.googleSub===s.sub);
+      if(!active)fail('UNAUTHENTICATED','กรุณาเข้าสู่ระบบอีกครั้ง',401);
+      if(!active.active||lastLoginTimes(current).has(active.id))return {state:current,result:null};
+      return {state:recordLogin(current,active).state,result:null};
+     },intent);
+    }
     json(res,200,{status:status==='pending'||status==='authenticated'?status:'rejected',csrf:s.csrf,expiresAt:s.exp});return true;
    }
    if(path==='/api/bootstrap'&&method==='GET'){
@@ -351,16 +355,22 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
     const id=identifier(b.memberId);const member=await repository.transact(state=>recordLogin(state,activeActor(state,id)));loggedIn(member);return true;
    }
    if(path==='/api/auth/google'&&method==='POST'){
-    if(config.mode!=='google')fail('NOT_FOUND','ไม่พบ endpoint',404);const nonce=loginNonce();await loginLimiter.consume([loginBucket(config.secret,'challenge',nonce,10),loginBucket(config.secret,'ip',callerAddress(req,config.vercel),60),loginBucket(config.secret,'global','login',600)]);const b=record(await body(req));
+    if(config.mode!=='google')fail('NOT_FOUND','ไม่พบ endpoint',404);
+    const nonce=loginNonce();
+    const preVerification=await reserveInternalWrite(repository.cutover,config.secret,'limiter','google-before-verification',requestId);
+    await loginLimiter.consume([loginBucket(config.secret,'challenge',nonce,10),loginBucket(config.secret,'ip',callerAddress(req,config.vercel),60),loginBucket(config.secret,'global','login',600)],preVerification);
+    const b=record(await body(req));
     if(Object.keys(b).some(k=>!['credential','intent'].includes(k))||(b.intent!==undefined&&b.intent!=='signin'&&b.intent!=='signup'))fail('VALIDATION','ข้อมูลไม่ถูกต้อง');
     const identity=await verifyIdentity(text(b.credential,'Google credential',16384));
     if(!sameSecret(identity.nonce,nonce))fail('UNAUTHENTICATED','nonce ของบัญชีไม่ตรงกับคำขอเข้าสู่ระบบ',401);
-    await loginLimiter.consume([loginBucket(config.secret,'account',identity.sub,30)]);
+    const accountLimiter=await reserveInternalWrite(repository.cutover,config.secret,'limiter','google-verified-account',requestId);
+    await loginLimiter.consume([loginBucket(config.secret,'account',identity.sub,30)],accountLimiter);
+    const intent=await reserveInternalWrite(repository.cutover,config.secret,'auth','google-state',requestId);
     const result=await repository.transact(state=>{
      const outcome=authenticateGoogle(state,identity,b.intent==='signup'?'signup':'signin');
      if(outcome.result.status==='authenticated')return {state:recordLogin(outcome.state,outcome.result.member).state,result:outcome.result};
      return outcome;
-    });
+    },intent);
     if(result.status==='authenticated')loggedIn(result.member);
     else{
      const applicant=result.status==='pending'?(await repository.read()).members.find(m=>m.googleSub===identity.sub):undefined;

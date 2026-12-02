@@ -3,7 +3,7 @@ import {postgresWriteCutover} from './write-cutover.ts';
 import {KpiPeriodService} from './kpi-period-service.ts';
 import {BauService} from './bau-service.ts';
 import {PostgresStateStore} from './postgres-state.ts';
-import {PostgresLoginLimiter,MemoryLoginLimiter} from './login-limiter.ts';
+import {MemoryLoginLimiter} from './login-limiter.ts';
 import {loadConfig} from './config.ts';
 import {Repository,FileStore} from './store.ts';
 import {DemoKpiStore,PostgresKpiStore} from './kpi-store.ts';
@@ -24,5 +24,5 @@ export async function createRuntime(){
  const recurringBau=store instanceof PostgresStateStore?new BauService(store.bauStore(),cfg.secret):undefined;
  const webhookDelivery=createWebhookOutboxDelivery(repo,cfg.integrationEncryptionKey??(cfg.mode==='demo'?cfg.secret:''));
  const googleGroups=cfg.mode==='google'&&cfg.serviceAccountEmail&&cfg.privateKey&&cfg.googleDirectoryAdminEmail?new GoogleGroupsProvisioner(repo,createGoogleGroupDirectory({serviceAccountEmail:cfg.serviceAccountEmail,privateKey:cfg.privateKey,delegatedAdminEmail:cfg.googleDirectoryAdminEmail})):undefined;
- return createApiHandler(cfg,repo,undefined,kpis,cfg.mode==='google'?new PostgresLoginLimiter(cfg.controlUrl!):new MemoryLoginLimiter(),{readiness:createReadiness(cfg)},{automationRuntime:createAutomationRuntime(repo,cfg.workspaceId??cfg.workspaceScopeId,webhookDelivery),scim:new ScimService(repo),googleGroups,kpiPeriods,recurringBau});
+ return createApiHandler(cfg,repo,undefined,kpis,store instanceof PostgresStateStore?store.loginLimiter:new MemoryLoginLimiter(),{readiness:createReadiness(cfg)},{automationRuntime:createAutomationRuntime(repo,cfg.workspaceId??cfg.workspaceScopeId,webhookDelivery),scim:new ScimService(repo),googleGroups,kpiPeriods,recurringBau});
 }

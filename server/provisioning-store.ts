@@ -39,7 +39,7 @@ export async function writeProvisioningState(client:ProvisioningConnection,scope
  if(JSON.stringify(before)===JSON.stringify(after))return;
  if(after.version<before.version)fail('STATE_DATA','Provisioning state version cannot move backwards.',503);
  if(after.version>0&&JSON.stringify([before.mode,before.version,before.updatedAt,before.updatedBy,before.scimTokenHashes??[]])!==JSON.stringify([after.mode,after.version,after.updatedAt,after.updatedBy,after.scimTokenHashes??[]])){
-  await client.query('insert into pm_workspace.pm_provisioning_config(scope,mode,version,updated_at,updated_by,scim_token_hashes) values($1,$2,$3,$4,$5,$6) on conflict(scope) do update set mode=excluded.mode,version=excluded.version,updated_at=excluded.updated_at,updated_by=excluded.updated_by,scim_token_hashes=excluded.scim_token_hashes',[scope,after.mode,after.version,after.updatedAt,after.updatedBy,after.scimTokenHashes??[]]);
+  await client.query('insert into pm_workspace.pm_provisioning_config(scope,mode,version,updated_at,updated_by,scim_token_hashes) values($1,$2,$3,$4,$5,$6) on conflict(scope) do update set mode=excluded.mode,version=excluded.version,updated_at=excluded.updated_at,updated_by=excluded.updated_by,scim_token_hashes=excluded.scim_token_hashes',[scope,after.mode,after.version,after.updatedAt,after.updatedBy,JSON.stringify(after.scimTokenHashes??[])]);
  }
  const previousAssignments=new Map(before.assignments.map(row=>[row.source+'\0'+row.externalId,row]));
  const nextAssignments=new Map(after.assignments.map(row=>[row.source+'\0'+row.externalId,row]));
@@ -49,7 +49,7 @@ export async function writeProvisioningState(client:ProvisioningConnection,scope
  const previousDeprovisions=new Map(before.deprovisions.map(row=>[row.id,row]));
  const nextDeprovisions=new Map(after.deprovisions.map(row=>[row.id,row]));
  for(const id of previousDeprovisions.keys())if(!nextDeprovisions.has(id))fail('STATE_DATA','Permanent deprovision request deletion is not supported.',503);
- for(const [id,row] of nextDeprovisions)if(JSON.stringify(previousDeprovisions.get(id))!==JSON.stringify(row))await client.query('insert into pm_workspace.pm_deprovision_requests(scope,id,member_id,source,desired_active,status,blockers,version,created_at,updated_at) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict(scope,id) do update set desired_active=excluded.desired_active,status=excluded.status,blockers=excluded.blockers,version=excluded.version,updated_at=excluded.updated_at',[scope,row.id,row.memberId,row.source,row.desiredActive,row.status,row.blockers,row.version,row.createdAt,row.updatedAt]);
+ for(const [id,row] of nextDeprovisions)if(JSON.stringify(previousDeprovisions.get(id))!==JSON.stringify(row))await client.query('insert into pm_workspace.pm_deprovision_requests(scope,id,member_id,source,desired_active,status,blockers,version,created_at,updated_at) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict(scope,id) do update set desired_active=excluded.desired_active,status=excluded.status,blockers=excluded.blockers,version=excluded.version,updated_at=excluded.updated_at',[scope,row.id,row.memberId,row.source,row.desiredActive,row.status,JSON.stringify(row.blockers),row.version,row.createdAt,row.updatedAt]);
  const previousUsers=new Map((before.users??[]).map(row=>[row.source+':'+row.externalId,row]));
  const nextUsers=new Map((after.users??[]).map(row=>[row.source+':'+row.externalId,row]));
  for(const key of previousUsers.keys())if(!nextUsers.has(key))fail('STATE_DATA','Permanent provisioning user deletion is not supported.',503);

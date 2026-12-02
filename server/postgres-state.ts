@@ -1,5 +1,6 @@
 import {Pool,type PoolClient} from 'pg';
 import {PostgresBauStore} from './bau-postgres.ts';
+import {PostgresLoginLimiter} from './login-limiter.ts';
 import type {State,Activity} from '../src/domain/model.ts';
 import type {StateStore} from './store.ts';
 import type {ActivityQuery} from './activity-query.ts';
@@ -38,7 +39,7 @@ import {fail} from '../src/domain/validation.ts';
 import {authenticationOnlyChange} from './maintenance-auth.ts';
 import {supabaseTls} from './supabase-tls.ts';
 import {SupabaseControl,archiveEvents,validateControlUrl} from './supabase-control.ts';
-import {claimCutover,holdCutover,noteCutoverRejection,type KpiWriteIntent,type WriteCutover} from './write-cutover.ts';
+import {claimCutover,completeInternalCutover,holdCutover,isInternalWriteLane,noteCutoverRejection,type KpiWriteIntent,type WriteCutover} from './write-cutover.ts';
 import type {Client} from 'pg';
 type Connection=Pick<Client,'query'>;
 const quote=(value:string)=>'"'+value+'"';
@@ -87,10 +88,12 @@ export async function writePmAudit(client:Connection,scope:string,events:Activit
 export class PostgresStateStore implements StateStore {
  private pool:Pool;private scope:string;private active:PoolClient|null=null;private control:SupabaseControl;
  readonly cutover?:WriteCutover;
+ readonly loginLimiter:PostgresLoginLimiter;
  constructor(url:string,scope:string,pool?:Pool,cutover?:WriteCutover|((writer:Pool)=>WriteCutover)){
   validateControlUrl(url);this.scope=scope;this.control=new SupabaseControl(url,scope);
   this.pool=pool??new Pool({connectionString:url,ssl:supabaseTls(),max:1,connectionTimeoutMillis:10000,idleTimeoutMillis:10000,query_timeout:20000});this.pool.on('error',()=>{});
   this.cutover=typeof cutover==='function'?cutover(this.pool):cutover;
+  this.loginLimiter=new PostgresLoginLimiter(url,this.pool,this.cutover?{scope,control:this.cutover}:undefined);
  }
  bauStore(){return new PostgresBauStore(this.pool,this.scope,this.cutover);}
  async close(){await this.pool.end();}
@@ -156,11 +159,15 @@ export class PostgresStateStore implements StateStore {
  }
  async withWriter<T>(work:()=>Promise<T>,cutoverIntent?:KpiWriteIntent):Promise<T>{
   const client=await this.pool.connect().catch(error=>{if(cutoverIntent)holdCutover();throw error;});
+  const internalIntent=cutoverIntent&&isInternalWriteLane(cutoverIntent.lane)?cutoverIntent:undefined;
   let commitStarted=false,discard=false,rejection:unknown;
   try{
    await client.query('begin');await client.query("set local lock_timeout='5s'");await client.query("set local statement_timeout='20s'");
    const lock=await client.query('select pg_try_advisory_xact_lock(hashtextextended($1,0)) as acquired',['pm_workspace:'+this.scope]);if(!lock.rows[0].acquired)fail('WRITER_BUSY','Another request is saving. Retry the same request.',503);
-   this.active=client;const result=await work();commitStarted=true;
+   if(internalIntent)await claimCutover(client,this.scope,internalIntent);
+   this.active=client;const result=await work();
+   if(internalIntent)await completeInternalCutover(client,this.scope,internalIntent);
+   commitStarted=true;
    const commit=await client.query('commit');
    if(cutoverIntent&&commit.command!=='COMMIT')holdCutover();
    return result;
@@ -179,8 +186,8 @@ export class PostgresStateStore implements StateStore {
   const client=this.active;if(!client)fail('WRITER_REQUIRED','Saving requires a database transaction.',503);
   const gate=await client.query("select body from pm_workspace.kpi_documents where kind='system' and id='writes'");if(!gate.rowCount||gate.rows[0].body.readOnly&&!authenticationOnlyChange(before,after))fail('READ_ONLY','Workspace is read-only for maintenance.',503);
   if(cutoverIntent){
-   if(!this.cutover||cutoverIntent.lane!=='workspace')holdCutover();
-   await claimCutover(client,this.scope,cutoverIntent);
+   if(!this.cutover||(cutoverIntent.lane!=='workspace'&&!isInternalWriteLane(cutoverIntent.lane)))holdCutover();
+   if(cutoverIntent.lane==='workspace')await claimCutover(client,this.scope,cutoverIntent);
   }
   await writePmState(client,this.scope,before,after);
   const known=new Set(before.activity.map(e=>e.id));await writePmAudit(client,this.scope,after.activity.filter(e=>!known.has(e.id)));

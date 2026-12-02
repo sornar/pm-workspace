@@ -5,6 +5,7 @@ import type {AddressInfo} from 'node:net';
 import {MemoryStore,Repository} from '../server/store.ts';
 import {createApiHandler} from '../server/http.ts';
 import {ScimService,hashScimToken} from '../server/scim.ts';
+import type {CutoverAdmission,KpiWriteIntent,WriteCutover} from '../server/write-cutover.ts';
 import {emptyProvisioningState} from '../src/domain/provisioning.ts';
 import {emptyAccessState} from '../src/domain/access.ts';
 import {fixture,member,task,NOW} from './fixtures.ts';
@@ -28,6 +29,24 @@ function scimState():State{
 const userPayload=(externalId='ext-alice',userName='ext.alice@example.com')=>({
  schemas:['urn:ietf:params:scim:schemas:core:2.0:User'],externalId,userName,displayName:'External Alice',active:true
 });
+
+class ScimAdmissionStore extends MemoryStore {
+ readonly admissions:KpiWriteIntent[]=[];
+ readonly writes:KpiWriteIntent[]=[];
+ decision:(intent:KpiWriteIntent)=>CutoverAdmission|Promise<CutoverAdmission>=()=> 'reserved';
+ readonly cutover:WriteCutover={
+  reserve:async intent=>{this.admissions.push(intent);return this.decision(intent);},
+  missingOutcomeHeld:async()=>true,
+ };
+ async withWriter<T>(work:()=>Promise<T>):Promise<T>{return work();}
+ async save(before:State,after:State,intent?:KpiWriteIntent):Promise<void>{
+  if(intent)this.writes.push(intent);
+  await super.save(before,after);
+ }
+}
+const context=(requestId:string)=>({secret:'synthetic-scim-cutover-test-secret',requestId});
+const requestBase={query:new URLSearchParams(),headers:bearer};
+const patchBody=(Operations:unknown[])=>({schemas:['urn:ietf:params:scim:api:messages:2.0:PatchOp'],Operations});
 
 test('SCIM bearer authentication uses stored hashes and never accepts missing/raw mismatches',async()=>{
  const repo=new Repository(new MemoryStore(scimState())),service=new ScimService(repo);
@@ -68,12 +87,70 @@ test('SCIM deactivation records blocked desired state without reassigning busine
  const state=scimState();state.members.push(member('scim-blocked'));state.members.find(row=>row.id==='scim-blocked')!.email='blocked@example.com';
  state.tasks.push(task('open-scim','scim-blocked',{status:'IN_PROGRESS'}));
  state.provisioning!.users=[{externalId:'ext-blocked',memberId:'scim-blocked',userName:'blocked@example.com',displayName:'Blocked',source:'SCIM',active:true,version:1,createdAt:NOW,updatedAt:NOW}];
- const repo=new Repository(new MemoryStore(state)),service=new ScimService(repo);
- const blocked=await service.handle({method:'PATCH',path:'/Users/scim-blocked',query:new URLSearchParams(),headers:bearer,body:{schemas:['urn:ietf:params:scim:api:messages:2.0:PatchOp'],Operations:[{op:'replace',path:'active',value:false}]}});
+ const store=new ScimAdmissionStore(state),repo=new Repository(store),service=new ScimService(repo);
+ const blocked=await service.handle({method:'PATCH',path:'/Users/scim-blocked',...requestBase,body:patchBody([{op:'replace',path:'active',value:false}])},context('scim-blocked-01'));
  assert.equal(blocked.status,409);const after=await repo.read();assert.equal(after.members.find(row=>row.id==='scim-blocked')?.active,true);assert.equal(after.tasks.find(row=>row.id==='open-scim')?.ownerId,'scim-blocked');assert.equal(after.provisioning?.deprovisions.at(-1)?.status,'BLOCKED');
+ assert.deepEqual(store.writes,store.admissions);assert.equal(store.writes[0].lane,'scim');
  after.tasks.find(row=>row.id==='open-scim')!.status='DONE';const clearRepo=new Repository(new MemoryStore(after)),clearService=new ScimService(clearRepo);
  const completed=await clearService.handle({method:'PATCH',path:'/Users/scim-blocked',query:new URLSearchParams(),headers:bearer,body:{schemas:['urn:ietf:params:scim:api:messages:2.0:PatchOp'],Operations:[{op:'replace',path:'active',value:false}]}});
  assert.equal(completed.status,200);const final=await clearRepo.read();assert.equal(final.members.find(row=>row.id==='scim-blocked')?.active,false);assert.equal(final.tasks.find(row=>row.id==='open-scim')?.ownerId,'scim-blocked');assert.equal(final.provisioning?.deprovisions.at(-1)?.status,'COMPLETED');
+});
+
+test('SCIM holds a preflight-authorized write at admission and keeps reads and invalid requests out of the mutation lane',async()=>{
+ const store=new ScimAdmissionStore(scimState()),service=new ScimService(new Repository(store));
+ const command={method:'POST',path:'/Users',...requestBase,body:userPayload()};
+ assert.equal((await service.handle({...command,method:'GET'},context('read-only'))).status,200);
+ assert.equal((await service.handle({...command,headers:{authorization:'Bearer wrong'}},context('bad-auth'))).status,401);
+ assert.equal((await service.handle({...command,method:'DELETE'},context('bad-method'))).status,405);
+ assert.equal((await service.handle({...command,body:null},context('bad-body'))).status,400);
+ assert.equal(store.admissions.length,0);
+ await assert.rejects(service.handle(command),{code:'WRITE_CUTOVER_HELD'});
+ store.decision=()=> 'held';
+ await assert.rejects(service.handle(command,context('held-01')),{code:'WRITE_CUTOVER_HELD'});
+ assert.deepEqual(store.writes,[]);
+ assert.equal((await store.load()).provisioning?.users?.length,0);
+ const [intent]=store.admissions;
+ assert.equal(intent.lane,'scim');assert.match(intent.requestId,/^held-01\./);
+ assert.match(intent.actorId,/^[0-9a-f]{64}$/);assert.match(intent.digest,/^[0-9a-f]{64}$/);
+ for(const sensitive of [TOKEN,hashScimToken(TOKEN),command.body.externalId,command.body.userName])assert.equal(JSON.stringify(intent).includes(sensitive),false);
+});
+
+test('SCIM rechecks mode and the same bearer in the writer snapshot after admission',async()=>{
+ for(const change of ['rotate-token','switch-mode'] as const){
+  const store=new ScimAdmissionStore(scimState()),service=new ScimService(new Repository(store));
+  store.decision=async()=>{
+   const before=await store.load(),after=structuredClone(before);
+   if(change==='rotate-token')after.provisioning!.scimTokenHashes=[hashScimToken('synthetic-new-token')];
+   else after.provisioning!.mode='MANUAL';
+   await store.save(before,after);
+   return 'reserved' as const;
+  };
+  const response=await service.handle({method:'POST',path:'/Users',...requestBase,body:userPayload()},context(change));
+  assert.equal(response.status,change==='rotate-token'?401:403);
+  assert.equal(store.admissions.length,1);assert.deepEqual(store.writes,[]);
+  assert.equal((await store.load()).provisioning?.users?.length,0);
+ }
+});
+
+test('SCIM Group PATCH applies member operations to the writer snapshot across a concurrent admission', {timeout:2000},async()=>{
+ const store=new ScimAdmissionStore(scimState()),service=new ScimService(new Repository(store));
+ const create=(externalId:string)=>service.handle({method:'POST',path:'/Users',...requestBase,body:userPayload(externalId,`${externalId}@example.com`)},context(externalId));
+ const first=await create('ext-first'),second=await create('ext-second');
+ assert.equal(first.status,201);assert.equal(second.status,201);
+ let release!:()=>void,signal!:()=>void;
+ const next=new Promise<void>(resolve=>{release=resolve;}),started=new Promise<void>(resolve=>{signal=resolve;});
+ store.decision=async intent=>{
+  if(intent.requestId.startsWith('group-first.')){signal();await next;}
+  return 'reserved' as const;
+ };
+ const add=(id:string,requestId:string)=>service.handle({method:'PATCH',path:'/Groups/map-team-a',...requestBase,
+  body:patchBody([{op:'add',path:'members',value:[{value:id}]}])},context(requestId));
+ const pending=add(first.body.id,'group-first');
+ try{await started;assert.equal((await add(second.body.id,'group-second')).status,200);}
+ finally{release();}
+ const response=await pending;
+ assert.equal(response.status,200);
+ assert.deepEqual(response.body.members.map((row:{value:string})=>row.value),[first.body.id,second.body.id].sort());
 });
 
 test('SCIM HTTP routes use bearer authority without browser cookies or CSRF and reject browser-origin use',async()=>{
