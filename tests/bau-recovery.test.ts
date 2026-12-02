@@ -99,6 +99,74 @@ test('BA1 definite first denial clears only its own journal; denial after uncert
  uncertain=true;await assert.rejects(writer.write(envelope(),'csrf'));uncertain=false;
  await assert.rejects(writer.check());await assert.rejects(writer.retry('csrf'));assert.ok(writer.pending());
 });
+test('BAU checks a rejection signal without POST and clears only after exact POST confirmation',async()=>{
+ const rejected=new ApiError(409,'WRITE_CUTOVER_REJECTED','Original request was not committed.','not_committed');
+ const data=storage(),otherKey=bauRecoveryKey('workspace','bob'),sent:BauEnvelope[]=[];
+ data.values.set(otherKey,JSON.stringify(envelope('another-actor-request')));
+ const writer=createBauRecovery({storage:data,key,lock:mutex(),owns:()=>true,
+  send:async(input,csrf)=>{
+   sent.push(input);assert.equal(csrf,'csrf');
+   if(sent.length===1)throw new ApiError(0,'NETWORK','Lost reply.','unknown');
+   throw rejected;
+  },
+  outcome:async requestId=>{assert.equal(requestId,envelope().requestId);throw rejected;}});
+ await assert.rejects(writer.write(envelope(),'csrf'));
+ await assert.rejects(writer.check(),/explicit retry/);
+ assert.deepEqual(sent,[envelope()]);assert.deepEqual(writer.pending(),envelope());
+ await assert.rejects(writer.retry('csrf'),error=>error===rejected);
+ assert.deepEqual(sent,[envelope(),envelope()]);assert.equal(writer.pending(),null);assert.ok(data.getItem(otherKey));
+});
+
+test('BAU recovery only clears a terminal marker with exact status, code, outcome and live ownership',async()=>{
+ const terminal=()=>new ApiError(409,'WRITE_CUTOVER_REJECTED','Original request was not committed.','not_committed');
+ for(const [marker,scopeChanges] of [
+  [new ApiError(403,'WRITE_CUTOVER_REJECTED','Denied.','not_committed'),false],
+  [new ApiError(409,'CONFLICT','Denied.','not_committed'),false],
+  [new ApiError(409,'WRITE_CUTOVER_REJECTED','Unknown.','unknown'),false],
+  [terminal(),true],
+ ] as const){
+  const data=storage();let owns=true,sends=0;
+  data.values.set(key,JSON.stringify(envelope()));
+  const writer=createBauRecovery({storage:data,key,lock:mutex(),owns:()=>owns,
+   send:async()=>{sends++;throw Error('The original outcome should stop the retry.');},
+   outcome:async()=>{if(scopeChanges)owns=false;throw marker;}});
+  await assert.rejects(writer.retry('csrf'),error=>error===marker);
+  assert.equal(sends,0);assert.equal(data.getItem(key),JSON.stringify(envelope()));
+ }
+ const data=storage(),marker=terminal();data.values.set(key,JSON.stringify(envelope()));
+ const writer=createBauRecovery({storage:data,key,lock:mutex(),owns:()=>true,
+  outcome:async()=>({status:'unfinished'}),send:async input=>{assert.deepEqual(input,envelope());throw marker;}});
+ await assert.rejects(writer.retry('csrf'),error=>error===marker);
+ assert.equal(writer.pending(),null);
+});
+
+test('BAU same-ID digest mismatch and a changed journal both retain pending recovery',async()=>{
+ const marker=new ApiError(409,'WRITE_CUTOVER_REJECTED','Original request was not committed.','not_committed');
+ const changed=parseBauEnvelope({...envelope(),command:{...envelope().command,status:'ACTIVE'}});
+ const serialized=JSON.stringify(changed);
+ for(const phase of ['digest','during-get','during-post'] as const){
+  const data=storage(),sent:BauEnvelope[]=[];data.values.set(key,phase==='digest'?serialized:JSON.stringify(envelope()));
+  const writer=createBauRecovery({storage:data,key,lock:mutex(),owns:()=>true,
+   outcome:async()=>{if(phase==='during-get')data.values.set(key,serialized);throw marker;},
+   send:async input=>{
+    sent.push(input);
+    if(phase==='digest')throw new ApiError(409,'IDEMPOTENCY_CONFLICT','Different command with same ID');
+    data.values.set(key,serialized);throw marker;
+   }});
+  await assert.rejects(writer.retry('csrf'));
+  assert.deepEqual(sent,phase==='digest'?[changed]:phase==='during-get'?[]:[envelope()]);
+  assert.deepEqual(writer.pending(),changed);
+ }
+});
+
+test('BAU verifies native success from the confirming POST without dispatching twice',async()=>{
+ const data=storage();data.values.set(key,JSON.stringify(envelope()));let sends=0;
+ const writer=createBauRecovery({storage:data,key,lock:mutex(),owns:()=>true,
+  outcome:async()=>{throw new ApiError(409,'WRITE_CUTOVER_REJECTED','Original request was not committed.','not_committed');},
+  send:async input=>{assert.deepEqual(input,envelope());sends++;return result;}});
+ assert.deepEqual(await writer.retry('csrf'),result);
+ assert.equal(sends,1);assert.equal(writer.pending(),null);
+});
 test('BA1 actor/workspace changes block queued dispatch and retain a response for its original owner',async()=>{
  assert.notEqual(key,bauRecoveryKey('workspace','bob'));assert.notEqual(key,bauRecoveryKey('other','alice'));
  for(const phase of ['queued','response'] as const){

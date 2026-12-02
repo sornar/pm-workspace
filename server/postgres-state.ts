@@ -154,7 +154,22 @@ export class PostgresStateStore implements StateStore {
  private async readOverview(scope:ActorScope,query:OverviewQuery,now:Date):Promise<OverviewPage>{
   const client=await this.pool.connect();try{await client.query('begin isolation level repeatable read read only');await this.ensureMigrated(client);const page=await new PostgresOverviewReadRepository({query:async(text,params)=>client.query(text,params)},this.scope,now).queryOverview(scope,query);await client.query('commit');return page;}catch(error){await client.query('rollback').catch(()=>{});throw error;}finally{client.release();}
  }
- async receipt(actor:string,request:string){if(!this.active)fail('WRITER_REQUIRED','Receipt lookup requires the transaction.',503);const result=await this.active.query('select request_hash,result from pm_workspace.request_receipts where scope=$1 and actor_id=$2 and request_id=$3',[this.scope,actor,request]);return result.rows[0]?{requestHash:result.rows[0].request_hash,result:result.rows[0].result}:null;}
+ async receipt(actor:string,request:string){
+  if(!this.active)fail('WRITER_REQUIRED','Receipt lookup requires the transaction.',503);
+  // A BAU Task and its immutable occurrence mapping are written in the same transaction.
+  const provenance=this.cutover&&/^bau_[a-f0-9]{38}$/.test(request)?`,exists (
+   select 1 from pm_workspace.pm_event_requests er
+   join pm_workspace.activity_events e on e.scope=er.scope and e.id=er.event_id
+   where er.scope=r.scope and er.request_id=r.request_id and er.request_hash=r.request_hash and er.result=r.result
+    and e.actor_id=r.actor_id and (e.action<>'CREATE_TASK' or not exists (
+     select 1 from pm_workspace.bau_occurrences o where o.scope=r.scope and o.task_id=r.result->>'id'
+    ))
+  ) as workspace_origin`:'';
+  const {rows:[result]}=await this.active.query(`select r.request_hash,r.result${provenance}
+   from pm_workspace.request_receipts r where r.scope=$1 and r.actor_id=$2 and r.request_id=$3`,[this.scope,actor,request]);
+  if(!result)return null;
+  return {requestHash:result.request_hash,result:result.result,...(result.workspace_origin===true?{nativeWorkspaceOrigin:true as const}:{})};
+ }
  private async ensureMigrated(client:Connection){const result=await client.query('select 1 from pm_workspace.pm_storage where scope=$1',[this.scope]);if(!result.rowCount)fail('MIGRATION_REQUIRED','PM data migration is not complete. Please retry shortly.',503);}
  async load():Promise<State>{
   if(this.active){await this.ensureMigrated(this.active);return readPmState(this.active,this.scope);}

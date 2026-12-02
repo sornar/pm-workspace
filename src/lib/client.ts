@@ -5,6 +5,9 @@ import type {WorkspaceBootstrap} from '@/domain/workspace-bootstrap';
 export type {WorkspaceBootstrap} from '@/domain/workspace-bootstrap';
 export interface TaskContext {members:PublicMember[];projects:Project[];access?:WorkspaceAccessView;}
 export class ApiError extends Error {status:number;code:string;outcome?:string;constructor(status:number,code:string,message:string,outcome?:string){super(message);this.name='ApiError';this.status=status;this.code=code;this.outcome=outcome;}}
+export function isKnownCutoverRejection(error:unknown):boolean {
+ return error instanceof ApiError&&error.status===409&&error.code==='WRITE_CUTOVER_REJECTED'&&error.outcome==='not_committed';
+}
 export async function api<T>(path:string,options:RequestInit={}):Promise<T>{
  const response=await fetch(path,{...options,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json',...options.headers}});
  let payload:unknown;try{payload=await response.json();}catch{throw new ApiError(response.status,'INVALID_RESPONSE','ไม่ได้รับผลตอบกลับที่ถูกต้อง หากเป็นการบันทึกให้ลองคำขอเดิม');}

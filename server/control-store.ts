@@ -7,7 +7,7 @@ import {rejectedWrite} from './upstream-error.ts';
 import {authenticationOnlyChange} from './maintenance-auth.ts';
 
 export interface PendingWrite {id:string;expectedFingerprint:string;events:Activity[];authenticationOnly?:boolean;}
-export interface RequestReceipt {requestHash:string;result:{id:string;version:number};}
+export interface RequestReceipt {requestHash:string;result:{id:string;version:number};nativeWorkspaceOrigin?:true;}
 export interface ControlSession {
  receipt?(actor:string,request:string):Promise<RequestReceipt|null>;
  archive?(events:Activity[]):Promise<void>;

@@ -1,7 +1,7 @@
 'use client';
 import {Outcomes} from './outcomes';
 import AccountMenu,{type ThemePreference} from '@/components/ui/account-menu';
-import {readPending,persistPending,clearPending,recoveryKey} from '@/lib/request-recovery';
+import {readPending,persistPending,clearPending,recoveryKey,keepWorkspacePending} from '@/lib/request-recovery';
 import {Kpi,clearKpiSessions} from './kpi';
 import {KpiPeriods,KpiSectionNav} from './kpi-periods';
 import {KpiPeriodPendingRecovery} from './kpi-period-pending-recovery';
@@ -59,17 +59,18 @@ export function WorkspaceApp(){
  useEffect(()=>{setUnsupported(!navigator.locks);},[]);
  const [themePreference,setThemePreference]=useState<ThemePreference>('system');
  const pending=useRef<Envelope|null>(null),flight=useRef(false),generation=useRef(0),controller=useRef<AbortController|null>(null),editorRef=useRef<string|null>(null);
+ const journalOwner=useRef<string|null>(null);
  useEffect(()=>{editorRef.current=editor;},[editor]);
  useEffect(()=>{const preferred=localStorage.getItem('pm-theme');if(preferred==='dark'||preferred==='light')setThemePreference(preferred);},[]);
  useEffect(()=>{const media=window.matchMedia('(prefers-color-scheme: dark)');const apply=()=>{const d=themePreference==='dark'||(themePreference==='system'&&media.matches);setDark(d);document.documentElement.classList.toggle('dark',d);};apply();media.addEventListener('change',apply);return()=>media.removeEventListener('change',apply);},[themePreference]);
  const refresh=useCallback(async()=>{const overviewWeek=bangkokWeekStart(new Date());
   const id=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;setRefreshing(true);
-  try{const shell=await getBootstrap(abort.signal);if(id!==generation.current)return;const recovered=readPending(localStorage,recoveryKey(shell.session.workspaceId??shell.session.mode,shell.session.actor.id));pending.current=recovered;setUncertain(!!recovered);setBootstrap(shell);setSession(shell.session);
+  try{const shell=await getBootstrap(abort.signal);if(id!==generation.current)return;const key=recoveryKey(shell.session.workspaceId??shell.session.mode,shell.session.actor.id);journalOwner.current=key;const recovered=readPending(localStorage,key);pending.current=recovered;setUncertain(!!recovered);setBootstrap(shell);setSession(shell.session);
    if(aggregateRequired){const result=await getWorkspace(abort.signal);if(id!==generation.current)return;setData(result.data);}else if(narrowTaskTable){const context=await getTaskContext(abort.signal);if(id!==generation.current)return;setData({...(context.access?{access:context.access}:{}),governance:[],teams:shell.teams,workstreams:shell.workstreams,members:context.members,projects:context.projects,tasks:[],links:[],updates:[],activity:[]});}else if(!(overviewRequired&&editorRef.current))setData(null);
    if(overviewRequired){const scopedOverview=await getOverview({weekStart:overviewWeek},abort.signal);if(id!==generation.current)return;setOverview(scopedOverview);}else setOverview(null);
    if(directTaskRequired){try{const detail=await getTaskDetail(directTaskId,abort.signal);if(id!==generation.current)return;setScopedTaskDetail(detail);setSelected(detail.task.id);}catch(detailError){if(abort.signal.aborted)return;if(detailError instanceof ApiError&&detailError.status===404){setScopedTaskDetail(null);setSelected(null);}else throw detailError;}}else setScopedTaskDetail(null);
    setLastSync(new Date().toISOString());syncedAt.current=Date.now();setError('');}
-  catch(e){if(abort.signal.aborted)return;if(e instanceof ApiError&&(e.status===401||e.status===403)){taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);clearKpiSessions();setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setError(e.status===403?e.message:'');}else setError(e instanceof Error?e.message:tr("โหลดข้อมูลไม่สำเร็จ"));}
+  catch(e){if(abort.signal.aborted)return;if(e instanceof ApiError&&(e.status===401||e.status===403)){journalOwner.current=null;taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);clearKpiSessions();setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setError(e.status===403?e.message:'');}else setError(e instanceof Error?e.message:tr("โหลดข้อมูลไม่สำเร็จ"));}
   finally{if(id===generation.current){setBooting(false);setRefreshing(false);}}
  },[aggregateRequired,narrowTaskTable,overviewRequired,directTaskRequired,directTaskId,tr]);
  const routeReadState=useRef<{path:string;mode:string;language:string}|null>(null);
@@ -130,29 +131,36 @@ export function WorkspaceApp(){
   if(!session)throw Error(tr("กรุณาเข้าสู่ระบบ"));
   if(!navigator.locks)throw Error('This browser cannot safely coordinate pending requests. Use a browser with Web Locks support.');
   const key=recoveryKey(session.workspaceId??session.mode,session.actor.id);
-  return navigator.locks.request(key,async()=>{pending.current=readPending(localStorage,key);return mutateLocked(command,key,requestId,options);});
+  return navigator.locks.request(key,async()=>{if(journalOwner.current!==key)throw Error(tr("กรุณาเข้าสู่ระบบ"));pending.current=readPending(localStorage,key);return mutateLocked(command,key,requestId,options);});
  }
  async function mutateLocked(command:Command,key:string,requestId?:string,options?:{deferRefresh?:boolean;integrationSecret?:string;scimToken?:string}):Promise<CommandResult>{
   if(!session)throw Error(tr("กรุณาเข้าสู่ระบบ"));if(flight.current)throw Error(tr("มีคำขอกำลังบันทึกอยู่"));
   if(requestId&&pending.current&&pending.current.requestId!==requestId)throw Error('Resolve the pending request before resuming this import.');
   if(pending.current&&JSON.stringify(pending.current.command)!==JSON.stringify(command))throw Error(tr("คำขอก่อนหน้ายังไม่ทราบผล โปรดลองคำขอเดิมก่อนทำการแก้ไขอื่น"));
   const recovering=!!pending.current;const envelope=pending.current??{requestId:requestId??crypto.randomUUID(),command};persistPending(localStorage,key,envelope);pending.current=envelope;flight.current=true;setBusy(true);setError('');
-  let result:CommandResult;
-  try{const response=await sendCommand(envelope,session.csrf,{integrationSecret:options?.integrationSecret,scimToken:options?.scimToken});result=response.result;clearPending(localStorage,key,envelope.requestId);pending.current=null;setUncertain(false);setToast(tr("บันทึกแล้ว"));}
-  catch(e){const maybeCommitted=recovering||!(e instanceof ApiError)||(e.outcome!=='not_committed'&&(e.status>=500||e.code==='INVALID_RESPONSE'));
-   if(maybeCommitted){pending.current=envelope;setUncertain(true);}else{clearPending(localStorage,key,envelope.requestId);pending.current=null;setUncertain(false);}
-   setError(e instanceof Error?e.message:tr("ยังยืนยันผลการบันทึกไม่ได้"));if(!options?.deferRefresh&&e instanceof ApiError&&(e.code==='CONFLICT'||e.status===401||e.status===403))await refresh();
-   flight.current=false;setBusy(false);throw e;
-  }
-  if(!options?.deferRefresh)await refresh();flight.current=false;setBusy(false);return result;
+  try{
+   let result:CommandResult;
+   try{
+    const response=await sendCommand(envelope,session.csrf,{integrationSecret:options?.integrationSecret,scimToken:options?.scimToken});
+    if(journalOwner.current!==key)throw Error(tr("ยังยืนยันผลการบันทึกไม่ได้"));
+    result=response.result;clearPending(localStorage,key,envelope.requestId);pending.current=null;setUncertain(false);setToast(tr("บันทึกแล้ว"));
+   }catch(e){
+    if(journalOwner.current!==key)throw e;
+    if(keepWorkspacePending(e,recovering)){pending.current=envelope;setUncertain(true);}else{clearPending(localStorage,key,envelope.requestId);pending.current=null;setUncertain(false);}
+    setError(e instanceof Error?e.message:tr("ยังยืนยันผลการบันทึกไม่ได้"));if(!options?.deferRefresh&&e instanceof ApiError&&(e.code==='CONFLICT'||e.status===401||e.status===403))await refresh();
+    throw e;
+   }
+   if(!options?.deferRefresh)await refresh();return result;
+  }finally{flight.current=false;setBusy(false);}
  }
  async function logout(){if(!session)return;
   let periodRequest=true;
   try{periodRequest=localStorage.getItem(kpiPeriodRecoveryKey(session.workspaceId??session.mode,session.actor.id))!==null;}catch{/* Cannot prove that no pending write exists. */}
   if((pending.current||periodRequest)&&!window.confirm(tr("ยังมีคำขอที่ไม่ทราบผล ควรตรวจสอบคำขอเดิมก่อน ออกจากระบบตอนนี้หรือไม่?")))return;
+  const previousOwner=journalOwner.current;journalOwner.current=null;
   generation.current++;controller.current?.abort();taskFormRead.current?.abort();setRefreshing(false);
   try{await api('/api/auth/logout',{method:'POST',headers:{'X-CSRF-Token':session.csrf},body:'{}'});window.google?.accounts.id.disableAutoSelect();clearKpiSessions();pending.current=null;setUncertain(false);setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setSelected(null);setEditor(null);setSearchOpen(false);setCreatedTask(null);setTaskFormIssue(null);setError('');}
-  catch(e){setError(e instanceof Error?e.message:tr("ออกจากระบบไม่สำเร็จ"));}
+  catch(e){if(journalOwner.current===null)journalOwner.current=previousOwner;setError(e instanceof Error?e.message:tr("ออกจากระบบไม่สำเร็จ"));}
  }
  function chooseTheme(value:ThemePreference){setThemePreference(value);localStorage.setItem('pm-theme',value);}
  function toggleTheme(){chooseTheme(dark?'light':'dark');}

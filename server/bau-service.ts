@@ -9,7 +9,7 @@ import {bauCard,bauDetail,bauEditorContext,bauRows,bauDefinition} from './bau-re
 import {previewBauSchedule,requiredBauDate,type BauOccurrencePageOptions} from './bau-schedule-preview.ts';
 import {dateOnly,fail,identifier,record,text} from '../src/domain/validation.ts';
 import type {State} from '../src/domain/model.ts';
-import {holdCutover,type KpiWriteIntent,type WriteCutover} from './write-cutover.ts';
+import {cutoverRecoveryPrincipal,holdCutover,knownCutoverRejection,type CutoverRejection,type KpiWriteIntent,type WriteCutover} from './write-cutover.ts';
 
 import type {BauStatus,BauTaskTemplate,BauSchedule,BauGeneratedOccurrence,BauOverride} from '../src/domain/bau-model.ts';
 export type {BauStatus,BauTaskTemplate,BauScheduleDefinition,BauScheduleSegment,BauSchedule,BauGeneratedOccurrence,BauOverride} from '../src/domain/bau-model.ts';
@@ -19,14 +19,18 @@ export interface BauSnapshot {state:State;ledger:BauLedger}
 export interface BauHistoryEntry {schedule:BauSchedule;overrides:Record<string,BauOverride>;}
 export interface BauHistoryData {items:BauHistoryEntry[];total:number;}
 export interface BauHistoryPage {limit:number;offset:number;}
+type ReadBauTaskReceipt=(actorId:string,requestId:string)=>Promise<boolean>;
 export interface BauStore {
  readonly scope:string;
  readonly cutover?:WriteCutover;
  read<T>(work:(draft:BauSnapshot)=>T|Promise<T>):Promise<T>;
  readHistory?<T>(scheduleId:string,page:BauHistoryPage,work:(draft:BauSnapshot,history:BauHistoryData)=>T|Promise<T>):Promise<T>;
- transact<T>(work:(draft:BauSnapshot,claimWrite?:()=>Promise<void>)=>Promise<T>,intent?:KpiWriteIntent):Promise<T>;
+ transact<T>(work:(draft:BauSnapshot,claimWrite?:()=>Promise<void>,readTaskReceipt?:ReadBauTaskReceipt)=>Promise<T>,intent?:KpiWriteIntent):Promise<T>;
 }
-type PreparedBauCommand<T>={replay:T}|{apply:()=>T};
+type BauEditOperation='THIS'|'SKIP'|'FUTURE';
+type BauRejectionTarget={operation:'SAVE'|'STATE'|BauEditOperation|'CONFIRM';scheduleId:string;teamId:string;authorityHash?:string};
+type PreparedBauCommand<T>={replay:T}|{target:BauRejectionTarget;reserveRecovery?:boolean;apply:(readTaskReceipt?:ReadBauTaskReceipt)=>T|Promise<T>};
+const recoveryOperations=new Set<string>(['SAVE','STATE','THIS','SKIP','FUTURE','CONFIRM']);
 const clone=<T>(value:T):T=>structuredClone(value);
 const key=(a:string,b:string)=>JSON.stringify([a,b]);
 const checksum=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -44,6 +48,34 @@ function visible(state:State,actorId:string,teamId:string):boolean {
 function manager(state:State,actorId:string,teamId:string):boolean {
  const actor=activeActor(state,actorId),scope=actorScope(state.access,actor);
  return scope.workspaceRole==='WORKSPACE_ADMIN'||scope.teamRoles.get(teamId)==='TEAM_PM';
+}
+function sameTarget(current:BauRejectionTarget,saved:CutoverRejection):boolean{
+ return current.operation===saved.operation&&current.scheduleId===saved.scheduleId&&current.teamId===saved.teamId;
+}
+function sameRecoveryTarget(current:BauRejectionTarget,saved:CutoverRejection):boolean{
+ return sameTarget(current,saved)&&current.authorityHash===saved.authorityHash;
+}
+function confirmRecoveryAuthority(draft:BauSnapshot,actorId:string,schedule:BauSchedule,now:string,secret:string,scope:string){
+ if(!visible(draft.state,actorId,schedule.teamId))return undefined;
+ const asManager=manager(draft.state,actorId,schedule.teamId);
+ if(!asManager&&schedule.ownerId!==actorId)return undefined;
+ try{
+  const calendarVersion=getCalendar(draft.state).version,memberDay=asManager?null:bangkokDay(now);
+  const fingerprint=['pm-bau-confirm-recovery-v1',scope,actorId,schedule.id,schedule.version,schedule.ownerId,
+   schedule.teamId,schedule.status,calendarVersion,asManager?'manager':'member',memberDay];
+  return {calendarVersion,memberDay,hash:createHmac('sha256',secret).update(JSON.stringify(fingerprint)).digest('hex')};
+ }catch{return undefined;}
+}
+function canRecoverRejection(draft:BauSnapshot,actorId:string,target:CutoverRejection,now:string,secret:string,scope:string):boolean{
+ const {operation,teamId,scheduleId}=target;
+ if(!operation||!recoveryOperations.has(operation)||!teamId||!scheduleId)return false;
+ const schedule=draft.ledger.schedules[scheduleId];
+ if(schedule&&schedule.teamId!==teamId)return false;
+ if(operation==='SAVE')return manager(draft.state,actorId,teamId);
+ if(!schedule)return false;
+ if(operation==='CONFIRM')return Boolean(target.authorityHash&&
+  confirmRecoveryAuthority(draft,actorId,schedule,now,secret,scope)?.hash===target.authorityHash);
+ return manager(draft.state,actorId,teamId);
 }
 function confirmAllowed(state:State,actorId:string,definition:BauSchedule,task?:Pick<BauTaskTemplate,'ownerId'|'requiresReview'>):void {
  if(!visible(state,actorId,definition.teamId))fail('FORBIDDEN','Recurring work is outside your Team.',403);
@@ -100,9 +132,14 @@ interface PreviewToken {
  actorId:string;scope:string;scheduleId:string;version:number;calendarVersion:number;
  window:{start:string;endExclusive:string};keys:string[];exp:number;page?:BauOccurrencePageOptions;
 }
+function matchesConfirmToken(token:PreviewToken,actorId:string,scope:string,schedule:BauSchedule,calendarVersion:number):boolean {
+ return token.actorId===actorId&&token.scope===scope&&token.scheduleId===schedule.id&&token.version===schedule.version&&
+  token.calendarVersion===calendarVersion&&Number.isFinite(token.exp);
+}
 export class BauService {
  private store:BauStore;
  private secret:string;
+ private recoverySession?:{actorId:string;subject:string};
  constructor(store:BauStore,secret:string) {
   if(secret.length<32)fail('VALIDATION','BAU preview signing key too short.');
   this.store=store;this.secret=secret;
@@ -114,39 +151,66 @@ export class BauService {
    if(!subject||actor.googleSub!==subject)fail('FORBIDDEN','Session identity has changed. Sign in again.',403);
   };
   const store=this.store;
-  return new BauService({scope:store.scope,cutover:store.cutover,
+  const bound=new BauService({scope:store.scope,cutover:store.cutover,
    read:work=>store.read(draft=>{verify(draft);return work(draft);}),
    ...(store.readHistory?{readHistory:<T>(id:string,page:BauHistoryPage,work:(draft:BauSnapshot,history:BauHistoryData)=>T|Promise<T>)=>
     store.readHistory!(id,page,(draft,history)=>{verify(draft);return work(draft,history);})}:{}),
-   transact:(work,intent)=>store.transact((draft,claimWrite)=>{verify(draft);return work(draft,claimWrite);},intent),
+   transact:(work,intent)=>store.transact((draft,claimWrite,readTaskReceipt)=>{verify(draft);return work(draft,claimWrite,readTaskReceipt);},intent),
   },this.secret);
+  bound.recoverySession={actorId,subject};
+  return bound;
  }
- private async command<T>(actorId:string,requestId:string,digest:string,prepare:(draft:BauSnapshot)=>PreparedBauCommand<T>):Promise<T> {
+ private principal(actorId:string):string|undefined{
+  const session=this.recoverySession;
+  return session?.actorId===actorId&&session.subject?cutoverRecoveryPrincipal(this.secret,actorId,session.subject):undefined;
+ }
+ private async recoverRejection(actorId:string,requestId:string,principalHash:string,now:string,
+  command?:{digest:string;target:BauRejectionTarget;authorized:(draft:BauSnapshot)=>boolean}):Promise<void>{
+  const recovered=await this.store.cutover?.recoverRejected?.('bau',actorId,requestId,principalHash,command?.digest);
+  if(!recovered||command&&!sameRecoveryTarget(command.target,recovered))return;
+  // The cutover lookup releases its connection before the freshly authorized BAU read.
+  const allowed=await this.store.read(draft=>canRecoverRejection(draft,actorId,recovered,now,this.secret,this.store.scope)&&
+   (!command||command.authorized(draft)));
+  if(allowed)knownCutoverRejection();
+ }
+ private async command<T>(actorId:string,requestId:string,digest:string,
+  prepare:(draft:BauSnapshot,forRecovery?:boolean)=>PreparedBauCommand<T>,now=new Date().toISOString()):Promise<T> {
   const cutover=this.store.cutover,intent:KpiWriteIntent={lane:'bau',actorId,requestId,digest};
+  let reservedTarget:BauRejectionTarget|undefined;
   if(cutover){
-   const readReplay=()=>this.store.read(draft=>{
-    const prepared=prepare(draft);
-    return 'replay' in prepared?prepared:undefined;
+   const principalHash=this.principal(actorId);
+   const inspect=()=>this.store.read<{replay:T}|{target:BauRejectionTarget;reserveRecovery?:boolean}>(draft=>{
+    const prepared=prepare(draft,Boolean(principalHash));
+    return 'replay' in prepared?prepared:{target:prepared.target,reserveRecovery:prepared.reserveRecovery};
    });
-   const prior=await readReplay();
-   if(prior)return prior.replay;
-   const decision=await cutover.reserve(intent);
+   const prior=await inspect();
+   if('replay' in prior)return prior.replay;
+   reservedTarget=prior.target;
+   const canRecover=principalHash&&(prior.target.operation!=='CONFIRM'||prior.target.authorityHash);
+   if(canRecover)await this.recoverRejection(actorId,requestId,principalHash,now,{
+    digest,target:prior.target,authorized:draft=>{
+     const current=prepare(draft,true);
+     return 'target' in current&&sameRecoveryTarget(current.target,prior.target);
+    },
+   });
+   const decision=canRecover&&prior.reserveRecovery!==false?await cutover.reserve(intent,{...prior.target,principalHash})
+    :await cutover.reserve(intent);
    if(decision==='committed'){
-    const saved=await readReplay();
-    if(!saved)holdCutover();
+    const saved=await inspect();
+    if(!('replay' in saved))holdCutover();
     return saved.replay;
    }
    if(decision==='conflict')fail('IDEMPOTENCY_CONFLICT','BAU request ID payload differs.',409);
    if(decision!=='reserved')holdCutover();
   }
-  return this.store.transact(async(draft,claimWrite)=>{
+  return this.store.transact(async(draft,claimWrite,readTaskReceipt)=>{
    const prepared=prepare(draft);
    if('replay' in prepared)return prepared.replay;
    if(cutover){
-    if(!claimWrite)holdCutover();
+    if(!claimWrite||reservedTarget&&!sameTarget(prepared.target,reservedTarget))holdCutover();
     await claimWrite();
    }
-   return prepared.apply();
+   return prepared.apply(readTaskReceipt);
   },cutover?intent:undefined);
  }
  private sign(body:string){return createHmac('sha256',this.secret).update(body).digest('base64url');}
@@ -166,7 +230,7 @@ export class BauService {
    if(!manager(draft.state,actorId,parsed.teamId))fail('FORBIDDEN','Only Team PM or Workspace Admin can manage BAU schedules.',403);
    const identity=key(actorId,id),previous=draft.ledger.receipts[identity];
    if(previous){if(previous.hash!==hash)fail('IDEMPOTENCY_CONFLICT','BAU request ID payload differs.',409);return {replay:clone(previous.result as {id:string;version:number})};}
-   return {apply:()=>{
+   return {target:{operation:'SAVE',scheduleId:parsed.id,teamId:parsed.teamId},apply:()=>{
     if(draft.ledger.schedules[parsed.id])fail('CONFLICT','BAU schedule ID exists.',409);
     const result={id:parsed.id,version:1};
     draft.ledger.schedules[parsed.id]={...parsed,status:'DRAFT',version:1,calendarVersion:getCalendar(draft.state).version,
@@ -187,7 +251,7 @@ export class BauService {
    if(!manager(draft.state,actorId,source.teamId))fail('FORBIDDEN','BAU management forbidden.',403);
    const identity=key(actorId,id),previous=draft.ledger.receipts[identity];
    if(previous){if(previous.hash!==hash)fail('IDEMPOTENCY_CONFLICT','BAU request ID payload differs.',409);return {replay:clone(previous.result as {id:string;version:number})};}
-   return {apply:()=>{
+   return {target:{operation:'STATE',scheduleId:sched,teamId:source.teamId},apply:()=>{
     if(source.version!==version||source.status==='ARCHIVED')fail('CONFLICT','Recurring schedule was changed.',409);
     const result={id:sched,version:version+1};
     draft.ledger.schedules[sched]={...source,status,version:result.version,updatedAt:now};
@@ -197,7 +261,7 @@ export class BauService {
   });
  }
  private async editSchedule(
-  actorId:string,requestId:string,scheduleId:string,version:number,action:string,payload:unknown,now:string,
+  actorId:string,requestId:string,scheduleId:string,version:number,action:BauEditOperation,payload:unknown,now:string,
   edit:(draft:BauSnapshot,source:BauSchedule)=>void,
  ):Promise<{id:string;version:number}> {
   const request=rid(requestId),sched=identifier(scheduleId);
@@ -212,7 +276,7 @@ export class BauService {
     if(previous.hash!==hash||previous.action!==action)fail('IDEMPOTENCY_CONFLICT','BAU request ID payload differs.',409);
     return {replay:clone(previous.result as {id:string;version:number})};
    }
-   return {apply:()=>{
+   return {target:{operation:action,scheduleId:sched,teamId:source.teamId},apply:()=>{
     if(source.version!==version||source.status==='ARCHIVED')fail('CONFLICT','Recurring schedule was changed or archived.',409);
     edit(draft,source);
     source.version=version+1;source.updatedAt=now;
@@ -389,7 +453,7 @@ export class BauService {
      reason:draft.ledger.overrides[key(id,originalRecurrenceId)].reason}))};
   });
  }
- async receipt(actorId:string,requestId:string):Promise<unknown> {
+ async receipt(actorId:string,requestId:string,now=new Date().toISOString()):Promise<unknown> {
   const request=rid(requestId);
   const receipt=await this.store.read(draft=>{
    activeActor(draft.state,actorId);
@@ -405,6 +469,8 @@ export class BauService {
    return {action:saved.action,scheduleId:saved.scheduleId,result:saved.result};
   });
   if(receipt)return receipt;
+  const principalHash=this.principal(actorId);
+  if(principalHash)await this.recoverRejection(actorId,request,principalHash,now);
   if(await this.store.cutover?.missingOutcomeHeld('bau',actorId,request))holdCutover();
   return fail('NOT_FOUND','BAU request receipt not found.',404);
  }
@@ -433,7 +499,7 @@ export class BauService {
   if(new Set(selected).size!==selected.length)fail('VALIDATION','Duplicate selected BAU occurrence.');
   const catchUpReason=c.catchUpReason===undefined?'':text(c.catchUpReason,'catch-up reason',2000,true);
   const rawToken=this.parseToken(c.previewToken as string),hash=checksum({scheduleId,version,selected,catchUpReason});
-  return this.command<BauGeneratedOccurrence[]>(actorId,ridValue,hash,draft=>{
+  return this.command<BauGeneratedOccurrence[]>(actorId,ridValue,hash,(draft,forRecovery)=>{
    const source=draft.ledger.schedules[scheduleId];
    if(!source)fail('NOT_FOUND','Recurring schedule not found.',404);
    confirmAllowed(draft.state,actorId,source);
@@ -445,12 +511,31 @@ export class BauService {
     for(const occurrence of result)requireGeneratedTaskRead(draft.state,actorId,occurrence);
     return {replay:clone(result)};
    }
-   return {apply:()=>{
+   const target:BauRejectionTarget={operation:'CONFIRM',scheduleId,teamId:source.teamId};
+   let reserveRecovery:boolean|undefined;
+   if(forRecovery){
+    const authority=confirmRecoveryAuthority(draft,actorId,source,now,this.secret,this.store.scope);
+    if(authority?.memberDay===null)target.authorityHash=authority.hash;
+    if(authority?.memberDay&&source.status==='ACTIVE'&&source.version===version&&
+      matchesConfirmToken(rawToken,actorId,this.store.scope,source,authority.calendarVersion)){
+     try{
+      const fresh=previewBauSchedule(draft,source,rawToken.window,authority.memberDay,rawToken.page);
+      // A member recovery marker requires affirmative evidence for every chosen slot.
+      const owned=new Set(fresh.items.filter(row=>row.status==='ELIGIBLE'&&row.task.ownerId===actorId&&
+       row.task.requiresReview===false).map(row=>row.originalRecurrenceId));
+      if(selected.every(slot=>owned.has(slot)&&rawToken.keys.includes(slot))){
+       target.authorityHash=authority.hash;
+       // An expired signed preview can check an existing marker on the same day.
+       reserveRecovery=rawToken.exp>=Date.parse(now);
+      }
+     }catch{/* Preserve the native Confirm validation when the preview cannot prove recovery authority. */}
+    }
+   }
+   return {target,reserveRecovery,apply:async readTaskReceipt=>{
     if(source.status!=='ACTIVE'||source.version!==version)fail('CONFLICT','BAU schedule is not active/current.',409);
     const cal=getCalendar(draft.state),date=bangkokDay(now);
-    if(rawToken.actorId!==actorId||rawToken.scope!==this.store.scope||rawToken.scheduleId!==scheduleId||
-      rawToken.version!==source.version||rawToken.calendarVersion!==cal.version||
-      !Number.isFinite(rawToken.exp)||rawToken.exp<Date.parse(now))fail('TOKEN_EXPIRED','Refresh the BAU preview.',409);
+    if(!matchesConfirmToken(rawToken,actorId,this.store.scope,source,cal.version)||rawToken.exp<Date.parse(now))
+     fail('TOKEN_EXPIRED','Refresh the BAU preview.',409);
     // Confirm the exact nominal slots using the same versioned segments and overrides as Preview.
     const fresh=previewBauSchedule(draft,source,rawToken.window,date,rawToken.page);
     const available=new Map(fresh.items.map(item=>[item.originalRecurrenceId,item]));
@@ -475,6 +560,9 @@ export class BauService {
      validateSchedule(state,bauDefinition(source,row.task),actorId);
      const taskFields={...row.task,plannedStartDate:row.startDate,dueDate:row.dueDate,workType:'BAU' as const};
      const innerRequest='bau_'+checksum([scheduleId,keyOfCycle]).slice(0,38);
+     // Only an existing occurrence can prove a prior Task belongs to this BAU slot.
+     if(state.activity.some(event=>event.actorId===actorId&&event.requestId===innerRequest)||
+      await readTaskReceipt?.(actorId,innerRequest))fail('IDEMPOTENCY_CONFLICT','BAU request ID is already in use.',409);
      const applied=applyCommand(state,actorId,{requestId:innerRequest,command:{type:'CREATE_TASK',fields:taskFields}},now);
      state=applied.state;
      const occurrence:BauGeneratedOccurrence={scheduleId,originalRecurrenceId:keyOfCycle,
@@ -486,6 +574,6 @@ export class BauService {
     draft.ledger.receipts[identity]={hash,action:'CONFIRM',scheduleId,result:clone(output)};
     return output;
    }};
-  });
+  },now);
  }
 }

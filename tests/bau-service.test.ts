@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {BauService,MemoryBauStore} from '../server/bau-service.ts';
+import {cutoverRecoveryPrincipal,type CutoverRecovery,type KpiWriteIntent,type WriteCutover} from '../server/write-cutover.ts';
 import {emptyAccessState} from '../src/domain/access.ts';
+import {applyCalendarCommand} from '../src/domain/work-calendar-command.ts';
 import {getWorkstreams} from '../src/domain/workstreams.ts';
 import {fixture,NOW} from './fixtures.ts';
 
 const NOW_UTC='2026-10-20T03:00:00Z',TEAM='MASTER_ORDER_ALLOCATION';
+const secret='local-test-signing-secret-32-bytes-min';
 function setup(){
  const state=fixture();state.access=emptyAccessState();
  state.access.cutover={mode:'ENFORCED',version:1,updatedAt:NOW,updatedBy:'pm'};
@@ -16,20 +19,188 @@ function setup(){
   {id:'bob-team',memberId:'bob',teamId:'DEMAND_SUPPLY',role:'TEAM_MEMBER',active:true,version:1,createdAt:NOW,updatedAt:NOW,source:'MANUAL'},
  );
  const store=new MemoryBauStore(state,'test-workspace');
- return {store,service:new BauService(store,'local-test-signing-secret-32-bytes-min')};
+ return {store,service:new BauService(store,secret)};
 }
 const schedule=()=>({id:'weekly-maintenance',teamId:TEAM,ownerId:'alice',
  task:{title:'Weekly master-data maintenance',description:'Check item master',workstream:'MASTER_DATA',
   projectId:'',ownerId:'alice',priority:'NORMAL',estimatedHours:2,requiresReview:false},
  rule:{kind:'WEEKLY',anchor:'2026-10-12',interval:1,weekdays:[1]},
  dueRule:{kind:'CALENDAR_DAYS',offset:4}});
-async function active(service:BauService){
- const created=await service.saveSchedule('pm','schedule-create-001',schedule(),NOW_UTC);
+async function active(service:BauService,definition=schedule()){
+ const created=await service.saveSchedule('pm','schedule-create-001',definition,NOW_UTC);
  assert.equal(created.version,1);
  const activated=await service.setStatus('pm','schedule-activate-001','weekly-maintenance',1,'ACTIVE',NOW_UTC);
  assert.equal(activated.version,2);
 }
 const window={start:'2026-10-12',endExclusive:'2026-11-01'};
+
+function guardedService(store:MemoryBauStore,cutover:WriteCutover,readTaskReceipt?:(actorId:string,requestId:string)=>Promise<boolean>){
+ return new BauService({scope:store.scope,cutover,read:work=>store.read(work),
+  transact:work=>store.transact(draft=>work(draft,async()=>{},readTaskReceipt)),
+ },secret);
+}
+
+function guardedConfirm(store:MemoryBauStore){
+ const attempts:{intent:KpiWriteIntent;recovery?:CutoverRecovery}[]=[],rejected=new Set<string>();
+ const service=guardedService(store,{
+  async reserve(intent,recovery){attempts.push({intent,recovery});return rejected.has(intent.requestId)?'held':'reserved';},
+  async missingOutcomeHeld(){return true;},
+  async recoverRejected(lane,actorId,requestId,principalHash,digest){
+   const original=attempts.find(({intent})=>intent.lane===lane&&intent.actorId===actorId&&intent.requestId===requestId);
+   const recovery=original?.recovery;
+   if(!rejected.has(requestId)||recovery?.principalHash!==principalHash||
+    (digest!==undefined&&digest!==original?.intent.digest))return null;
+   return {status:'rejected',operation:recovery.operation,scheduleId:recovery.scheduleId,
+    teamId:recovery.teamId,authorityHash:recovery.authorityHash};
+  },
+ },async()=>true);
+ return {service,attempts,rejected};
+}
+
+test('BAU recovers a scoped rejection by current verified principal and exact POST intent',async()=>{
+ const {store,service}=setup();await active(service);
+ const id='bau-stale-rejection-01',admissions:{intent:KpiWriteIntent;target?:CutoverRecovery}[]=[];
+ const lookups:unknown[][]=[];let rejected=false;
+ const control:WriteCutover={
+  async reserve(intent,target){admissions.push({intent,target});return rejected?'held':'reserved';},
+  async missingOutcomeHeld(){return true;},
+  async recoverRejected(...args){
+   lookups.push(args);
+   const [lane,actor,request,principal,digest]=args,original=admissions[0];
+   if(rejected&&request===id&&lane==='bau'&&actor==='pm'&&principal===original.target?.principalHash&&
+    (digest===undefined||digest===original.intent.digest)){
+    return {status:'rejected',operation:'STATE',scheduleId:'weekly-maintenance',teamId:TEAM};
+   }
+   return null;
+  },
+ };
+ const guarded=guardedService(store,control),session=guarded.forSession('pm','sub-pm');
+ const change=(version:number)=>session.setStatus('pm',id,'weekly-maintenance',version,'PAUSED',NOW_UTC);
+ await assert.rejects(change(99),{code:'CONFLICT'});
+ assert.deepEqual(admissions[0].target,{operation:'STATE',scheduleId:'weekly-maintenance',teamId:TEAM,
+  principalHash:cutoverRecoveryPrincipal(secret,'pm','sub-pm')});
+ rejected=true;
+ const expected={status:409,code:'WRITE_CUTOVER_REJECTED',outcome:'not_committed'};
+ await assert.rejects(session.receipt('pm',id),expected);
+ await assert.rejects(change(99),expected);
+ assert.equal(admissions.length,1);
+ assert.deepEqual(lookups.at(-1)?.slice(0,3),['bau','pm',id]);
+ assert.equal(lookups.at(-1)?.[4],admissions[0].intent.digest);
+ await assert.rejects(change(98),{code:'WRITE_CUTOVER_HELD'});
+ assert.equal(admissions.length,2);
+
+ const lookupCount=lookups.length;
+ await assert.rejects(guarded.receipt('pm',id),{code:'WRITE_CUTOVER_HELD'});
+ await assert.rejects(guarded.forSession('pm','wrong-subject').receipt('pm',id),{code:'FORBIDDEN'});
+ assert.deepEqual(await session.setStatus('pm','schedule-activate-001','weekly-maintenance',1,'ACTIVE',NOW_UTC),{id:'weekly-maintenance',version:2});
+ assert.deepEqual(await session.receipt('pm','schedule-activate-001'),{action:'STATE',scheduleId:'weekly-maintenance',result:{id:'weekly-maintenance',version:2}});
+ assert.equal(lookups.length,lookupCount);
+ store.mutateState(state=>{state.members.find(member=>member.id==='pm')!.googleSub='new-subject';});
+ await assert.rejects(guarded.forSession('pm','new-subject').receipt('pm',id),{code:'WRITE_CUTOVER_HELD'});
+ store.mutateState(state=>{
+  state.members.find(member=>member.id==='pm')!.googleSub='sub-pm';
+  state.access!.workspaceRoles=[];state.access!.teamMemberships.find(row=>row.memberId==='pm')!.role='TEAM_MEMBER';
+ });
+ await assert.rejects(session.receipt('pm',id),{code:'WRITE_CUTOVER_HELD'});
+ await assert.rejects(change(99),{code:'FORBIDDEN'});
+});
+
+test('BAU Confirm will not adopt an unrelated native Task receipt and still replays a known occurrence',async()=>{
+ const {store,service}=setup();await active(service);
+ const control:WriteCutover={async reserve(){return 'reserved';},async missingOutcomeHeld(){return true;}};
+ const calls:{actorId:string;requestId:string}[]=[];
+ const guarded=guardedService(store,control,async(actorId,requestId)=>{calls.push({actorId,requestId});return true;}).forSession('alice','sub-alice');
+ const preview=await guarded.preview('alice','weekly-maintenance',window,NOW_UTC);
+ const input={requestId:'bau-native-inner-conflict',scheduleId:'weekly-maintenance',expectedVersion:2,previewToken:preview.token,selected:['2026-10-19']};
+ const before=store.snapshot();
+ await assert.rejects(guarded.confirm('alice',input,NOW_UTC),{status:409,code:'IDEMPOTENCY_CONFLICT'});
+ assert.equal(calls.length,1);assert.equal(calls[0].actorId,'alice');assert.match(calls[0].requestId,/^bau_[0-9a-f]{38}$/);
+ assert.deepEqual(store.snapshot(),before);assert.equal(store.occurrences().length,0);
+ const original=await service.confirm('alice',input,NOW_UTC);
+ assert.deepEqual(await guarded.confirm('alice',input,NOW_UTC),original);
+ assert.deepEqual(await guarded.confirm('alice',{...input,requestId:'bau-verified-existing-occurrence'},NOW_UTC),original);
+ assert.equal(calls.length,1);assert.equal(store.occurrences().length,1);
+});
+
+test('BAU Confirm recovery preserves manager authority when the original action required it',async()=>{
+ const {store,service}=setup(),definition=schedule();
+ await active(service,{...definition,ownerId:'pm',task:{...definition.task,requiresReview:true}});
+ const guarded=guardedConfirm(store),pm=guarded.service.forSession('pm','sub-pm');
+ const preview=await pm.preview('pm','weekly-maintenance',window,NOW_UTC);
+ const input={requestId:'bau-manager-rejected-01',scheduleId:'weekly-maintenance',expectedVersion:2,
+  previewToken:preview.token,selected:['2026-10-12'],catchUpReason:'Approved catch-up'};
+ await assert.rejects(pm.confirm('pm',input,NOW_UTC),{code:'IDEMPOTENCY_CONFLICT'});
+ const proof=guarded.attempts[0].recovery;
+ assert.match(proof?.authorityHash??'',/^[0-9a-f]{64}$/);
+ assert.deepEqual(Object.keys(proof!).sort(),['authorityHash','operation','principalHash','scheduleId','teamId']);
+ guarded.rejected.add(input.requestId);
+ const known={status:409,code:'WRITE_CUTOVER_REJECTED',outcome:'not_committed'};
+ await assert.rejects(pm.receipt('pm',input.requestId,'2026-10-21T03:00:00Z'),known);
+ await assert.rejects(pm.confirm('pm',input,NOW_UTC),known);
+ assert.equal(guarded.attempts.length,1);
+
+ const managerAccess=store.snapshot().access;
+ store.mutateState(state=>{
+  state.access!.workspaceRoles=[];state.access!.teamMemberships.find(row=>row.memberId==='pm')!.role='TEAM_MEMBER';
+ });
+ await assert.rejects(pm.receipt('pm',input.requestId,NOW_UTC),{code:'WRITE_CUTOVER_HELD'});
+ await assert.rejects(pm.confirm('pm',input,NOW_UTC),{code:'WRITE_CUTOVER_HELD'});
+ assert.equal(guarded.attempts.at(-1)?.recovery,undefined);
+
+ store.mutateState(state=>{
+  state.access=managerAccess;
+  applyCalendarCommand(state,state.members.find(member=>member.id==='pm')!,{type:'SAVE_WORK_CALENDAR',version:0,exceptions:[]},NOW_UTC);
+ });
+ await assert.rejects(pm.receipt('pm',input.requestId,NOW_UTC),{code:'WRITE_CUTOVER_HELD'});
+});
+
+test('BAU Confirm membership recovery uses same-day signed proof even after the preview expires',async()=>{
+ const {store,service}=setup();await active(service);
+ const guarded=guardedConfirm(store),alice=guarded.service.forSession('alice','sub-alice');
+ const preview=await alice.preview('alice','weekly-maintenance',window,NOW_UTC);
+ const input={requestId:'bau-member-rejected-01',scheduleId:'weekly-maintenance',expectedVersion:2,
+  previewToken:preview.token,selected:['2026-10-19']};
+ await assert.rejects(alice.confirm('alice',input,NOW_UTC),{code:'IDEMPOTENCY_CONFLICT'});
+ assert.match(guarded.attempts[0].recovery?.authorityHash??'',/^[0-9a-f]{64}$/);
+ guarded.rejected.add(input.requestId);
+ const known={status:409,code:'WRITE_CUTOVER_REJECTED',outcome:'not_committed'};
+ await assert.rejects(alice.receipt('alice',input.requestId,'2026-10-20T16:59:59Z'),known);
+ await assert.rejects(alice.confirm('alice',input,NOW_UTC),known);
+ const afterExpiry='2026-10-20T03:15:00Z';
+ await assert.rejects(alice.confirm('alice',input,afterExpiry),known);
+ assert.equal(guarded.attempts.length,1);
+ await assert.rejects(alice.confirm('alice',{...input,requestId:'bau-member-expired-preview'},afterExpiry),{code:'TOKEN_EXPIRED'});
+ assert.equal(guarded.attempts.at(-1)?.recovery,undefined);
+
+ const tomorrow='2026-10-20T17:00:00Z';
+ const tomorrowPreview=await alice.preview('alice','weekly-maintenance',window,tomorrow);
+ await assert.rejects(alice.receipt('alice',input.requestId,tomorrow),{code:'WRITE_CUTOVER_HELD'});
+ await assert.rejects(alice.confirm('alice',{...input,previewToken:tomorrowPreview.token},tomorrow),{code:'WRITE_CUTOVER_HELD'});
+ assert.notEqual(guarded.attempts.at(-1)?.recovery?.authorityHash,guarded.attempts[0].recovery?.authorityHash);
+
+ await service.setStatus('pm','bau-schedule-paused-1','weekly-maintenance',2,'PAUSED',NOW_UTC);
+ await assert.rejects(alice.receipt('alice',input.requestId,NOW_UTC),{code:'WRITE_CUTOVER_HELD'});
+});
+
+test('BAU Confirm reserves without rejection recovery when a selected slot exceeds member authority',async()=>{
+ for(const {selected,task} of [
+  {selected:['2026-10-19','2026-10-12'],task:schedule().task},
+  {selected:['2026-10-19'],task:{...schedule().task,ownerId:'pm'}},
+  {selected:['2026-10-19'],task:{...schedule().task,requiresReview:true}},
+ ]){
+  const {store,service}=setup();await active(service,{...schedule(),task});
+  const guarded=guardedConfirm(store),alice=guarded.service.forSession('alice','sub-alice');
+  const preview=await alice.preview('alice','weekly-maintenance',window,NOW_UTC);
+  const input={requestId:'bau-member-unproved-01',scheduleId:'weekly-maintenance',expectedVersion:2,
+   previewToken:preview.token,selected,catchUpReason:'Member proposed catch-up'};
+  // A valid first slot may fail before the mixed selection reaches the unauthorized slot.
+  await assert.rejects(alice.confirm('alice',input,NOW_UTC),{code:selected.length>1?'IDEMPOTENCY_CONFLICT':'FORBIDDEN'});
+  assert.equal(guarded.attempts.length,1);
+  assert.equal(guarded.attempts[0].recovery,undefined);
+  guarded.rejected.add(input.requestId);
+  await assert.rejects(alice.receipt('alice',input.requestId,NOW_UTC),{code:'WRITE_CUTOVER_HELD'});
+ }
+});
 
 test('BA1: malformed rule objects return validation errors without partial schedule writes',async()=>{
  const {service,store}=setup();

@@ -35,8 +35,9 @@ import type {Repository} from './store.ts';import type {Identity,SessionClaims,C
 import {issueChallenge,issueSession,unseal,sameSecret,authenticateGoogle,verifyGoogleCredential,SESSION_SECONDS} from './auth.ts';
 import {signupStatus} from '../src/domain/registration.ts';
 import {lastLoginTimes} from '../src/domain/member-history.ts';
-import {applyCommand,activeActor,publicData,commandHash} from '../src/domain/engine.ts';import {DEFAULT_TEAMS,WORK_TYPES,type State,type Member} from '../src/domain/model.ts';
+import {applyCommand,activeActor,publicData,commandHash} from '../src/domain/engine.ts';import {DEFAULT_TEAMS,WORK_TYPES,type Command,type State,type Member} from '../src/domain/model.ts';
 import {accessEnforced,actorScope,can,workspaceAdmin,type ActorScope} from '../src/domain/access.ts';
+import {taskParents} from '../src/domain/task-hierarchy.ts';
 import {fteActualDetail,fteMemberDetail,fteRequests,fteReviewQueue,fteSummary,fteTaskDetail} from '../src/domain/fte-view.ts';
 import {DomainError,fail,record,text,identifier,dateOnly,parseEnvelope} from '../src/domain/validation.ts';
 import {recordLogin} from './login-history.ts';
@@ -44,7 +45,7 @@ import {serveKpiAsset} from './kpi-assets.ts';
 import {DemoKpiStore,type KpiStore} from './kpi-store.ts';
 import {kpiPage} from './kpi-read.ts';
 import {KpiService,versioned} from './kpi-protocol.ts';
-import {holdCutover,reserveInternalWrite,type KpiWriteIntent} from './write-cutover.ts';
+import {cutoverRecoveryPrincipal,holdCutover,knownCutoverRejection,reserveInternalWrite,type KpiWriteIntent} from './write-cutover.ts';
 export interface ApiConfig {workspaceId?:string;mode:'demo'|'google';vercel?:boolean;origin:string;secret:string;googleClientId:string;cronSecret?:string;cronHost?:string;integrationEncryptionKey?:string;writeCutoverHold?:boolean;}
 const SESSION='pm_session',CHALLENGE='pm_challenge';
 const legacyKpiWrites=new Set(['/api/kpi/records','/api/kpi/delete']);
@@ -88,6 +89,44 @@ function requiredQuery(url:URL,key:string):string{const value=url.searchParams.g
 export function checkActorScope(state:State,claims:SessionClaims):{actor:Member;scope:ActorScope}{
  const actor=activeActor(state,claims.uid);if(actor.googleSub!==claims.sub)fail('FORBIDDEN','บัญชี Google ไม่ตรงกับสมาชิก',403);
  return {actor,scope:actorScope(state.access,actor)};
+}
+const derivedBauRequest=/^bau_[0-9a-f]{38}$/;
+const directWorkspaceTargets=new Set<Command['type']>([
+ 'CREATE_TASK','CREATE_SUBTASK','UPDATE_TASK','TRANSITION_TASK','APPROVE_TASK','RETURN_TASK','ADD_UPDATE','SET_LINKS',
+ 'CREATE_PROJECT','UPDATE_PROJECT','ARCHIVE_PROJECT','CREATE_WORKSTREAM','UPDATE_WORKSTREAM','SET_WORKSTREAM_ACTIVE',
+ 'INVITE_MEMBER','REVIEW_SIGNUP','UPDATE_MEMBER','SET_MEMBER_TEAM_ROLE','SET_PROJECT_TEAMS','SET_ACCESS_CUTOVER_MODE','SAVE_VIEW','DELETE_VIEW',
+]);
+function workspaceRecoveryAuthority(state:State,scope:ActorScope,command:Command):string{
+ const referenced=new Set<string>(),values:unknown[]=[command];
+ while(values.length){
+  const value=values.pop();
+  if(typeof value==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(value))referenced.add(value);
+  else if(value&&typeof value==='object')for(const child of Object.values(value))values.push(child);
+ }
+ const related=(id:string)=>referenced.has(id),direct=directWorkspaceTargets.has(command.type),parents=taskParents(state);
+ for(const id of referenced){const parent=parents.get(id);if(parent)referenced.add(parent);}
+ const byId=<T extends {id:string}>(rows:T[])=>rows.sort((a,b)=>a.id.localeCompare(b.id));
+ const tasks=byId(state.tasks.filter(row=>!direct||related(row.id)));
+ for(const task of tasks){referenced.add(task.ownerId);referenced.add(task.workstream);referenced.add(task.projectId);}
+ const projects=byId(state.projects.filter(row=>!direct||related(row.id)));
+ for(const project of projects)referenced.add(project.ownerId);
+ const workstreams=byId(getWorkstreams(state).filter(row=>!direct||related(row.id)));
+ const current=byId((state.current??[]).filter(row=>{
+  if(row.kind==='login'||row.kind==='workstream'||row.kind==='preferences')return false;
+  if(!direct||related(row.entityId))return true;
+  if(row.kind!=='planning')return false;
+  const doc=row.body.document as {generatedTaskIds?:Record<string,string>}|undefined;
+  return Object.values(doc?.generatedTaskIds??{}).some(related);
+ }));
+ // A changed role, target owner or scope invalidates only the replay proof. No command is executed here.
+ return JSON.stringify([accessEnforced(state),scope.workspaceRole,[...scope.teamRoles],
+  tasks.map(row=>[row.id,row.ownerId,row.projectId,row.workstream,row.requiresReview,row.status,parents.get(row.id)]),
+  projects.map(row=>[row.id,row.ownerId,row.archived]),workstreams.map(row=>[row.id,row.teamId,row.active!==false]),
+  byId(state.members.filter(row=>!direct||related(row.id))).map(row=>[row.id,row.active,row.role]),
+  byId((state.access?.projectTeams??[]).filter(row=>!direct||related(row.projectId))).map(row=>[row.projectId,row.teamId]),
+  current.map(row=>[row.kind,row.entityId,row.body]),
+  ...(!direct?[state.fte,state.automation?.rules,state.automation?.notifications?.map(row=>[row.id,row.recipientId]),state.outcomeLinks]:[]),
+ ]);
 }
 function checkBootstrapScope(snapshot:BootstrapReadState,claims:SessionClaims):{actor:Member;scope:ActorScope}{
  const actor=snapshot.actor;if(!actor.active)fail('FORBIDDEN','บัญชีนี้ถูกปิดใช้งาน',403);if(actor.googleSub!==claims.sub)fail('FORBIDDEN','บัญชี Google ไม่ตรงกับสมาชิก',403);
@@ -392,20 +431,46 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
     const s=session();csrf(s);const b=await body(req,1_048_576);const candidate=b as {command?:{type?:unknown}};if(Buffer.byteLength(JSON.stringify(b),'utf8')>65_536&&!isPlanningCommand({type:typeof candidate?.command?.type==='string'?candidate.command.type:''}))fail('PAYLOAD_TOO_LARGE','ข้อมูลมีขนาดใหญ่เกินไป',413);const envelope=parseEnvelope(b);durableRequestId=envelope.requestId;operation=envelope.command.type;
     const cutover=repository.cutover;
     const intent:KpiWriteIntent|undefined=cutover?{lane:'workspace',actorId:s.uid,requestId:envelope.requestId,digest:commandHash(envelope.command)}:undefined;
-    const readReplay=async(state:State)=>{
+    const reservedNamespace=Boolean(cutover&&derivedBauRequest.test(envelope.requestId));
+    const readReplay=async(state:State,proven=false)=>{
+     const event=state.activity.find(row=>row.actorId===s.uid&&row.requestId===envelope.requestId);
+     const digest=intent?.digest;
      const receipt=await repository.receipt(s.uid,envelope.requestId);
-     if(receipt){if(receipt.requestHash!==(intent?.digest??commandHash(envelope.command)))fail('IDEMPOTENCY_CONFLICT','รหัสคำขอนี้ถูกใช้กับข้อมูลอื่นแล้ว',409);return receipt.result;}
+     const nativeAudit=event&&event.action!=='CREATE_TASK'&&event.action===envelope.command.type&&event.requestHash===digest;
+     if(reservedNamespace&&!proven&&receipt?.nativeWorkspaceOrigin!==true&&!nativeAudit)return null;
+     if(receipt){
+      if(reservedNamespace&&!proven&&event&&(receipt.result.id!==event.result.id||receipt.result.version!==event.result.version))return null;
+      if(receipt.requestHash!==(digest??commandHash(envelope.command)))fail('IDEMPOTENCY_CONFLICT','รหัสคำขอนี้ถูกใช้กับข้อมูลอื่นแล้ว',409);
+      return receipt.result;
+     }
      // Replays are resolved before any optional cross-store read, including in demo mode.
-     if(state.activity.some(event=>event.actorId===s.uid&&event.requestId===envelope.requestId))return applyCommand(state,s.uid,envelope).result;
+     if(event&&!proven)return applyCommand(state,s.uid,envelope).result;
      return null;
     };
     if(cutover&&intent){
-     const inspect=()=>repository.transact(async state=>{checkActorScope(state,s);return {state,result:await readReplay(state)};});
+     const inspect=(proven=false)=>repository.transact(async state=>{
+      const checked=checkActorScope(state,s),result=await readReplay(state,proven);
+      const principalHash=result?null:cutoverRecoveryPrincipal(config.secret,checked.actor.id,s.sub,workspaceRecoveryAuthority(state,checked.scope,envelope.command));
+      return {state,result:{result,principalHash}};
+     });
      const prior=await inspect();
-     if(prior){json(res,200,{result:prior});return true;}
-     const decision=await cutover.reserve(intent);
+     if(prior.result){json(res,200,{result:prior.result});return true;}
+     if(reservedNamespace&&await cutover.isWorkspaceReceipt?.(s.uid,intent.requestId,intent.digest)){
+      const {result}=await inspect(true);
+      if(!result)holdCutover();
+      json(res,200,{result});return true;
+     }
+     if(!prior.principalHash)holdCutover();
+     const rejection=await cutover.recoverRejected?.('workspace',s.uid,intent.requestId,prior.principalHash,intent.digest);
+     if(rejection?.status==='rejected'){
+      const latest=await inspect();
+      if(latest.result||latest.principalHash!==prior.principalHash)holdCutover();
+      knownCutoverRejection();
+     }
+     if(reservedNamespace)holdCutover();
+     const decision=await cutover.reserve(intent,{principalHash:prior.principalHash});
      if(decision==='committed'){
-      const result=await inspect();
+      const {result}=await inspect();
       if(!result)holdCutover();
       json(res,200,{result});return true;
      }

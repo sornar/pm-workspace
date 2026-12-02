@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {createServer,type Server} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import {Pool} from 'pg';
@@ -9,7 +9,7 @@ import {envelope,fixture,NOW} from './fixtures.ts';
 import {materializeCurrent} from '../src/domain/current-state.ts';
 import {parseEnvelope} from '../src/domain/validation.ts';
 import {applyCommand,commandHash} from '../src/domain/engine.ts';
-import {PostgresStateStore,readPmState,writePmState} from '../server/postgres-state.ts';
+import {PostgresStateStore,readPmState,writePmAudit,writePmState} from '../server/postgres-state.ts';
 import {createApiHandler} from '../server/http.ts';
 import {issueSession} from '../server/auth.ts';
 import {Repository} from '../server/store.ts';
@@ -36,6 +36,7 @@ const window={start:'2026-10-12',endExclusive:'2026-11-01'};
 
 test('Workspace and BAU cutover: native receipts, guarded writes and fenced rollback',async()=>{
  const f=await postgresFixture(), state=seed();
+ state.access!.teamMemberships[0].role='TEAM_PM';
  const roles:string[]=[], pools:Pool[]=[], servers:Server[]=[];
  const secret='local-only-workspace-bau-fixture-session-secret';
  const localUrl='postgresql://fixture:fixture@fixture.supabase.co/postgres';
@@ -45,7 +46,7 @@ test('Workspace and BAU cutover: native receipts, guarded writes and fenced roll
   roles.push(name);
   await f.admin.query(`grant ${group} to ${name}`);
   const url=new URL(f.adminUrl);url.username=name;url.password=password;
-  const pool=new Pool({connectionString:url.href,ssl:false,max:2});pools.push(pool);
+  const pool=new Pool({connectionString:url.href,ssl:false,max:1});pools.push(pool);
   return {name,pool};
  }
  async function surface(writer:Pool,cutover?:PostgresWriteCutover){
@@ -53,13 +54,17 @@ test('Workspace and BAU cutover: native receipts, guarded writes and fenced roll
   const bau=new BauService(store.bauStore(),secret);
   const cfg={mode:'google' as const,origin:'http://127.0.0.1',secret,googleClientId:'synthetic'};
   const handler=createApiHandler(cfg,new Repository(store),undefined,undefined,undefined,{log:()=>{}},{recurringBau:bau});
-  const server=createServer((req,res)=>{void handler(req,res);});servers.push(server);
+  const server=createServer((req,res)=>{
+   if(req.headers['x-fixture-drop-ack']==='1')res.end=(()=>{res.destroy();return res;}) as typeof res.end;
+   void handler(req,res);
+  });servers.push(server);
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   cfg.origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;
-  const request=(path:string,payload?:unknown,member=state.members[0])=>{
+  const request=(path:string,payload?:unknown,member=state.members[0],dropAck=false)=>{
    const session=issueSession(member,secret);
    return fetch(cfg.origin+path,{method:payload===undefined?'GET':'POST',signal:AbortSignal.timeout(5000),
-    headers:{Cookie:'pm_session='+session.token,Origin:cfg.origin,'Content-Type':'application/json','X-CSRF-Token':session.claims.csrf},
+    headers:{Cookie:'pm_session='+session.token,Origin:cfg.origin,'Content-Type':'application/json','X-CSRF-Token':session.claims.csrf,
+     ...(dropAck?{'X-Fixture-Drop-Ack':'1'}:{})},
     ...(payload===undefined?{}:{body:JSON.stringify(payload)})});
   };
   return {bau,request};
@@ -70,6 +75,14 @@ test('Workspace and BAU cutover: native receipts, guarded writes and fenced roll
   assert.equal(response.headers.get('cache-control'),'no-store');
   assert.equal(await response.text(),'');
  }
+ async function notCommitted(response:Response){
+  assert.equal(response.status,409);
+  const {error}=await response.json();
+  assert.equal(error.code,'WRITE_CUTOVER_REJECTED');assert.equal(error.outcome,'not_committed');
+  assert.equal(error.details,undefined);
+ }
+ const derived=(day:string)=>'bau_'+createHash('sha256').update(JSON.stringify(['weekly-maintenance',day])).digest('hex').slice(0,38);
+ const bauState=(requestId:string)=>({requestId,command:{type:'SET_BAU_SCHEDULE_STATE',scheduleId:'weekly-maintenance',version:99,status:'PAUSED'}});
  const cutoff=()=>f.admin.query('select pm_cutover.close_generation()');
  try{
   await f.admin.query("insert into pm_workspace.pm_storage(scope,source_fingerprint) values($1,'isolated write cutover')",[scope]);
@@ -82,6 +95,14 @@ test('Workspace and BAU cutover: native receipts, guarded writes and fenced roll
   const historical=await before.request('/api/commands',legacy);
   assert.equal(historical.status,200);const historicalBody=await historical.json();
   await before.bau.saveSchedule('pm','bau-cutover-legacy',template(),now);
+  const oldPrefixed=workspaceCommand('bau_'+'a'.repeat(38),'Historical Workspace with a prefixed request');
+  const knownLegacyPrefix=await before.request('/api/commands',oldPrefixed);
+  assert.equal(knownLegacyPrefix.status,200);const legacyPrefixBody=await knownLegacyPrefix.json();
+  const collision=workspaceCommand(derived('2026-10-26'),'Legacy Workspace task with a colliding request');
+  assert.equal((await before.request('/api/commands',collision,state.members[1])).status,200);
+  await writePmAudit(f.admin,scope,Array.from({length:101},()=>({id:'evt_'+randomUUID(),actorId:'pm',action:'LOGIN_SUCCESS',entityId:'pm',
+   detail:'synthetic history window',createdAt:NOW,requestId:'',requestHash:'',result:{id:'pm',version:1},changes:{}})));
+  assert.equal((await readPmState(f.admin,scope)).activity.some(event=>event.requestId===collision.requestId||event.requestId===oldPrefixed.requestId),false);
 
   await cutoff();
   const rolesToRegister=[
@@ -97,6 +118,8 @@ test('Workspace and BAU cutover: native receipts, guarded writes and fenced roll
   assert.equal(legacyBau.status,200);await legacyBau.arrayBuffer();
   for(const lane of ['classic','period','workspace','bau'])await f.admin.query("select pm_cutover.resolve_inherited_hold('*',$1,'synthetic prior cohort was verified')",[lane]);
   await f.admin.query("select pm_cutover.reopen('synthetic-current',$1)",[scope]);
+  assert.deepEqual(await (await candidate.request('/api/commands',oldPrefixed)).json(),legacyPrefixBody);
+  await held(await candidate.request('/api/commands',workspaceCommand('bau_'+'b'.repeat(38),'Reserved namespace must stay empty')));
 
   const create=workspaceCommand('workspace-cutover-current','Guarded Workspace task');
   const submitted=await candidate.request('/api/commands',create);
@@ -121,8 +144,55 @@ test('Workspace and BAU cutover: native receipts, guarded writes and fenced roll
    {lane:'bau',request:ba.requestId,status:'committed'},
    {lane:'workspace',request:create.requestId,status:'committed'},
   ]);
+  console.log('fixture-checkpoint recovery-and-namespace');
+  await held(await candidate.request('/api/commands',workspaceCommand(derived('2026-10-19'),'Never replay a BAU inner receipt as Workspace'),state.members[1]));
+  const collisionAt='2026-11-02T03:00:00Z',collisionPreview=await candidate.bau.preview('alice','weekly-maintenance',window,collisionAt);
+  const managerConfirm={...ba,requestId:'bau-inner-collision',previewToken:collisionPreview.token,selected:['2026-10-26'],
+   catchUpReason:'A synthetic late occurrence needs Team PM authority'};
+  await assert.rejects(candidate.bau.forSession('alice',state.members[1].googleSub).confirm('alice',managerConfirm,collisionAt),
+   {code:'IDEMPOTENCY_CONFLICT'});
+  await notCommitted(await candidate.request('/api/recurring-bau/outcome/'+managerConfirm.requestId,undefined,state.members[1]));
+  assert.equal((await f.admin.query("select count(*)::int as count from pm_workspace.bau_occurrences where scope=$1 and original_recurrence_id='2026-10-26'",[scope])).rows[0].count,0);
+
+  console.log('fixture-checkpoint recovery-durable-rejection');
+  const revokedBau=bauState('bau-recovery-revoked-manager');
+  await assert.rejects(async()=>{const response=await candidate.request('/api/recurring-bau/commands',revokedBau,state.members[1],true);await response.text();});
+  await notCommitted(await candidate.request('/api/recurring-bau/outcome/'+revokedBau.requestId,undefined,state.members[1]));
+  const demote=envelope({type:'SET_MEMBER_TEAM_ROLE',memberId:'alice',teamId:'MASTER_ORDER_ALLOCATION',expectedVersion:1,role:'TEAM_MEMBER',active:true},'recovery-demote-manager');
+  assert.equal((await candidate.request('/api/commands',demote)).status,200);
+  await held(await candidate.request('/api/recurring-bau/outcome/'+managerConfirm.requestId,undefined,state.members[1]));
+  await assert.rejects(candidate.bau.forSession('alice',state.members[1].googleSub).confirm('alice',managerConfirm,collisionAt),
+   {code:'WRITE_CUTOVER_HELD'});
+  const revoked=await candidate.request('/api/recurring-bau/outcome/'+revokedBau.requestId,undefined,state.members[1]);
+  assert.ok(revoked.status>=400);assert.doesNotMatch(await revoked.text(),/WRITE_CUTOVER_REJECTED/);
+  const forbidden={...demote,requestId:'workspace-recovery-permission-denied',command:{...demote.command,expectedVersion:2}};
+  assert.equal((await candidate.request('/api/commands',forbidden,state.members[1])).status,403);
+  assert.deepEqual((await f.admin.query('select status,recovery_principal_hash from pm_cutover.admission where scope=$1 and request=$2',
+   [scope,forbidden.requestId])).rows,[{status:'rejected',recovery_principal_hash:null}]);
+  await held(await candidate.request('/api/commands',forbidden,state.members[1]));
+
+  const lostBau=bauState('bau-recovery-lost-ack');
+  await assert.rejects(async()=>{const response=await candidate.request('/api/recurring-bau/commands',lostBau,state.members[0],true);await response.text();});
+  await notCommitted(await candidate.request('/api/recurring-bau/outcome/'+lostBau.requestId));
+  await notCommitted(await candidate.request('/api/recurring-bau/commands',lostBau));
+  const wrongBau=await candidate.request('/api/recurring-bau/commands',{...lostBau,command:{...lostBau.command,version:98}});
+  assert.ok(wrongBau.status>=400);assert.doesNotMatch(await wrongBau.text(),/WRITE_CUTOVER_REJECTED/);
+
+  const lostWorkspace={...stale,requestId:'workspace-recovery-lost-ack'};
+  await assert.rejects(async()=>{const response=await candidate.request('/api/commands',lostWorkspace,state.members[0],true);await response.text();});
+  await notCommitted(await candidate.request('/api/commands',lostWorkspace));
+  const wrongWorkspace=await candidate.request('/api/commands',{...lostWorkspace,command:{...lostWorkspace.command,version:9}});
+  assert.ok(wrongWorkspace.status>=400);assert.doesNotMatch(await wrongWorkspace.text(),/WRITE_CUTOVER_REJECTED/);
+  const wrongSubject=await candidate.request('/api/commands',lostWorkspace,{...state.members[0],googleSub:'revoked-test-subject'});
+  assert.ok(wrongSubject.status>=400);assert.doesNotMatch(await wrongSubject.text(),/WRITE_CUTOVER_REJECTED/);
+
+  const oldRejection={...stale,requestId:'workspace-recovery-markerless'};
+  const oldIntent={lane:'workspace' as const,actorId:'pm',requestId:oldRejection.requestId,digest:commandHash(parseEnvelope(oldRejection).command)};
+  assert.equal(await control.reserve(oldIntent),'reserved');await control.reject(oldIntent);
+  await held(await candidate.request('/api/commands',oldRejection));
   await assert.rejects(currentWorkspace.pool.query('update pm_workspace.pm_tasks set title=title where scope=$1',[scope]),{code:'55000'});
-  await assert.rejects(f.admin.query('truncate pm_workspace.pm_webhook_outbox'),{code:'55000'});
+   // Include referencing fixture tables so PostgreSQL reaches the cutover trigger.
+   await assert.rejects(f.admin.query('truncate pm_workspace.pm_webhook_outbox cascade'),{code:'55000'});
 
   const pending=workspaceCommand('workspace-cutover-unknown','Unknown Workspace task');
   const intent={lane:'workspace' as const,actorId:'pm',requestId:pending.requestId,digest:commandHash(parseEnvelope(pending).command)};
@@ -153,9 +223,15 @@ test('Workspace and BAU cutover: native receipts, guarded writes and fenced roll
   await cutoff();
   await f.admin.query("select pm_cutover.reopen('synthetic-fallback',$1)",[scope]);
   const rolledBack=await surface(fallbackWorkspace.pool,new PostgresWriteCutover(fallbackIngress.pool,fallbackWorkspace.pool,scope));
+  console.log('fixture-checkpoint recovery-on-fallback');
   await held(await rolledBack.request('/api/commands',pending));
   await held(await rolledBack.request('/api/commands',{...pending,requestId:'workspace-cutover-rekeyed'}));
   assert.deepEqual(await (await rolledBack.request('/api/commands',create)).json(),result);
+  await notCommitted(await rolledBack.request('/api/commands',lostWorkspace));
+  await notCommitted(await rolledBack.request('/api/recurring-bau/outcome/'+lostBau.requestId));
+  await held(await rolledBack.request('/api/commands',oldRejection));
+  await held(await candidate.request('/api/commands',lostWorkspace));
+  assert.deepEqual(await (await rolledBack.request('/api/commands',oldPrefixed)).json(),legacyPrefixBody);
   assert.deepEqual(await rolledBack.bau.confirm('alice',ba,now),generated);
   assert.equal((await rolledBack.request('/api/recurring-bau/outcome/'+ba.requestId,undefined,{...state.members[1],googleSub:'revoked-session'})).status,403);
   const schedule=await rolledBack.bau.setStatus('pm','bau-cutover-fallback','weekly-maintenance',2,'PAUSED',now);

@@ -109,7 +109,7 @@ export class PostgresBauStore implements BauStore {
   }catch(error){await client.query('rollback').catch(()=>{});throw error;}
   finally{client.release();}
  }
- async transact<T>(work:(draft:BauSnapshot,claimWrite?:()=>Promise<void>)=>Promise<T>,intent?:KpiWriteIntent):Promise<T>{
+ async transact<T>(work:(draft:BauSnapshot,claimWrite?:()=>Promise<void>,readTaskReceipt?:(actorId:string,requestId:string)=>Promise<boolean>)=>Promise<T>,intent?:KpiWriteIntent):Promise<T>{
   const client=await this.pool.connect().catch(error=>{if(intent)holdCutover();throw error;});
   let commitStarted=false,discard=false,rejection:unknown;
   try{
@@ -119,7 +119,12 @@ export class PostgresBauStore implements BauStore {
    // Same lock used by PostgresStateStore.withWriter: never commit BAU occurrence without the PM Task.
    await client.query("select pg_advisory_xact_lock(hashtextextended($1,0))",['pm_workspace:'+this.scope]);
    const before=await this.load(client),after=clone(before);
-   const result=await work(after,this.cutover&&intent?()=>claimCutover(client,this.scope,intent):undefined);
+   const readTaskReceipt=async(actorId:string,requestId:string)=>{
+    const result=await client.query('select 1 from pm_workspace.request_receipts where scope=$1 and actor_id=$2 and request_id=$3',
+     [this.scope,actorId,requestId]);
+    return Boolean(result.rowCount);
+   };
+   const result=await work(after,this.cutover&&intent?()=>claimCutover(client,this.scope,intent):undefined,readTaskReceipt);
    await persist(client,this.scope,before,after);
    commitStarted=true;
    const committed=await client.query('commit');
