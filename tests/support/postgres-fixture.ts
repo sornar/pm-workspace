@@ -21,10 +21,60 @@ export async function postgresFixture(options:PostgresFixtureOptions={}){
  const pools:Pool[]=[];
  const close=async()=>{await Promise.all(pools.map(p=>p.end()));await setup.end();await admin.query(`drop database ${database} with (force)`);await admin.query(`drop role if exists ${login}`);await admin.end();};
  try{
-  for(const role of ['anon','authenticated'])await setup.query(`do $$ begin if not exists(select 1 from pg_roles where rolname='${role}') then create role ${role} nologin; end if; end $$`);
-  await setup.query(`create table public.teams(team_name text primary key,is_active boolean not null default true,sort_order integer not null default 0);
-   create table public.kpis(id bigint primary key,name text not null,owner text not null,team text not null references public.teams(team_name),department text,target numeric not null,actual numeric not null,unit text not null,start_date date not null,end_date date not null,remark text,smart json not null,sort_order integer not null,rating_grade smallint not null check(rating_grade between 1 and 5),rating_criteria json not null,last_year_result numeric,rating_justification text not null default '',midyear_comment text not null default '',yearend_comment text not null default '',created_at timestamptz not null default now(),updated_at timestamptz not null default now());
-   alter table public.teams enable row level security;alter table public.kpis enable row level security;`);
+  for(const role of ['anon','authenticated','service_role'])await setup.query(`do $$ begin if not exists(select 1 from pg_roles where rolname='${role}') then create role ${role} nologin; end if; end $$`);
+  // Match the native display-name FKs and managed timestamps from the pinned legacy Team migration.
+  // Only the referenced auth user identity is needed from the provider's auth schema.
+  await setup.query(`
+   create schema auth;
+   create table auth.users(id uuid primary key);
+   create table public.teams (
+    team_name text primary key, is_active boolean not null default true, sort_order integer not null default 0,
+    created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+    constraint teams_name_not_blank check (btrim(team_name) <> '')
+   );
+   create table public.app_users (
+    user_id uuid primary key references auth.users(id) on delete cascade, username text not null,
+    authority text not null default 'editor', is_active boolean not null default true,
+    created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+    constraint app_users_username_format check (username = lower(btrim(username)) and username ~ '^[a-z0-9._-]{3,64}$'),
+    constraint app_users_authority check (authority in ('admin', 'editor', 'viewer'))
+   );
+   create unique index app_users_username_lower_uidx on public.app_users(lower(username));
+   create table public.user_team_access (
+    user_id uuid not null references public.app_users(user_id) on delete cascade,
+    team_name text not null references public.teams(team_name) on update cascade on delete restrict,
+    created_at timestamptz not null default now(),
+    primary key (user_id, team_name)
+   );
+   create index user_team_access_team_idx on public.user_team_access(team_name);
+   create table public.kpis(
+    id bigint primary key, name text not null, owner text not null,
+    team text not null references public.teams(team_name) on update cascade on delete restrict,
+    department text, target numeric not null, actual numeric not null, unit text not null,
+    start_date date not null, end_date date not null, remark text, smart json not null, sort_order integer not null,
+    rating_grade smallint not null check(rating_grade between 1 and 5), rating_criteria json not null, last_year_result numeric,
+    rating_justification text not null default '', midyear_comment text not null default '', yearend_comment text not null default '',
+    created_at timestamptz not null default now(), updated_at timestamptz not null default now()
+   );
+   create index kpis_team_idx on public.kpis(team);
+   alter table public.teams enable row level security;
+   alter table public.app_users enable row level security;
+   alter table public.user_team_access enable row level security;
+   alter table public.kpis enable row level security;
+   create schema private;
+   revoke all on schema private from public, anon, authenticated, service_role;
+   create function private.set_managed_updated_at() returns trigger
+   language plpgsql security invoker set search_path = '' as $$
+   begin new.updated_at := now(); return new; end
+   $$;
+   revoke all on function private.set_managed_updated_at() from public, anon, authenticated, service_role;
+   create trigger teams_set_updated_at before update on public.teams
+    for each row execute function private.set_managed_updated_at();
+   create trigger app_users_set_updated_at before update on public.app_users
+    for each row execute function private.set_managed_updated_at();
+  `);
+  const legacyTimestamps=new URL('../../supabase/migrations/20260711065541_security_and_audit_hardening.sql',import.meta.url);
+  await setup.query(await readFile(legacyTimestamps,'utf8'));
   const migrations=await readdir(new URL('../../supabase/migrations/',import.meta.url));
   for(const name of fixtureMigrationNames(migrations)){
    await options.beforeMigration?.(name,setup);

@@ -72,7 +72,8 @@ test('KPI cutover: native Classic and Period commits, legacy replay and fenced r
   await assert.rejects(periodService.execute(actor.id,create('compatibility-claim'),at,'sub-pm'),held);
   assert.deepEqual(await classicService.execute(actor,classic),historical);
   await close();
-  assert.equal((await db.admin.query('select count(*)::int as count from pm_cutover.inherited_hold where released_at is null')).rows[0].count,4);
+  const initialHolds=await db.admin.query("select lane from pm_cutover.inherited_hold where scope='*' and released_at is null order by lane");
+  assert.deepEqual(initialHolds.rows.map(row=>row.lane),['auth','automation','bau','classic','google_groups','limiter','period','scim','team','workspace']);
   await assert.rejects(db.admin.query("update public.teams set team_name=team_name where team_id='MASTER_ORDER_ALLOCATION'"),{code:'55000'});
   await assert.rejects(db.admin.query('truncate pm_workspace.kpi_audit'),{code:'55000'});
   await assert.rejects(legacy.transaction(tx=>tx.put([{...draft,id:777}])),{code:'55000'});
@@ -91,7 +92,13 @@ test('KPI cutover: native Classic and Period commits, legacy replay and fenced r
    .then(({rows:[script]})=>db.admin.query(script.grant_sql));
   await assert.rejects(register(ownerMember.login,'kpi','synthetic-table-owner-member'),{code:'55000'});
   for(const lane of ['classic','period','workspace','bau']) await db.admin.query("select pm_cutover.resolve_inherited_hold('*',$1,'synthetic prior cohort independently empty')",[lane]);
+  assert.equal((await db.admin.query("select pm_cutover.scope_held($1,'classic') as held",[scope])).rows[0].held,true);
+  await db.admin.query("select pm_cutover.resolve_inherited_hold('*','team','synthetic legacy Team cohort independently empty')");
   await open('synthetic-current');
+
+  const {rows:[unboundTeam]}=await admission.pool.query(`select pm_cutover.reserve($1,'team','fixture-operator','team-unbound',
+   pm_cutover.team_rename_digest('DATA_REPORT','DATA&REPORT','Synthetic unbound Team')) as decision`,[scope]);
+  assert.equal(unboundTeam.decision,'held');
 
   const freshClassic={requestId:'classic-cutover-new',command:{type:'save',rows:[{...draft,id:223}],expected:{223:null}}};
   const freshPeriod=create('period-cutover-new');
