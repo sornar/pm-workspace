@@ -49,12 +49,12 @@ test('real PostgreSQL adapter, RLS and Team/Workstream transaction enforcement',
    await f.admin.query("update public.teams set is_active=true where team_id in ('MASTER_ORDER_ALLOCATION','DATA_REPORT')");
   });
   await t.test('preview deactivate produces durable partial success with no duplicate audit',async()=>{
-   const {id:_,...fields}=row;
+   const {id,...fields}=row;void id;
    const preview=await service.execute(actor,{requestId:'preview-00001',command:{type:'previewImport',rows:[{fields},{fields:{...fields,team:'DATA&REPORT',team_id:'DATA_REPORT'}}]}});
    await f.admin.query("update public.teams set is_active=false where team_id='MASTER_ORDER_ALLOCATION'");
-   const failed={requestId:'apply-failed-0001',command:{type:'applyImportRow',importId:preview.id,index:0}};
+   const failed={requestId:'apply-failed-0001',command:{type:'applyImportRow' as const,importId:preview.id,index:0}};
    const result=await service.execute(actor,failed);assert.equal(result.status,'failed');assert.deepEqual(await service.execute(actor,failed),result);
-   const saved={requestId:'apply-saved-00001',command:{type:'applyImportRow',importId:preview.id,index:1}};
+   const saved={requestId:'apply-saved-00001',command:{type:'applyImportRow' as const,importId:preview.id,index:1}};
    const success=await service.execute(actor,saved);assert.equal(success.status,'created');assert.deepEqual(await service.execute(actor,saved),success);
    assert.equal((await service.read('audit')).filter(e=>e.action==='IMPORT_CREATE').length,1);
    await f.admin.query("update public.teams set is_active=true where team_id='MASTER_ORDER_ALLOCATION'");

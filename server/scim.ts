@@ -32,7 +32,13 @@ function assertScimAuthority(state:State,hash:string|null):ProvisioningState{
  return p;
 }
 function validEmail(value:unknown):string{const email=text(value,'userName',254).toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))fail('VALIDATION','SCIM userName must be an email address.');return email;}
-function external(value:unknown,label='externalId'):string{const v=text(value,label,128);if(/[\u0000-\u001f]/u.test(v))fail('VALIDATION',`Invalid ${label}.`);return v;}
+function external(value:unknown,label='externalId'):string{
+ const id=text(value,label,128);
+ for(let index=0;index<id.length;index++){
+  if(id.charCodeAt(index)<32)fail('VALIDATION',`Invalid ${label}.`);
+ }
+ return id;
+}
 function bool(value:unknown,label:string):boolean{if(typeof value!=='boolean')fail('VALIDATION',`${label} must be boolean.`);return value;}
 function integer(value:string|null,name:string,def:number,min:number,max:number):number{if(value===null)return def;const n=Number(value);if(!Number.isSafeInteger(n)||n<min||n>max)fail('VALIDATION',`Invalid SCIM ${name}.`);return n;}
 function sourceAssignmentId(mapping:ProvisioningGroupMapping,user:ProvisioningUser){return `${mapping.id}_${digest(user.externalId).slice(0,24)}`;}
@@ -45,7 +51,9 @@ function operationRows(value:unknown):Array<{op:string;path:string;value:unknown
 function memberValues(value:unknown):string[]{if(!Array.isArray(value)||value.length>500)fail('VALIDATION','Invalid SCIM Group members.');return [...new Set(value.map(item=>external(record(item).value,'member value')))].sort();}
 
 export interface ScimRequest {method:string;path:string;query:URLSearchParams;headers:{authorization?:string};body?:unknown;}
-export interface ScimResponse {status:number;body:Record<string,any>;}
+type ScimResource=ReturnType<typeof userResource>|ReturnType<typeof groupResource>;
+type ScimResponseBody=ScimResource|ReturnType<typeof scimError>['body']|ReturnType<typeof page<ScimResource>>;
+export interface ScimResponse {status:number;body:ScimResponseBody;}
 export interface ScimCutoverContext {secret:string;requestId:string;}
 interface ScimAuthority {hash:string;cutover?:ScimCutoverContext;}
 

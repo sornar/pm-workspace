@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
-import {createWebhookOutboxDelivery,type WebhookTransport} from '../server/webhook-outbox.ts';
+import {createWebhookOutboxDelivery,type WebhookTransport,type WebhookTransportRequest} from '../server/webhook-outbox.ts';
 import {encryptIntegrationSecret} from '../server/integration-secrets.ts';
 import type {DnsResolver} from '../server/webhook-security.ts';
 import {MemoryStore,Repository} from '../server/store.ts';
@@ -28,6 +28,8 @@ function queuedTransport(queue:Array<number|Error>,seen:Array<{body:string;heade
   return {status:next,retryAfter:null};
  };
 }
+
+type QueuedRequestObservations=Parameters<typeof queuedTransport>[1];
 
 test('due webhook delivery pins a validated public address, signs the exact body, and marks 2xx delivered',async()=>{
  const repo=new Repository(new MemoryStore(stateWithOutbox())),seen:Array<{body:string;headers:Record<string,string>;address:string}>=[];
@@ -147,10 +149,10 @@ test('retryable failures follow +1m, +5m, +30m, +2h then dead-letter on attempt 
 
 test('terminal 4xx and redirects dead-letter immediately while network errors remain retryable',async()=>{
  for(const [outcome,expectedCode] of [[400,'HTTP_400'],[302,'WEBHOOK_REDIRECT']] as const){
-  const repo=new Repository(new MemoryStore(stateWithOutbox())),seen:any[]=[];const worker=createWebhookOutboxDelivery(repo,KEY,{resolver:resolvePublic,transport:queuedTransport([outcome],seen)});
+  const repo=new Repository(new MemoryStore(stateWithOutbox())),seen:QueuedRequestObservations=[];const worker=createWebhookOutboxDelivery(repo,KEY,{resolver:resolvePublic,transport:queuedTransport([outcome],seen)});
   await worker.deliverDue(NOW);const row=(await repo.read()).automation!.outbox[0];assert.equal(row.status,'DEAD');assert.equal(row.lastErrorCode,expectedCode);assert.equal(row.attempts,1);
  }
- const repo=new Repository(new MemoryStore(stateWithOutbox())),seen:any[]=[];const worker=createWebhookOutboxDelivery(repo,KEY,{resolver:resolvePublic,transport:queuedTransport([new Error('socket failed')],seen)});
+ const repo=new Repository(new MemoryStore(stateWithOutbox())),seen:QueuedRequestObservations=[];const worker=createWebhookOutboxDelivery(repo,KEY,{resolver:resolvePublic,transport:queuedTransport([new Error('socket failed')],seen)});
  await worker.deliverDue(NOW);const row=(await repo.read()).automation!.outbox[0];assert.equal(row.status,'PENDING');assert.equal(row.attempts,1);assert.equal(row.nextAttemptAt,'2026-09-19T03:01:00.000Z');assert.equal(row.lastErrorCode,'WEBHOOK_TRANSPORT');
 });
 
@@ -162,13 +164,13 @@ test('Retry-After can postpone but never shorten a scheduled retry',async()=>{
 
 test('private DNS rebinding is refused before transport and does not block another endpoint delivery',async()=>{
  const state=stateWithOutbox(2);state.automation!.endpoints.push({...state.automation!.endpoints[0],id:'endpoint_private',url:'https://private.example.com/hook'});state.automation!.outbox[0].endpointId='endpoint_private';
- const resolver:DnsResolver=async hostname=>hostname==='private.example.com'?[{address:'10.0.0.1',family:4}]:[{address:'93.184.216.34',family:4}],seen:any[]=[];
+ const resolver:DnsResolver=async hostname=>hostname==='private.example.com'?[{address:'10.0.0.1',family:4}]:[{address:'93.184.216.34',family:4}],seen:QueuedRequestObservations=[];
  const repo=new Repository(new MemoryStore(state));const result=await createWebhookOutboxDelivery(repo,KEY,{resolver,transport:queuedTransport([204],seen)}).deliverDue(NOW);const rows=(await repo.read()).automation!.outbox;
  assert.equal(result.claimed,2);assert.equal(result.delivered,1);assert.equal(result.dead,1);assert.equal(rows[0].status,'DEAD');assert.equal(rows[0].lastErrorCode,'WEBHOOK_PRIVATE_ADDRESS');assert.equal(rows[1].status,'DELIVERED');assert.equal(seen.length,1);
 });
 
 test('concurrent workers lease one due row once',async()=>{
- const repo=new Repository(new MemoryStore(stateWithOutbox())),seen:any[]=[];const transport:WebhookTransport=async request=>{seen.push(request);await new Promise(resolve=>setTimeout(resolve,20));return {status:204,retryAfter:null};};
+ const repo=new Repository(new MemoryStore(stateWithOutbox())),seen:WebhookTransportRequest[]=[];const transport:WebhookTransport=async request=>{seen.push(request);await new Promise(resolve=>setTimeout(resolve,20));return {status:204,retryAfter:null};};
  const a=createWebhookOutboxDelivery(repo,KEY,{resolver:resolvePublic,transport}),b=createWebhookOutboxDelivery(repo,KEY,{resolver:resolvePublic,transport});
  const results=await Promise.all([a.deliverDue(NOW),b.deliverDue(NOW)]);assert.equal(results[0].claimed+results[1].claimed,1);assert.equal(seen.length,1);assert.equal((await repo.read()).automation!.outbox[0].status,'DELIVERED');
 });

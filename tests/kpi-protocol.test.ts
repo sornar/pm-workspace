@@ -4,7 +4,7 @@ import {DemoKpiStore} from '../server/kpi-store.ts';import {digest,KpiService,ve
 import type {CutoverAdmission,KpiWriteIntent,WriteCutover} from '../server/write-cutover.ts';
 const pm={id:'pm',name:'PM',role:'PM'},member={id:'member',name:'Member',role:'MEMBER'};
 const row={id:10,name:'Original',owner:'Owner',team:'MASTER&ORDER ALLOCATION',team_id:'MASTER_ORDER_ALLOCATION',workstream_id:null,target:100,actual:0,unit:'%',start_date:'2026-01-01',end_date:'2026-12-31',rating_grade:3,sort_order:0,smart:{},rating_criteria:{},remark:'Preserve'};
-const request=(requestId:string,command:unknown)=>({requestId,command});
+const request=<const Command extends {type:string}>(requestId:string,command:Command)=>({requestId,command});
 test('annual KPI writes require an explicit writable gate and still replay committed receipts',async()=>{
  const store=new DemoKpiStore(),service=new KpiService(store);
  const created=request('gate-created',{type:'save',rows:[row],expected:{10:null}});
@@ -71,7 +71,7 @@ test('versioned updates reject stale writes, immutable receipts survive restart,
   const update=request('update-0001',{type:'save',rows:[{...row,actual:25}],expected:{10:saved.revision}});
   await service.execute(pm,update);await assert.rejects(()=>service.execute(member,request('stale-00001',{type:'save',rows:[{...row,actual:90}],expected:{10:saved.revision}})),/KPI_CONFLICT/);
   await assert.rejects(()=>service.execute(member,request('create-0001',{type:'delete',ids:[10],expected:{10:saved.revision}})),/IDEMPOTENCY_CONFLICT/);
-  const audit=await service.read('audit');assert.equal(audit.length,2);assert.equal(audit[0].before.actual,0);assert.equal(audit[0].after.actual,25);
+  const audit=await service.read('audit');assert.equal(audit.length,2);assert.equal(audit[0].before?.actual,0);assert.equal(audit[0].after?.actual,25);
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('delete archives, only PM restores, and stale delete leaves data intact',async()=>{
@@ -84,13 +84,13 @@ test('delete archives, only PM restores, and stale delete leaves data intact',as
 test('import preview uses ID only, preserves blanks and zeros, rejects duplicates and applies partial success exactly once',async()=>{
  const store=new DemoKpiStore(),service=new KpiService(store);await service.execute(pm,request('create-0001',{type:'save',rows:[row],expected:{10:null}}));
  const preview=await service.execute(member,request('preview-001',{type:'previewImport',rows:[{id:10,fields:{actual:0,remark:''}},{id:999,fields:row},{fields:{...row,id:undefined}},{id:12,fields:{}},{id:12,fields:{}}]}));
- assert.equal(preview.rows[0].after.remark,'Preserve');assert.equal(preview.rows[0].after.actual,0);assert.equal(preview.rows[1].status,'invalid');assert.equal(preview.rows[3].status,'invalid');assert.equal(preview.rows[4].status,'invalid');
+ assert.equal(preview.rows[0].after?.remark,'Preserve');assert.equal(preview.rows[0].after?.actual,0);assert.equal(preview.rows[1].status,'invalid');assert.equal(preview.rows[3].status,'invalid');assert.equal(preview.rows[4].status,'invalid');
  assert.equal((await store.list(500,0)).length,1);
  const input=request('apply-00001',{type:'applyImportRow',importId:preview.id,index:0});const first=await service.execute(member,input);assert.equal(first.status,'updated');assert.deepEqual(await service.execute(member,input),first);
  assert.equal((await service.read('audit')).filter(e=>e.action==='IMPORT_UPDATE').length,1);
  const createFields={...row};delete (createFields as Partial<typeof row>).id;
  const fresh=await service.execute(member,request('preview-002',{type:'previewImport',rows:[{fields:createFields},{id:10,fields:{remark:'Cleared'},clear:['remark']}]}));
- assert.equal(fresh.rows[1].after.remark,null);
+ assert.equal(fresh.rows[1].after?.remark,null);
  await service.execute(member,request('apply-00002',{type:'applyImportRow',importId:fresh.id,index:0}));await service.execute(member,request('apply-00003',{type:'applyImportRow',importId:fresh.id,index:0}));assert.equal((await store.list(500,0)).length,2);
 });
 test('changes since preview skip one row; undo only reverses unchanged imported records',async()=>{
@@ -120,7 +120,7 @@ test('restore and import undo expire after 30 days',async()=>{
 });
 test('known row rejection is durably failed while the unaffected import row succeeds',async()=>{
  class ChangingTeams extends DemoKpiStore{removed=false;async teams(){const teams=await super.teams();return this.removed?teams.filter(t=>t.team_id!=='MASTER_ORDER_ALLOCATION'):teams;}}
- const store=new ChangingTeams(),service=new KpiService(store);const {id:_,...fields}=row;
+ const store=new ChangingTeams(),service=new KpiService(store);const {id,...fields}=row;void id;
  const preview=await service.execute(member,request('preview-001',{type:'previewImport',rows:[{fields},{fields:{...fields,team:'DATA&REPORT',team_id:'DATA_REPORT'}}]}));store.removed=true;
  assert.equal((await service.execute(member,request('apply-00001',{type:'applyImportRow',importId:preview.id,index:0}))).status,'failed');
  assert.equal((await service.execute(member,request('apply-00002',{type:'applyImportRow',importId:preview.id,index:1}))).status,'created');

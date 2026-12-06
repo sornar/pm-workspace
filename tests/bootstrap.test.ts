@@ -23,7 +23,7 @@ test('public bootstrap scope is deterministic and contains no mutable authority 
  assert.deepEqual(view.visibleTeamIds,[...scope.visibleTeamIds].sort());
  assert.deepEqual(view.teamRoles,[...scope.teamRoles].sort(([a],[b])=>a.localeCompare(b)).map(([teamId,role])=>({teamId,role})));
  assert.deepEqual(view.capabilities,[...scope.capabilities].sort());
- assert.equal('projectTeams' in (view as any),false);
+ assert.equal('projectTeams' in view,false);
 });
 
 test('Postgres bootstrap read is actor-scoped and does not load the workspace aggregate',async()=>{

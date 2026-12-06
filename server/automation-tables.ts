@@ -2,7 +2,7 @@ import type {AutomationState} from '../src/domain/automation-model.ts';
 import {emptyAutomationState} from '../src/domain/automation-model.ts';
 import {fail} from '../src/domain/validation.ts';
 
-export interface AutomationConnection {query(sql:string,values?:unknown[]):Promise<{rows:Record<string,any>[];rowCount?:number|null}>;}
+export interface AutomationConnection {query(sql:string,values?:unknown[]):Promise<{rows:Row[];rowCount?:number|null}>;}
 export const AUTOMATION_TABLE_NAMES=[
  'pm_automation_rules','pm_automation_occurrences','pm_notifications','pm_integration_endpoints','pm_webhook_outbox','pm_automation_runs'
 ] as const;

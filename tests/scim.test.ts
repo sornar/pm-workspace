@@ -60,19 +60,20 @@ test('SCIM bearer authentication uses stored hashes and never accepts missing/ra
 test('SCIM Users POST is idempotent by externalId and list pagination/filter stay bounded',async()=>{
  const repo=new Repository(new MemoryStore(scimState())),service=new ScimService(repo);
  const first=await service.handle({method:'POST',path:'/Users',query:new URLSearchParams(),headers:bearer,body:userPayload()});
- assert.equal(first.status,201);const id=String(first.body.id);
+ assert.equal(first.status,201);assert.ok('id' in first.body);const id=first.body.id;
  const replay=await service.handle({method:'POST',path:'/Users',query:new URLSearchParams(),headers:bearer,body:{...userPayload(),displayName:'Renamed externally'}});
- assert.equal(replay.status,200);assert.equal(replay.body.id,id);assert.equal(replay.body.displayName,'Renamed externally');
+ assert.equal(replay.status,200);assert.ok('id' in replay.body);assert.equal(replay.body.id,id);assert.equal(replay.body.displayName,'Renamed externally');
  const state=await repo.read();assert.equal(state.members.filter(row=>row.id===id).length,1);assert.equal(state.provisioning?.users?.length,1);
  const filtered=await service.handle({method:'GET',path:'/Users',query:new URLSearchParams({filter:'userName eq "ext.alice@example.com"',startIndex:'1',count:'10'}),headers:bearer});
- assert.equal(filtered.status,200);assert.equal(filtered.body.totalResults,1);assert.equal(filtered.body.Resources[0].id,id);
+ assert.equal(filtered.status,200);assert.ok('Resources' in filtered.body);assert.equal(filtered.body.totalResults,1);assert.equal(filtered.body.Resources[0].id,id);
  const tooLarge=await service.handle({method:'GET',path:'/Users',query:new URLSearchParams({count:'101'}),headers:bearer});
  assert.equal(tooLarge.status,400);
 });
 
 test('SCIM Group membership reconciles only configured mappings and removal revokes source-managed access',async()=>{
  const repo=new Repository(new MemoryStore(scimState())),service=new ScimService(repo);
- const created=await service.handle({method:'POST',path:'/Users',query:new URLSearchParams(),headers:bearer,body:userPayload()});const memberId=String(created.body.id);
+ const created=await service.handle({method:'POST',path:'/Users',query:new URLSearchParams(),headers:bearer,body:userPayload()});
+ assert.ok('id' in created.body);const memberId=created.body.id;
  const unknown=await service.handle({method:'POST',path:'/Groups',query:new URLSearchParams(),headers:bearer,body:{externalId:'unknown',displayName:'Unknown',members:[{value:memberId}]}});
  assert.equal(unknown.status,409);
  const group=await service.handle({method:'POST',path:'/Groups',query:new URLSearchParams(),headers:bearer,body:{externalId:'group-team-a',displayName:'Team A members',members:[{value:memberId}]}});
@@ -137,6 +138,8 @@ test('SCIM Group PATCH applies member operations to the writer snapshot across a
  const create=(externalId:string)=>service.handle({method:'POST',path:'/Users',...requestBase,body:userPayload(externalId,`${externalId}@example.com`)},context(externalId));
  const first=await create('ext-first'),second=await create('ext-second');
  assert.equal(first.status,201);assert.equal(second.status,201);
+ assert.ok('id' in first.body);assert.ok('id' in second.body);
+ const firstId=first.body.id,secondId=second.body.id;
  let release!:()=>void,signal!:()=>void;
  const next=new Promise<void>(resolve=>{release=resolve;}),started=new Promise<void>(resolve=>{signal=resolve;});
  store.decision=async intent=>{
@@ -145,12 +148,13 @@ test('SCIM Group PATCH applies member operations to the writer snapshot across a
  };
  const add=(id:string,requestId:string)=>service.handle({method:'PATCH',path:'/Groups/map-team-a',...requestBase,
   body:patchBody([{op:'add',path:'members',value:[{value:id}]}])},context(requestId));
- const pending=add(first.body.id,'group-first');
- try{await started;assert.equal((await add(second.body.id,'group-second')).status,200);}
+ const pending=add(firstId,'group-first');
+ try{await started;assert.equal((await add(secondId,'group-second')).status,200);}
  finally{release();}
  const response=await pending;
  assert.equal(response.status,200);
- assert.deepEqual(response.body.members.map((row:{value:string})=>row.value),[first.body.id,second.body.id].sort());
+ assert.ok('members' in response.body);
+ assert.deepEqual(response.body.members.map(row=>row.value),[firstId,secondId].sort());
 });
 
 test('SCIM HTTP routes use bearer authority without browser cookies or CSRF and reject browser-origin use',async()=>{

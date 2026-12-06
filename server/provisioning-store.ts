@@ -1,7 +1,7 @@
 import {emptyProvisioningState,type ProvisioningState,type ProvisioningDeprovision,type ProvisioningAssignment,type ProvisioningUser,type ProvisioningGroupMapping} from '../src/domain/provisioning.ts';
 import {fail} from '../src/domain/validation.ts';
 
-export interface ProvisioningConnection {query(sql:string,values?:unknown[]):Promise<{rows:Record<string,any>[];rowCount?:number|null}>;}
+export interface ProvisioningConnection {query(sql:string,values?:unknown[]):Promise<{rows:Row[];rowCount?:number|null}>;}
 export const PROVISIONING_TABLE_NAMES=['pm_provisioning_config','pm_provisioning_assignments','pm_deprovision_requests','pm_provisioning_users','pm_provisioning_group_mappings'] as const;
 export type ProvisioningTableName=typeof PROVISIONING_TABLE_NAMES[number];
 type Row=Record<string,unknown>;

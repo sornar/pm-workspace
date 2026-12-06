@@ -5,7 +5,7 @@ import {fail} from '../src/domain/validation.ts';
 import type {PublicActorScope,WorkspaceBootstrap,WorkspaceFeatures} from '../src/domain/workspace-bootstrap.ts';
 
 export interface BootstrapReadState {actor:Member;access:AccessState;workstreams:WorkstreamDefinition[];}
-export interface BootstrapQueryConnection {query(text:string,params?:unknown[]):Promise<{rows:Record<string,any>[]}>;}
+export interface BootstrapQueryConnection {query(text:string,params?:unknown[]):Promise<{rows:Record<string,unknown>[]}>;}
 
 const iso=(value:unknown)=>value instanceof Date?value.toISOString():new Date(String(value)).toISOString();
 export function publicBootstrapScope(scope:ActorScope):PublicActorScope{

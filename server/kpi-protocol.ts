@@ -5,7 +5,26 @@ import {holdCutover,type KpiWriteIntent} from './write-cutover.ts';
 
 export type KpiActor={id:string;name:string;role:string;admin?:boolean};
 const kpiAdmin=(actor:KpiActor)=>actor.admin??actor.role==='PM';
-export type JsonDoc=Record<string,any>;
+export type JsonDoc=Record<string,unknown>;
+type VersionedKpiRow=KpiRow & {revision:string};
+type ArchiveDocument=JsonDoc & {id:number;row:KpiRow;expiresAt:string;restored:boolean};
+type AuditDocument=JsonDoc & {action:string;before:KpiRow|null;after:KpiRow|null};
+type ImportRowStatus='ready'|'created'|'updated'|'skipped'|'failed';
+type ValidImportRow={
+ line:number;id:number;status:ImportRowStatus;operation:'create'|'update';
+ before:VersionedKpiRow|null;after:KpiRow;expected:string|null;clear:string[];
+ reason?:string;saved?:VersionedKpiRow;undone?:boolean;undoStatus?:'skipped'|'undone';undoReason?:string;
+};
+type InvalidImportRow={line:number;status:'invalid';reason:string;input:unknown;after?:never;saved?:never;undoStatus?:never};
+type ImportRow=ValidImportRow|InvalidImportRow;
+type ImportDocument<Row extends ImportRow=ImportRow>=JsonDoc & {id:string;actorId:string;createdAt:string;rows:Row[]};
+type UndoPreview=ImportDocument<ImportRow & {undoEligible:boolean}>;
+type KpiCommandResults={
+ save:VersionedKpiRow[];delete:{ok:true};restore:VersionedKpiRow;previewImport:ImportDocument;
+ applyImportRow:ImportRow;undoImportRow:ImportRow;previewUndo:UndoPreview;
+};
+type KpiCommandResult=KpiCommandResults[keyof KpiCommandResults];
+type KpiReceipt=JsonDoc & {hash:string;result:KpiCommandResult};
 export interface KpiTransaction {
  teams():Promise<KpiTeam[]>;
  workstreams():Promise<KpiWorkstream[]>;
@@ -23,12 +42,28 @@ export interface KpiTransaction {
 }
 const DAY=86400000;
 export function digest(value:unknown):string {
- const stable=(v:any):any=>v&&typeof v==='object'?(Array.isArray(v)?v.map(stable):Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])]))):v;
+ const stable=(value:unknown):unknown=>{
+  if(!value||typeof value!=='object')return value;
+  if(Array.isArray(value))return value.map(stable);
+  const fields=value as JsonDoc;
+  return Object.fromEntries(Object.keys(fields).sort().map(key=>[key,stable(fields[key])]));
+ };
  return createHash('sha256').update(JSON.stringify(stable(value))).digest('hex');
 }
-export function versioned(row:KpiRow):KpiRow {const {revision:_,...value}=row;return {...row,revision:digest(value)};}
-function business(row:KpiRow|JsonDoc):KpiRow {const {revision:_,created_at:__,updated_at:___,pm_revision:____,...value}=row;return value as KpiRow;}
-function canonicalRow(value:KpiRow|JsonDoc,teams:KpiTeam[]):KpiRow {const row={...business(value)} as JsonDoc;if((typeof row.team_id!=='string'||!row.team_id.trim())&&typeof row.team==='string'){const team=teams.find(t=>t.team_name===row.team);if(team)row.team_id=team.team_id;}if(row.workstream_id===undefined||row.workstream_id==='')row.workstream_id=null;return validateKpiRows([row])[0];}
+export function versioned(row:KpiRow):VersionedKpiRow {
+ const {revision,...value}=row;
+ void revision;
+ return {...row,revision:digest(value)};
+}
+function business(row:JsonDoc):JsonDoc {
+ const {revision,created_at,updated_at,pm_revision,...value}=row;
+ void revision;
+ void created_at;
+ void updated_at;
+ void pm_revision;
+ return value;
+}
+function canonicalRow(value:JsonDoc,teams:KpiTeam[]):KpiRow {const row={...business(value)};if((typeof row.team_id!=='string'||!row.team_id.trim())&&typeof row.team==='string'){const team=teams.find(t=>t.team_name===row.team);if(team)row.team_id=team.team_id;}if(row.workstream_id===undefined||row.workstream_id==='')row.workstream_id=null;return validateKpiRows([row])[0];}
 function assertClassification(row:KpiRow,teams:KpiTeam[],workstreams:KpiWorkstream[]):void {if(!teams.some(t=>t.team_id===row.team_id&&t.team_name===row.team&&t.is_active))fail('VALIDATION','Choose an active KPI team.',400);if(row.workstream_id&&!workstreams.some(w=>w.id===row.workstream_id&&w.team_id===row.team_id&&w.is_active))fail('VALIDATION','Choose an active Workstream from the same Team.',400);}
 async function canonicalBusiness(tx:KpiTransaction,value:KpiRow|JsonDoc):Promise<KpiRow>{const teams=await tx.teams(),workstreams=await tx.workstreams(),row=canonicalRow(value,teams);assertClassification(row,teams,workstreams);return row;}
 function id(value:unknown):number {if(typeof value!=='number'||!Number.isSafeInteger(value)||value<1)fail('VALIDATION','Invalid KPI ID.',400);return value;}
@@ -44,19 +79,26 @@ async function archive(tx:KpiTransaction,row:KpiRow,actor:KpiActor,request:strin
 // Every acknowledged result is committed in the same transaction as its data and audit.
 export class KpiService {
  private store:KpiStore;constructor(store:KpiStore){this.store=store;}
- async read(kind:string,limit=100,offset=0){return this.store.transaction(async tx=>{
+ async read(kind:'audit',limit?:number,offset?:number):Promise<AuditDocument[]>;
+ async read(kind:'archives',limit?:number,offset?:number):Promise<ArchiveDocument[]>;
+ async read(kind:'imports',limit?:number,offset?:number):Promise<ImportDocument[]>;
+ async read(kind:string,limit?:number,offset?:number):Promise<JsonDoc[]>;
+ async read(kind:string,limit=100,offset=0):Promise<JsonDoc[]>{return this.store.transaction(async tx=>{
   if(kind==='audit')return tx.events(limit,offset);
-  if(kind==='archives')return (await tx.documents('archive')).filter(d=>!d.restored&&Date.parse(d.expiresAt)>Date.now());
-  if(kind==='imports')return (await tx.documents('import')).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+  if(kind==='archives')return (await tx.documents('archive') as ArchiveDocument[]).filter(d=>!d.restored&&Date.parse(d.expiresAt)>Date.now());
+  if(kind==='imports')return (await tx.documents('import') as ImportDocument[]).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
   fail('NOT_FOUND','Unknown KPI collection.',404);
  });}
- async execute(actor:KpiActor,input:unknown,onValidated?:(requestId:string,operation:unknown)=>void):Promise<any>{
+ async execute<Operation extends keyof KpiCommandResults>(actor:KpiActor,input:{requestId:string;command:JsonDoc & {type:Operation}},
+  onValidated?:(requestId:string,operation:unknown)=>void):Promise<KpiCommandResults[Operation]>;
+ async execute(actor:KpiActor,input:unknown,onValidated?:(requestId:string,operation:unknown)=>void):Promise<KpiCommandResult>;
+ async execute(actor:KpiActor,input:unknown,onValidated?:(requestId:string,operation:unknown)=>void):Promise<KpiCommandResult>{
   const envelope=record(input),rid=requestId(envelope.requestId),command=record(envelope.command),hash=digest(command),key=actor.id+':'+rid;
   onValidated?.(rid,command.type);
   const cutover=this.store.cutover;
   const intent:KpiWriteIntent={lane:'classic',actorId:actor.id,requestId:rid,digest:hash};
   const readReceipt=async(tx:KpiTransaction)=>{
-   const receipt=await tx.receipt(key);
+   const receipt=await tx.receipt(key) as KpiReceipt|null;
    if(receipt&&receipt.hash!==hash)fail('IDEMPOTENCY_CONFLICT','Request ID already used for different data.',409);
    return receipt;
   };
@@ -91,7 +133,7 @@ export class KpiService {
   if(await this.store.cutover?.missingOutcomeHeld('classic',actor.id,id))holdCutover();
   return {status:'unfinished' as const};
  }
- private async apply(tx:KpiTransaction,actor:KpiActor,c:JsonDoc,rid:string):Promise<any>{
+ private async apply(tx:KpiTransaction,actor:KpiActor,c:JsonDoc,rid:string):Promise<KpiCommandResult>{
   if(c.type==='save'){
    const rows=validateKpiRows(c.rows),expected=record(c.expected),current=await tx.get(rows.map(r=>r.id));
    for(const row of rows){const before=current.find(r=>r.id===row.id);checkVersion(before,expected[row.id]);if(!before&&await tx.document('archive',String(row.id)))fail('ARCHIVED','This KPI ID is reserved for a deleted record. Restore it instead.',409);}
@@ -107,28 +149,31 @@ export class KpiService {
   }
   if(c.type==='restore'){
    if(!kpiAdmin(actor))fail('FORBIDDEN','Only a Workspace Admin can restore KPIs.',403);
-   const key=id(c.id),doc=await tx.document('archive',String(key));
+   const key=id(c.id),doc=await tx.document('archive',String(key)) as ArchiveDocument|null;
    if(!doc||doc.restored||Date.parse(doc.expiresAt)<=Date.now())fail('EXPIRED','Restore window has expired or record was already restored.',409);
    if((await tx.get([key])).length)conflict((await tx.get([key]))[0]);
    const restored=await canonicalBusiness(tx,doc.row),[saved]=await tx.put([restored]);doc.restored=true;await tx.writeDocument('archive',String(key),doc);await event(tx,actor,'RESTORE',rid,null,versioned(saved));return versioned(saved);
   }
   if(c.type==='previewImport'){
    if(!Array.isArray(c.rows)||!c.rows.length||c.rows.length>2000)fail('VALIDATION','Import 1–2,000 rows at a time.',400);
-   const importId=rid,counts=new Map<number,number>();for(const r of c.rows){const value=Number(r?.id);if(r?.id!=null&&r.id!=='')counts.set(value,(counts.get(value)??0)+1);}
+   const inputs=c.rows as ({id?:unknown}|null|undefined)[];
+   const importId=rid,counts=new Map<number,number>();for(const r of inputs){const value=Number(r?.id);if(r?.id!=null&&r.id!=='')counts.set(value,(counts.get(value)??0)+1);}
    const candidates=new Map<number,number>(),reserved=new Set(counts.keys());
-   c.rows.forEach((r:any,index:number)=>{if(r?.id==null||r.id===''){let key:number;do{key=Number(BigInt('0x'+randomBytes(6).toString('hex')))+1;}while(reserved.has(key));reserved.add(key);candidates.set(index,key);}});
+   inputs.forEach((r,index)=>{if(r?.id==null||r.id===''){let key:number;do{key=Number(BigInt('0x'+randomBytes(6).toString('hex')))+1;}while(reserved.has(key));reserved.add(key);candidates.set(index,key);}});
    const existing=await tx.get([...reserved].filter(n=>Number.isSafeInteger(n)&&n>0)),archived=new Set((await tx.documents('archive')).map(d=>d.id)),teams=await tx.teams(),workstreams=await tx.workstreams();
-   const rows=[];
-   for(let index=0;index<c.rows.length;index++){
-    const raw=c.rows[index];let before:KpiRow|null=null;
+   const rows:ImportRow[]=[];
+   for(let index=0;index<inputs.length;index++){
+    const raw=inputs[index];let before:KpiRow|null=null;
     try{
      const r=record(raw);let key:number;
      if(r.id!=null&&r.id!==''){key=id(Number(r.id));if(counts.get(key)!==1)fail('VALIDATION','Duplicate KPI ID in file.',400);before=existing.find(v=>v.id===key)??null;if(!before)fail('VALIDATION','Unknown KPI ID. Leave ID blank to create.',400);}
      else {key=candidates.get(index)!;if(existing.some(r=>r.id===key)||archived.has(key))fail('CONFLICT','Generated ID is already reserved. Validate a new preview.',409);}
-     const patch=record(r.fields),clear=r.clear??[];
-     if(!Array.isArray(clear)||clear.some(k=>!['workstream_id','department','remark','last_year_result','midyear_comment','yearend_comment','rating_justification'].includes(k)))fail('VALIDATION','Only optional fields can be cleared.',400);
-     const value:any=before?business(before):{actual:0,rating_grade:3,sort_order:0,smart:{},rating_criteria:{rating2Min:70,rating3Min:100,rating4Min:110,rating5Min:125}};
-     for(const [field,v] of Object.entries(patch)){if(['id','created_at','updated_at','revision'].includes(field))fail('VALIDATION','Invalid import field.',400);if(v!==null&&v!==undefined&&v!==''){if(['smart','rating_criteria'].includes(field))value[field]={...value[field],...record(v)};else value[field]=v;}}
+     const patch=record(r.fields),clearInput=r.clear??[];
+     const clearable:readonly unknown[]=['workstream_id','department','remark','last_year_result','midyear_comment','yearend_comment','rating_justification'];
+     if(!Array.isArray(clearInput)||clearInput.some((field:unknown)=>!clearable.includes(field)))fail('VALIDATION','Only optional fields can be cleared.',400);
+     const clear=clearInput as string[];
+     const value:JsonDoc=before?business(before):{actual:0,rating_grade:3,sort_order:0,smart:{},rating_criteria:{rating2Min:70,rating3Min:100,rating4Min:110,rating5Min:125}};
+     for(const [field,v] of Object.entries(patch)){if(['id','created_at','updated_at','revision'].includes(field))fail('VALIDATION','Invalid import field.',400);if(v!==null&&v!==undefined&&v!==''){if(['smart','rating_criteria'].includes(field))value[field]={...value[field] as JsonDoc,...record(v)};else value[field]=v;}}
      for(const field of clear)value[field]=['workstream_id','department','remark','last_year_result'].includes(field)?null:'';
      const after=canonicalRow({...value,id:key},teams);assertClassification(after,teams,workstreams);
      rows.push({line:index+2,id:key,status:'ready',operation:before?'update':'create',before:before?versioned(before):null,after,expected:before?versioned(before).revision:null,clear});
@@ -137,16 +182,22 @@ export class KpiService {
    const doc={id:importId,actorId:actor.id,createdAt:new Date().toISOString(),rows};await tx.writeDocument('import',importId,doc);await event(tx,actor,'IMPORT_PREVIEW',rid,null,null,importId);return doc;
   }
   if(c.type==='applyImportRow'||c.type==='undoImportRow'||c.type==='previewUndo'){
-   const importId=requestId(c.importId),doc=await tx.document('import',importId);if(!doc)fail('NOT_FOUND','Import not found.',404);
+   const importId=requestId(c.importId),doc=await tx.document('import',importId) as ImportDocument|null;if(!doc)fail('NOT_FOUND','Import not found.',404);
    const undo=c.type!=='applyImportRow';if(undo&&!kpiAdmin(actor))fail('FORBIDDEN','Only a Workspace Admin can undo imports.',403);
    if(Date.parse(doc.createdAt)+30*DAY<=Date.now())fail('EXPIRED','Import recovery window has expired.',409);
    if(!undo&&doc.actorId!==actor.id&&!kpiAdmin(actor))fail('FORBIDDEN','Only the importing member or a Workspace Admin can resume this import.',403);
    if(c.type==='previewUndo'){
-    const current=await tx.get(doc.rows.filter((r:any)=>r.saved).map((r:any)=>r.id));
-    return {...doc,rows:doc.rows.map((r:any)=>({...r,undoEligible:!!r.saved&&!r.undone&&current.some(v=>v.id===r.id&&versioned(v).revision===r.saved.revision)}))};
+    const savedRows=doc.rows.filter((row):row is ValidImportRow=>!!row.saved);
+    const current=await tx.get(savedRows.map(row=>row.id));
+    return {...doc,rows:doc.rows.map(row=>{
+     if(!row.saved)return {...row,undoEligible:false};
+     const {id,saved,undone}=row;
+     return {...row,undoEligible:!undone&&current.some(value=>value.id===id&&versioned(value).revision===saved.revision)};
+    })};
    }
-   if(!Number.isInteger(c.index)||c.index<0||c.index>=doc.rows.length)fail('VALIDATION','Invalid import row.',400);
-   const row=doc.rows[c.index];
+   const index=c.index as number;
+   if(!Number.isInteger(index)||index<0||index>=doc.rows.length)fail('VALIDATION','Invalid import row.',400);
+   const row=doc.rows[index];
    if(undo){
     if(!row.saved||row.undone)return row;
     const current=(await tx.get([row.id]))[0];
