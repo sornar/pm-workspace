@@ -1,15 +1,13 @@
 name: Package SmartKPI Preview
 
 on:
-  push:
-    branches: [sornar/dev/smartkpi-production-simplification]
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
   package:
-    if: github.repository == 'sornar/pm-workspace' && github.ref == 'refs/heads/sornar/dev/smartkpi-production-simplification' && github.event_name == 'push' && github.event.deleted == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

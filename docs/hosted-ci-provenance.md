@@ -11,7 +11,7 @@ npm run release:hosted-ci -- <hosted-policy.json> <candidate-sha> <run-id> <atte
 npm run release:verify -- <manifest.json> <candidate-repo> --evidence <signed-bundle.json> --hosted-ci <locator.json>
 ```
 
-The first command observes one exact run and returns nonzero on failure; its output always has releaseReady=false because it cannot approve a release. The enforced release CLI (schema smartkpi.release-verification.v3) uses the collector directly, adds only its live in-process verified row to the full mandatory matrix and fails nonzero until every other gate also passes. There is no saved-result/fixture-file/API-origin override. `--audit` remains provenance-only diagnostics, never a release approval.
+The first command observes one exact run and returns nonzero on failure. The release CLI (schema smartkpi.release-verification.v4) uses the collector directly and adds its live in-process result to the mandatory matrix. Use `--preflight` before promotion and the default enforcement mode to verify the completed release. `--audit` checks provenance for diagnostics.
 
 The protected `SMARTKPI_RELEASE_TRUST_FILE` from CD-04 contains an additional `hostedCi` object. For standalone observation, pass that hosted-policy object as its own file:
 
@@ -51,7 +51,7 @@ PR metadata is read again to reject head/base/merge movement during collection. 
 
 The workflow keeps its existing commands/security permissions/JSON-only upload but adds stable Verify CHECK labels and an attempt-specific artifact name. The writer checks actual Git HEAD equals GITHUB_SHA and tracked source is unchanged, then records repository ID, run attempt and PR head/base/merge context. It never treats local generation as host attestation, exports arbitrary environment variables, signs PM UAT or approves Production. Unsupported/missing metadata fails closed. An artifact from the old v1 writer is not accepted as v2.
 
-Signing still does not replace host verification: generic HOSTED_CI rows are rejected even with a valid CD-04 authority signature. Only collectHostedCi can create the private runtime capability consumed by getHostedCiEvidence; JSON serialization loses it. Other CD-04 signed lint/UAT/G1-G3/G5 rules remain in force.
+Only collectHostedCi can create the private runtime capability consumed by getHostedCiEvidence. The host verifies lint, automated acceptance, Production and resource evidence through the [release verification contract](release-verification.md).
 
 ## Transport and operational limits
 
@@ -63,7 +63,7 @@ The collector assumes the reviewed verifier, protected host policy, GitHub API/T
 
 Tests use synthetic API/archive responses and temporary Git fixtures. Real GitHub authentication/transport and a real passing candidate run are separate acceptance evidence. On 23 October 2026 the connected GitHub API returned 422 for R0 d7fa10e4; this does not establish any hosted PASS.
 
-No push/commit/deploy, production DB/auth/schema or schedule change is authorized here. SEC-01's broader CI secret-leakage audit, G3 UTF-8 CSV behavior, actual PM-signed UAT and G5 remain separate work.
+Record current security, automated acceptance, resource usage and deployment evidence for the candidate using [release verification](release-verification.md).
 
 ## Primary references
 

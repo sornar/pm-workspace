@@ -1,73 +1,56 @@
-# CD-04: enforced release verification
+# SmartKPI release verification
 
-Local development from commit d7fa10e4525079da2c423d38b8d6de7f18d420c7. This source copy is not a frozen or published candidate.
+## CI และ Preview
 
-## Commands
+`Verify PM Workspace` ทดสอบ push และ pull request บน GitHub Actions ด้วย PostgreSQL และ browser fixtures แยกจากข้อมูลจริง งานที่ถูกแทนที่บน ref เดียวกันหยุดอัตโนมัติ งาน package ทำต่อเมื่อ Verify และ runtime dependency audit ผ่านบน push ของ release branch ที่รองรับ `sornar/dev/release/*` และ branch simplification เดิม Package job ใช้ source และ SHA จาก event เดียวกันและสร้าง Preview artifact สำหรับมาตรวจรับในโปรเจกต์ที่มี Vercel Protection
 
-Run from the reviewed verifier checkout:
+ใช้ [Hosted CI provenance](hosted-ci-provenance.md) เพื่อตรวจ repository ID, workflow ID, hash ของ workflow และ receipt writer จาก trusted policy รวมถึง run/attempt, ชุดทดสอบ และ digest ของ artifact การแก้ workflow ต้องอัปเดต hash ที่ host pin หลัง review
+
+## ตรวจสองช่วงด้วย release verifier
+
+เรียกจาก verifier checkout ที่ review แล้ว พร้อม manifest และ clean candidate checkout
 
 ```text
-npm run release:verify -- <external-manifest.json> <clean-candidate-repo> --evidence <bundle.json>
+npm run release:verify -- manifest.json candidate-repo --evidence preflight-bundle.json --hosted-ci locator.json --preflight
+npm run release:verify -- manifest.json candidate-repo --evidence complete-bundle.json --hosted-ci locator.json
 ```
 
-`release:evidence` is the same enforced command. Exit 0 requires raw-Git provenance, trusted evidence assembly, and EVERY mandatory registry row to pass. Missing/empty/untrusted evidence, incomplete PM UAT, malformed inputs, dirty candidate, or an identity mismatch returns nonzero.
+- **Preflight** ส่งผล `readyToPromote=true` และ exit 0 เมื่อ G1–G6 ที่ใช้ก่อน promote ผ่านครบ รวม Protected Preview, build identity, DB compatibility, rollback และ authorization ที่ครอบคลุม candidate โดยตรง
+- **Production verification** ต้องมี preflight evidence ที่ยังใช้ได้และ observations เพิ่มจาก canonical alias, live candidate source และ Production smoke เมื่อครบจึงได้ `releaseReady=true` และ exit 0
+- **Audit** ใช้ `--audit` เพื่ออ่าน raw-Git provenance ผล exit 0 ยืนยันได้เฉพาะ provenance ทั้งสอง readiness flags เป็น false
 
-`--audit` is an explicit read-only diagnostic mode: exit 0 establishes provenance only. Its JSON says mode=audit and releaseReady remains false when release evidence is missing. It must never be used as a release approval command. Existing REL-01 provenance-only operators must opt into this diagnostic mode; default behavior intentionally changed.
+ตัวตรวจส่งออก `smartkpi.release-verification.v4` และใช้ registry ที่ล็อกไว้ใน [release acceptance](../src/domain/release-acceptance.ts) มันอ่านหลักฐานอย่างเดียว การ publish และ promote ใช้ execution lease และ credentials ของ operator แยกจาก GitHub runner
 
-The executable does not deploy, approve, write Git, sign, enroll a key, fetch GitHub/Vercel, modify a database or change a scheduler.
+## หลักฐานที่ใช้
 
-## Mandatory registry
-
-The frozen `MANDATORY_RELEASE_EVIDENCE` in src/domain/release-acceptance.ts is the sole enforced set. An input bundle cannot remove checks.
-
-| Gate | Required evidence |
+| Gate | หลักฐาน |
 | --- | --- |
-| G1 | LOCAL/G1_SCOPE: attributable scope disposition, including deferral of NEW Annual 2026 Cost Saving only |
-| G2 | LOCAL/G2_MANUAL_PREVIEW_CONFIRM: manual Preview + Confirm accepted; auto-create OFF |
-| G3 | LOCAL/G3_UTF8_CSV: UTF-8 CSV and iframe regression; XLSX OFF |
-| G4 | LOCAL: PROVENANCE, UNIT, KPI, LINT, TYPECHECK, BUILD, POSTGRES, CSV_REPEAT, E2E, DEPENDENCIES; HOSTED_CI/VERIFY; all seven PM UAT dimensions |
-| G5 | PRODUCTION: ALIAS, LIVE_SOURCE, BUILD_ROOT, DB_COMPATIBILITY, ROLLBACK_SMOKE, EXACT_APPROVAL |
+| G1 | ขอบเขตที่ตรวจได้และผล automated business workflows ที่ผูกกับ candidate |
+| G2 | Manual Preview + Confirm สำหรับ BAU ซึ่งเป็นพฤติกรรมผลิตภัณฑ์ และผล unit, Classic KPI, lint, typecheck, build, Postgres, CSV repeat และ E2E |
+| G3 | UTF-8 CSV, dependency audit และ automated acceptance ของ role scope, RLS, secrets และ data integrity |
+| G4 | Automated acceptance สำหรับ desktop, mobile, Thai, English, accessibility และ performance |
+| G5 | Git provenance, GitHub run/attempt, protected Preview, artifact identity, database compatibility, rollback และ standing authorization ที่ครอบคลุม exact candidate หลัง promote ต้องอ่าน alias, source และ smoke จาก canonical domain |
+| G6 | GitHub Free/Actions headroom, Vercel Hobby eligibility/headroom, Supabase Free/headroom, ARSA eligible usage หรือหลักฐาน 0 requests และค่าใช้จ่ายเพิ่มเป็นศูนย์ |
 
-PROVENANCE is observed from raw Git blobs by the CLI. The lint/PM UAT policy functions retain their original semantics. The generic matrix rejects an empty mandatory set; it remains a reusable pure helper, while the CLI always supplies the full frozen registry.
+กรณี automated acceptance ผูกแต่ละ receipt กับผลทดสอบที่ตรวจย้อนกลับได้ในชุดเดียวกับ SHA รวม role workflows ที่ใช้ environment ตรงกับ release plan หลักฐานเหล่านี้แทน Manual UAT ตาม [Release status](../RELEASE_STATUS.md) สถานะ PASS, FAIL, BLOCKED และ NOT_APPLICABLE รายงานตามสิ่งที่ทดสอบได้จริง G6 ต้องผ่านเสมอ
 
-## Trust boundary and receipt contract
+## Trust policy และ receipt
 
-The operator-controlled host environment must set `SMARTKPI_RELEASE_TRUST_FILE` to an absolute path to a separately provisioned trust policy. No trust root is accepted from the evidence bundle, candidate source or browser. The CLI resolves symlinks and rejects policy files inside the target candidate or verifier working directory. The protected host environment, trust-policy file and verifier executable are the trust boundary: whoever can replace them controls the verifier. Production provisioning/ACLs, actual accountable PM identity and real keys are deliberately NOT created by this package.
+ตั้ง `SMARTKPI_RELEASE_TRUST_FILE` ให้เป็น absolute path นอก verifier และ candidate checkouts ใช้ `smartkpi.release-trust.v1` พร้อม `candidateSha`, `authorities` และ `hostedCi` แต่ละ authority มี `keyId`, `memberId`, `publicKeyPem` แบบ Ed25519 และรายการ `checks` ที่ได้รับอนุญาต
 
-Policy shape (no real member/key is supplied in the source):
+Bundle ใช้ `smartkpi.release-bundle.v1` แต่ละ envelope มี `keyId`, `payload` ซึ่งเป็น JSON string ที่เซ็นแล้ว และ `signature` เป็น canonical Base64 ของลายเซ็น 64 bytes Payload ใช้ `smartkpi.release-receipt.v1` พร้อม `candidateSha`, `issuedAt`, `evidenceReference` และชนิดหลักฐาน
 
-```json
-{
-  "schema": "smartkpi.release-trust.v1",
-  "candidateSha": "<exact 40-character candidate SHA>",
-  "accountablePmMemberId": "<one authoritative PM member>",
-  "authorities": [{
-    "keyId": "<pinned key ID>",
-    "memberId": "<verified authority member>",
-    "publicKeyPem": "<Ed25519 public SPKI PEM>",
-    "checks": ["LOCAL/LINT"]
-  }]
-}
-```
+- `kind: "lint"` ใช้ `lint` ซึ่งมีจำนวน errors, warnings, baselineWarnings, changedWarnings และ releaseCriticalWarnings ที่ได้จาก lint collector
+- `kind: "checks"` ใช้รายการ `stage`, `check`, `status` และ `evidenceReference` ลงนามโดย authority ที่ได้รับ scope ตรงกับ observation นั้น
+- ทุก `RESOURCE` observation ต้องมี `validUntil` แบบ ISO timestamp ตรงกับเวลาที่หลักฐาน provider ยังใช้ได้ กรณีโควตาใช้จุดหมดอายุไม่เกินรอบ quota reset หรือ expiry ของ receipt แล้วแต่ว่าอย่างใดถึงก่อน
+- `LOCAL/PROVENANCE` และ `HOSTED_CI/VERIFY` มาจากการอ่าน Git และ GitHub จริงโดย verifier ส่วน `LOCAL/LINT` มาจาก lint receipt เฉพาะชนิด
 
-Bundle: `{schema:"smartkpi.release-bundle.v1",receipts:[{keyId,payload,signature}]}`. Each payload is the exact UTF-8 JSON string signed with Ed25519; signature is canonical Base64 of its 64 signature bytes. Verify the original bytes before parsing claims. No canonicalization, caller-provided verified flag or embedded public key can replace verification.
+หลักฐานเก่าที่มี PM UAT ให้อ่านตาม release record ของรุ่นนั้น สำหรับ v4 ให้ provision trust policy สำหรับชุด check ปัจจุบันและสร้าง bundle จาก automated observations ที่ตรวจได้ รหัสข้อผิดพลาดและ digest ในผล JSON ใช้ตามรอยการตรวจได้โดยไม่เปิดเผย private evidence references หรือ signature
 
-Every signed payload has schema `smartkpi.release-receipt.v1`, candidateSha, issuedAt (valid calendar timestamp with timezone), evidenceReference, and one kind:
+## Promote และบันทึกหลักฐาน
 
-- `lint`: lint={errors,warnings,baselineWarnings,changedWarnings,releaseCriticalWarnings}. A trusted lint collector must independently establish the report, candidate, baseline and affected/release-critical scope BEFORE signing. A plain ESLint exit 0 is insufficient.
-- `pm-uat`: uat={candidateSha,pmMemberId,signedAt,signedEvidenceReference,checks:[{dimension,result,evidenceReference}]}. The pinned key owner must equal the policy's accountable PM and the UAT member; every FULL_FUNCTIONAL/DESKTOP/MOBILE/TH/EN/REGRESSION/SECURITY result and reference must pass. Only then does the assembler supply signedEvidenceVerified=true to the existing PM UAT gate.
-- `checks`: checks=[{stage,check,status,evidenceReference}], for registered PASS/FAIL observations only. The pinned authority must be explicitly granted each stage/check. This form cannot supply PROVENANCE, LINT, any PM_UAT row or HOSTED_CI. CD-03 requires a fresh in-process GitHub observation for HOSTED_CI.
+เก็บ SHA, GitHub run/attempt, artifact digest, Preview deployment ID, staged Production ID และ rollback ID ใน release record เดียวกัน อ่าน DB compatibility และ rollback ก่อนปิด preflight จากนั้นใช้สิทธิ์เดิมของ operator โปรโมต staged Production deployment ตาม ID ที่ตรวจแล้ว อ่าน canonical alias และเรียก health/readiness ก่อนปิด release หากพบ regression ให้ใช้ rollback ที่ผ่าน compatibility ตาม release authorization และยืนยัน health หลังสลับกลับ
 
-A valid signature establishes the authorized issuer and payload integrity; it cannot make false underlying observations true. Only an independently trusted collector/verifier may be granted observation checks. In particular, arbitrary GitHub receipt JSON is NOT authoritative: CD-03 now verifies repository, event, actual checkout and PR head/merge SHA, exact latest run/attempt, reviewed workflow/writer digests, required successful steps and the host-bound artifact. The release CLI calls this collector directly via --hosted-ci <locator.json>; generic signatures and saved reports cannot supply HOSTED_CI/VERIFY. G5 needs its actual independently observed deployment/build-root/database/rollback evidence and exact approval. This package does not manufacture those facts or close actual hosted/Production acceptance.
-
-Unknown keys/algorithms/checks, tampering, unauthorized scope, wrong candidate, duplicate rows/authority IDs, invalid/failed gates, malformed data or missing roots fail closed. Assembly is atomic; one bad receipt discards the bundle's rows. Output contains stable failure codes and SHA-256 receipt references, never signature bytes, public PEM, signed payloads or private source references.
-
-## Verification and remaining release work
-
-Tests generate ephemeral Ed25519 keys, temporary policy files and synthetic Git repositories; none is real PM acceptance or production evidence. CD-04 synthetic signed fixtures now remain blocked on HOSTED_CI until CD-03 observes a matching host run. Tests cover omissions, forged evidence and in-source trust rejection.
-
-Real host trust provisioning, signer enrollment, hosted CI attestation (CD-03), PM-signed UAT and G5 production evidence remain external prerequisites. Production HOLD remains. No new candidate SHA is implied by local tests.
-
-## CD-03 integration
-
-See `hosted-ci-provenance.md` for the protected `hostedCi` policy, run locator, fresh API verification, v2 CI receipt and attempt-specific artifact contract. Local CD-03 tests never establish a real candidate's hosted pass.
+- [Hosted CI provenance](hosted-ci-provenance.md)
+- [GitHub environment secrets สำหรับ private repositories](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#environment-secrets)
+- [Vercel promoting a deployment](https://vercel.com/docs/deployments/promoting-a-deployment)

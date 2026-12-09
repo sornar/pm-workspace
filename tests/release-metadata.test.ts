@@ -5,7 +5,7 @@ import lock from '../package-lock.json' with {type:'json'};
 import {releaseMetadata} from '../src/lib/release.ts';
 
 test('release metadata uses package semantic version and local build fallback',()=>{
- assert.equal(manifest.version,'2.0.1');
+ assert.equal(manifest.version,'2.1.0');
  assert.equal(lock.version,manifest.version);
  assert.equal(lock.packages[''].version,manifest.version);
  assert.equal(releaseMetadata.version,manifest.version);
@@ -22,8 +22,15 @@ test('2.0 release note describes the approved user-visible capabilities',()=>{
  assert.ok(note.en.some(text=>/SCIM|Google Groups/i.test(text)));
 });
 
-test('2.0.1 current release identifies the operational hotfix in both languages',()=>{
- const note=releaseMetadata.releases[0];assert.equal(note.version,manifest.version);
+test('2.1.0 describes the weekly review task queues in both languages',()=>{
+ const note=releaseMetadata.releases[0];
+ assert.equal(note.version,manifest.version);
+ assert.ok(note.en.some(text=>/task queues.*Weekly Project Review/.test(text)));
+ assert.ok(note.th.some(text=>/คิวงาน.*Weekly Project Review/.test(text)));
+});
+
+test('2.0.1 retains the operational hotfix in both languages',()=>{
+ const note=releaseMetadata.releases.find(row=>row.version==='2.0.1');assert.ok(note);
  assert.ok(note.en.some(text=>/Scheduled automation.*authenticated/i.test(text)));
  assert.ok(note.en.some(text=>/Migration validation.*pending requests/i.test(text)));
  assert.equal(note.th.length,note.en.length);assert.ok(note.th.every(text=>text.trim().length>0));

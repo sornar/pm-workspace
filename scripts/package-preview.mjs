@@ -8,7 +8,7 @@ import {
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 const repository = 'sornar/pm-workspace';
-const ref = 'refs/heads/sornar/dev/smartkpi-production-simplification';
+const ref = process.env.GITHUB_REF ?? '';
 const target = 'preview';
 const vercelVersion = '66.0.0';
 const maxArchiveBytes = 48 * 1024 ** 2;
@@ -21,7 +21,8 @@ const {
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Expected a GitHub Actions runner');
 assert.equal(process.env.GITHUB_REPOSITORY, repository);
-assert.equal(process.env.GITHUB_REF, ref);
+assert.ok(ref === 'refs/heads/sornar/dev/smartkpi-production-simplification' ||
+  ref.startsWith('refs/heads/sornar/dev/release/'), 'Expected a SmartKPI release branch');
 assert.equal(process.env.GITHUB_EVENT_NAME, 'push');
 assert.match(commit ?? '', /^(?!0{40}$)[\da-f]{40}$/);
 assert.match(runId ?? '', /^[1-9]\d*$/);

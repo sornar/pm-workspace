@@ -1,7 +1,7 @@
 import {createHash,createPublicKey,verify} from 'node:crypto';
 import {
- evaluateReleaseLintGate,evaluatePmUatGate,MANDATORY_RELEASE_EVIDENCE,REQUIRED_PM_UAT_DIMENSIONS,signedTimestamp,
- type ReleaseEvidenceRow,type ReleaseLintEvidence,type PmUatSignedEvidence,
+ evaluateReleaseLintGate,MANDATORY_RELEASE_EVIDENCE,signedTimestamp,
+ type ReleaseEvidenceRow,type ReleaseLintEvidence,
 } from '../src/domain/release-acceptance.ts';
 
 const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -14,7 +14,7 @@ const required=new Set(MANDATORY_RELEASE_EVIDENCE.map(key));
 export interface ReleaseTrustPolicy {
  schema:'smartkpi.release-trust.v1';
  candidateSha:string;
- accountablePmMemberId:string;
+ accountablePmMemberId?:string;
  authorities:Array<{keyId:string;memberId:string;publicKeyPem:string;checks:string[]}>;
 }
 export interface SignedReleaseEnvelope {keyId:string;payload:string;signature:string;}
@@ -22,7 +22,7 @@ export interface ReleaseEvidenceBundle {schema:'smartkpi.release-bundle.v1';rece
 
 /** CD-04 trust boundary: only pinned Ed25519 signatures produce verified rows.
  * The host, not a bundle or browser, owns the key-to-member/check authorization mapping.
- * Lint and PM UAT claims always pass through their existing policy validators.
+ * Lint claims use the lint validator. Resource observations expire with their source evidence.
  */
 export function assembleTrustedReleaseEvidence(
  candidateSha:string,input:unknown,hostPolicy:unknown,
@@ -33,9 +33,9 @@ export function assembleTrustedReleaseEvidence(
  if(!record(hostPolicy))return reject('TRUST_POLICY_MISSING');
  if(hostPolicy.schema!=='smartkpi.release-trust.v1'||!sha(hostPolicy.candidateSha)
   ||hostPolicy.candidateSha.toLowerCase()!==candidateSha.toLowerCase()
-  ||!text(hostPolicy.accountablePmMemberId)||!Array.isArray(hostPolicy.authorities)||!hostPolicy.authorities.length)
+  ||!Array.isArray(hostPolicy.authorities)||!hostPolicy.authorities.length)
   return reject('TRUST_POLICY_INVALID');
- const authorities=new Map<string,{memberId:string;publicKey:ReturnType<typeof createPublicKey>;checks:Set<string>}>();
+ const authorities=new Map<string,{publicKey:ReturnType<typeof createPublicKey>;checks:Set<string>}>();
  try{
   for(const authority of hostPolicy.authorities){
    if(!record(authority)||!text(authority.keyId)||!text(authority.memberId)||!text(authority.publicKeyPem)
@@ -45,13 +45,14 @@ export function assembleTrustedReleaseEvidence(
     return reject('TRUST_AUTHORITY_INVALID');
    const publicKey=createPublicKey(authority.publicKeyPem);
    if(publicKey.asymmetricKeyType!=='ed25519')return reject('TRUST_KEY_ALGORITHM_UNSUPPORTED');
-   authorities.set(authority.keyId,{memberId:authority.memberId,publicKey,checks:new Set(authority.checks as string[])});
+   authorities.set(authority.keyId,{publicKey,checks:new Set(authority.checks as string[])});
   }
  }catch{return reject('TRUST_KEY_INVALID');}
  if(!record(input)||input.schema!=='smartkpi.release-bundle.v1'||!Array.isArray(input.receipts)
   ||!input.receipts.length||input.receipts.length>MANDATORY_RELEASE_EVIDENCE.length)
   return reject('EVIDENCE_BUNDLE_INVALID_OR_EMPTY');
  const seen=new Set<string>();
+ const now=Date.now();
  for(const envelope of input.receipts){
   try{
    if(!record(envelope)||!text(envelope.keyId)||typeof envelope.payload!=='string'
@@ -80,15 +81,6 @@ export function assembleTrustedReleaseEvidence(
     const decision=evaluateReleaseLintGate(payload.lint as unknown as ReleaseLintEvidence);
     add({stage:'LOCAL',check:'LINT',candidateSha,status:decision.pass?'PASS':'FAIL',verified:true});
     reasons.push(...decision.reasons.map(reason=>'LINT:'+reason));
-   }else if(payload.kind==='pm-uat'){
-    if(authority.memberId!==hostPolicy.accountablePmMemberId)throw new Error('PM_SIGNER_NOT_ACCOUNTABLE');
-    const evidence=payload.uat as PmUatSignedEvidence|null;
-    const decision=evaluatePmUatGate(evidence,{
-     frozenCandidateSha:candidateSha,accountablePmMemberIds:[authority.memberId],signedEvidenceVerified:true,
-    });
-    for(const check of REQUIRED_PM_UAT_DIMENSIONS)
-     add({stage:'PM_UAT',check,candidateSha,status:decision.pass?'PASS':'FAIL',verified:true});
-    reasons.push(...decision.reasons.map(reason=>'PM_UAT:'+reason));
    }else if(payload.kind==='checks'){
     if(!Array.isArray(payload.checks)||!payload.checks.length||payload.checks.length>MANDATORY_RELEASE_EVIDENCE.length)
      throw new Error('OBSERVATIONS_INVALID');
@@ -98,6 +90,11 @@ export function assembleTrustedReleaseEvidence(
       throw new Error('OBSERVATION_INVALID');
      if(row.stage==='PM_UAT'||row.stage==='HOSTED_CI'||(row.stage==='LOCAL'&&['PROVENANCE','LINT'].includes(row.check)))
       throw new Error('SPECIAL_GATE_BYPASS_REJECTED');
+     if(row.stage==='RESOURCE'){
+      if(typeof row.validUntil!=='string'||!signedTimestamp(row.validUntil))throw new Error('RESOURCE_EXPIRY_INVALID');
+      if(Date.parse(payload.issuedAt as string)>now||Date.parse(row.validUntil)<=now)
+       throw new Error('RESOURCE_EVIDENCE_NOT_CURRENT');
+     }
      add({stage:row.stage as ReleaseEvidenceRow['stage'],check:row.check,candidateSha,
       status:row.status as 'PASS'|'FAIL',verified:true});
      if(row.status!=='PASS')reasons.push('OBSERVATION_NOT_PASS:'+row.stage+'/'+row.check);

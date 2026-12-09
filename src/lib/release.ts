@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['เปิดคิวงานติดปัญหา เกินกำหนด และรอตรวจจาก Weekly Project Review โดยใช้โปรเจกต์และทีมที่เลือก'],
+ en:['Open blocked, overdue, and in-review task queues directly from the selected project and team in Weekly Project Review'],
+};
+
+const operationalHotfix:ReleaseNote={
+ version:'2.0.1',
+ date:null,
  th:['Scheduled automation ยังคงตรวจสิทธิ์บนโดเมนของ production deployment','ตรวจสอบ migration ได้โดยไม่เปลี่ยน pending requests หรือสร้าง backup'],
  en:['Scheduled automation remains authenticated across production deployment URLs','Migration validation leaves pending requests and backups unchanged']
 };
@@ -55,5 +62,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,platform,...history]
+ releases:[current,operationalHotfix,platform,...history]
 };

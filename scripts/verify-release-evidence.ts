@@ -4,7 +4,7 @@ import {assembleTrustedReleaseEvidence} from '../server/release-evidence.ts';
 import {collectHostedCi,getHostedCiEvidence} from '../server/hosted-ci-provenance.ts';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {evaluateReleaseProvenance,evaluateReleaseEvidenceMatrix,MANDATORY_RELEASE_EVIDENCE,type ReleaseEvidenceRow} from '../src/domain/release-acceptance.ts';
+import {evaluateReleaseProvenance,evaluateReleaseEvidenceMatrix,MANDATORY_RELEASE_EVIDENCE,PREFLIGHT_RELEASE_EVIDENCE,type ReleaseEvidenceRow} from '../src/domain/release-acceptance.ts';
 
 /** Read-only observations with enforced CD-04 exit status. --audit is diagnostic only. */
 type Entry={path:string;selected:boolean;bytes:number;sha256:string};
@@ -21,9 +21,11 @@ async function run():Promise<void> {
  // Both inputs are explicit: a clean checkout cannot silently inspect the old deployed snapshot.
  const [manifestPath,repo,...options]=process.argv.slice(2);
  if(!manifestPath||!repo)fail('RELEASE_INPUTS_REQUIRED');
- let audit=false,bundlePath:string|undefined,hostedPath:string|undefined;
+ let mode:'audit'|'preflight'|'enforce'='enforce';
+ let bundlePath:string|undefined,hostedPath:string|undefined;
  for(let i=0;i<options.length;i++){
-  if(options[i]==='--audit'&&!audit)audit=true;
+  if(options[i]==='--audit'&&mode==='enforce')mode='audit';
+  else if(options[i]==='--preflight'&&mode==='enforce')mode='preflight';
   else if(options[i]==='--evidence'&&!bundlePath&&options[i+1]&&!options[i+1].startsWith('--'))bundlePath=options[++i];
   else if(options[i]==='--hosted-ci'&&!hostedPath&&options[i+1]&&!options[i+1].startsWith('--'))hostedPath=options[++i];
   else fail('RELEASE_OPTIONS_INVALID');
@@ -126,10 +128,13 @@ async function run():Promise<void> {
   stage:'LOCAL',check:'PROVENANCE',candidateSha:commit,
   status:decision.pass?'PASS':'FAIL',verified:decision.pass,evidenceReference:decision.pass?'git:'+commit:undefined,
  },...assembled.rows,...(hostedRow?[hostedRow]:[])];
- const matrix=evaluateReleaseEvidenceMatrix(commit,supplied,MANDATORY_RELEASE_EVIDENCE);
- const releaseReady=decision.pass&&assembled.pass&&hosted.pass&&matrix.pass;
+ const required=mode==='preflight'?PREFLIGHT_RELEASE_EVIDENCE:MANDATORY_RELEASE_EVIDENCE;
+ const matrix=evaluateReleaseEvidenceMatrix(commit,supplied,required);
+ const gatesPassed=decision.pass&&assembled.pass&&hosted.pass&&matrix.pass;
+ const readyToPromote=mode==='preflight'&&gatesPassed;
+ const releaseReady=mode==='enforce'&&gatesPassed;
  console.log(JSON.stringify({
-  schema:'smartkpi.release-verification.v3',mode:audit?'audit':'enforce',
+  schema:'smartkpi.release-verification.v4',mode,
   provenance:{...decision,gitCommitSha:commit,gitTreeSha:tree,selectedSourceSha256:actualSourceSha256,
    selectedCount:selected.length,verifiedCount:verified,excludedCount:excluded.length,
    excludedInTree,unmanifestedPaths:extras.length,dirtyCandidateRepository:dirty,
@@ -137,10 +142,9 @@ async function run():Promise<void> {
    mismatchedPathCount:mismatches.length},
   trustedEvidence:{pass:assembled.pass,reasons:assembled.reasons,acceptedCount:assembled.rows.length},
   hostedCi:hosted,
-  evidenceMatrix:matrix,releaseReady,
-  note:'Local provenance does not establish hosted CI, signed PM UAT, or canonical Production approval.',
+  evidenceMatrix:matrix,readyToPromote,releaseReady,
  }));
- if(!decision.pass||(!audit&&!releaseReady))process.exitCode=1;
+ if(!decision.pass||(mode!=='audit'&&!gatesPassed))process.exitCode=1;
 }
 try{await run();}catch(error){
  console.error(JSON.stringify({status:'FAIL',code:error instanceof Error?error.message:'UNKNOWN_VERIFICATION_ERROR'}));

@@ -92,7 +92,8 @@ export function evaluatePmUatGate(
 
 export const SMARTKPI_RELEASE_POLICY={
  cloudExecutionRequired:false,
- pmUatRequired:true,
+ pmUatRequired:false,
+ automatedAcceptanceRequired:true,
  dependencyRemediationRequired:true,
  productionAliasEvidenceRequired:true,
 } as const;
@@ -137,7 +138,7 @@ export function evaluateReleaseProvenance(input:ReleaseProvenanceEvidence):Relea
 }
 
 /** REL-02: exact-candidate, stage-separated evidence; only independently validated references are trusted. */
-export type ReleaseEvidenceStage='LOCAL'|'HOSTED_CI'|'PM_UAT'|'PRODUCTION';
+export type ReleaseEvidenceStage='LOCAL'|'HOSTED_CI'|'ACCEPTANCE'|'PM_UAT'|'PRODUCTION'|'RESOURCE';
 export type ReleaseEvidenceStatus='PASS'|'FAIL'|'SKIPPED'|'NOT_RUN'|'UNVERIFIED';
 export interface ReleaseEvidenceRow {
  stage:ReleaseEvidenceStage;
@@ -149,19 +150,30 @@ export interface ReleaseEvidenceRow {
  evidenceReference?:string;
 }
 
-export type ReleaseGate='G1'|'G2'|'G3'|'G4'|'G5';
-/** CD-04: release callers cannot supply a reduced mandatory set. This is policy, not evidence. */
-export const MANDATORY_RELEASE_EVIDENCE:readonly Readonly<{gate:ReleaseGate;stage:ReleaseEvidenceStage;check:string}>[]=Object.freeze([
- {gate:'G1',stage:'LOCAL',check:'G1_SCOPE'},
- {gate:'G2',stage:'LOCAL',check:'G2_MANUAL_PREVIEW_CONFIRM'},
- {gate:'G3',stage:'LOCAL',check:'G3_UTF8_CSV'},
- ...['PROVENANCE','UNIT','KPI','LINT','TYPECHECK','BUILD','POSTGRES','CSV_REPEAT','E2E','DEPENDENCIES']
-  .map(check=>({gate:'G4' as const,stage:'LOCAL' as const,check})),
- {gate:'G4',stage:'HOSTED_CI',check:'VERIFY'},
- ...REQUIRED_PM_UAT_DIMENSIONS.map(check=>({gate:'G4' as const,stage:'PM_UAT' as const,check})),
- ...['ALIAS','LIVE_SOURCE','BUILD_ROOT','DB_COMPATIBILITY','ROLLBACK_SMOKE','EXACT_APPROVAL']
-  .map(check=>({gate:'G5' as const,stage:'PRODUCTION' as const,check})),
-].map(row=>Object.freeze(row)) as {gate:ReleaseGate;stage:ReleaseEvidenceStage;check:string}[]);
+export type ReleaseGate='G1'|'G2'|'G3'|'G4'|'G5'|'G6';
+type MandatoryCheck=Readonly<{gate:ReleaseGate;stage:ReleaseEvidenceStage;check:string}>;
+const checks=(gate:ReleaseGate,stage:ReleaseEvidenceStage,names:readonly string[]):MandatoryCheck[]=>
+ names.map(check=>Object.freeze({gate,stage,check}));
+
+/** The host enforces every preflight check before a promotion. */
+export const PREFLIGHT_RELEASE_EVIDENCE:readonly MandatoryCheck[]=Object.freeze([
+ ...checks('G1','LOCAL',['G1_SCOPE']),
+ ...checks('G1','ACCEPTANCE',['BUSINESS_WORKFLOWS']),
+ ...checks('G2','LOCAL',['G2_MANUAL_PREVIEW_CONFIRM','UNIT','KPI','LINT','TYPECHECK','BUILD','POSTGRES','CSV_REPEAT','E2E']),
+ ...checks('G3','LOCAL',['G3_UTF8_CSV','DEPENDENCIES']),
+ ...checks('G3','ACCEPTANCE',['AUTHORIZATION_RLS','SECRETS_DATA_INTEGRITY']),
+ ...checks('G4','ACCEPTANCE',['DESKTOP','MOBILE','TH','EN','ACCESSIBILITY','PERFORMANCE']),
+ ...checks('G5','LOCAL',['PROVENANCE']),
+ ...checks('G5','HOSTED_CI',['VERIFY']),
+ ...checks('G5','PRODUCTION',['PROTECTED_PREVIEW','BUILD_ROOT','DB_COMPATIBILITY','ROLLBACK_SMOKE','EXACT_APPROVAL']),
+ ...checks('G6','RESOURCE',['GITHUB_FREE_ACTIONS','VERCEL_HOBBY','SUPABASE_FREE','ARSA_API','ZERO_ADDITIONAL_COST']),
+]);
+
+/** A completed release adds evidence from the canonical domain after promotion. */
+export const MANDATORY_RELEASE_EVIDENCE:readonly MandatoryCheck[]=Object.freeze([
+ ...PREFLIGHT_RELEASE_EVIDENCE,
+ ...checks('G5','PRODUCTION',['ALIAS','LIVE_SOURCE','PRODUCTION_SMOKE']),
+]);
 
 export function evaluateReleaseEvidenceMatrix(
  candidateSha:string,

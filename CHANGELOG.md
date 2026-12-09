@@ -1,0 +1,11 @@
+# SmartKPI Changelog
+
+## 2.1.0 — Candidate
+
+- Weekly Project Review เปิดคิว Blocked, Overdue และ In review ของโปรเจกต์และทีมที่กำลังทบทวนได้จากตัวเลขสรุป รองรับ TH/EN และ keyboard
+- GitHub Actions ใช้ action pins และ package Preview ต่อเมื่อ Verify ของ SHA เดียวกันผ่าน เพิ่มการตรวจ advisory ของ runtime dependencies
+- Release verifier ใช้ automated acceptance และ G6 ที่หมดอายุได้ ตรวจความพร้อมก่อน promote และยืนยัน canonical Production ในขั้นปิด release
+
+## 2.0.1
+
+บันทึก release เดิมและหลักฐาน build อยู่ใน [Release verification](docs/release-verification.md) และ [Release status](RELEASE_STATUS.md)

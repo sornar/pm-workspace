@@ -11,13 +11,51 @@ function reviewPage(id='fixture-project',partial=false):ProjectReviewPage {
   items:[{id:'task:fixture-blocked',sourceKind:'TASK',sourceId:'fixture-blocked',title:'Current blocked task',reasons:['BLOCKED','OVERDUE'],ownerId:'demo_mali',ownerName:'Mali · Demo',dueDate:'2026-10-03',canAct:false,href:'/tasks?task=fixture-blocked'}]
  };
 }
-async function login(page:Page,member='Pakkad · Demo PM') {
+async function login(page:Page,member='Pakkad · Demo PM',team?:string) {
  await page.addInitScript(()=>{if(!localStorage.getItem('pm-language'))localStorage.setItem('pm-language','en');});
- await page.goto('/project-review?project=fixture-project&weekStart='+week);
+ await page.goto('/project-review?'+new URLSearchParams({project:'fixture-project',weekStart:week,...(team?{team}:{})}));
  await page.getByRole('button',{name:new RegExp(member)}).click();
  await expect(page.getByTestId('desktop-sidebar')).toBeAttached();
 }
 const review=(page:Page)=>page.getByRole('region',{name:'Weekly project review',exact:true});
+
+test('weekly review opens task queues with the review project and team filters',async({page})=>{
+ const snapshot=reviewPage();
+ snapshot.query.teamId='team-fixture';
+ snapshot.facts.review=1;
+ await page.route('**/api/project-review?*',route=>route.fulfill({json:snapshot}));
+ let commands=0;
+ page.on('request',request=>{if(new URL(request.url()).pathname==='/api/commands')commands++;});
+ await login(page,'Mali · Demo',snapshot.query.teamId);
+ const region=review(page);
+ for(const [label,parameter,value] of [
+  ['Blocked tasks','status','BLOCKED'],
+  ['Overdue tasks','queue','overdue'],
+  ['Tasks in review','status','IN_REVIEW'],
+ ]){
+  const link=region.getByRole('link',{name:label,exact:true});
+  await expect(link).toBeVisible();
+  const target=new URL((await link.getAttribute('href'))!,page.url());
+  expect(target.pathname).toBe('/tasks');
+  expect(Object.fromEntries(target.searchParams)).toEqual({project:snapshot.project.id,team:'team-fixture',[parameter]:value});
+ }
+ await page.setViewportSize({width:320,height:844});
+ await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ const overdue=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์'}).getByRole('link',{name:'เกินกำหนด',exact:true});
+ await expect(overdue).toBeVisible();
+ expect((await overdue.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+ await overdue.focus();
+ const filteredRead=page.waitForRequest(request=>{
+  const url=new URL(request.url());
+  return request.method()==='GET'&&url.pathname==='/api/tasks'&&url.searchParams.get('queue')==='overdue';
+ });
+ await page.keyboard.press('Enter');
+ await expect(page).toHaveURL(/\/tasks\?/);
+ const filters=new URL((await filteredRead).url()).searchParams;
+ expect(filters.get('project')).toBe(snapshot.project.id);
+ expect(filters.get('team')).toBe(snapshot.query.teamId);
+ expect(commands).toBe(0);
+});
 
 test('latest-state review separates the past FTE week, permitted source links and user-only print/download',async({page})=>{
  let commands=0;page.on('request',request=>{if(new URL(request.url()).pathname==='/api/commands')commands++;});
@@ -25,10 +63,17 @@ test('latest-state review separates the past FTE week, permitted source links an
  await login(page,'Mali · Demo');const region=review(page);
  await expect(region.getByText('Latest state checked at',{exact:true})).toBeVisible();
  await expect(region.getByText('FTE week',{exact:true})).toBeVisible();await expect(region).toContainText(week);
+ await expect(region.getByRole('link',{name:'Tasks in review',exact:true})).toHaveCount(0);
+ await expect(region.getByRole('link',{name:'Overdue tasks',exact:true})).toHaveAttribute('href','/tasks?project=fixture-project&queue=overdue');
  const item=region.getByRole('article');await expect(item).toContainText('Blocked');await expect(item).toContainText('Past due date');await expect(item).toContainText('Read only');
  await expect(item.getByRole('link',{name:'Open source',exact:true})).toHaveAttribute('href','/tasks?task=fixture-blocked');
- await page.evaluate(()=>{(window as any).__printCount=0;window.print=()=>{(window as any).__printCount++;};});
- await region.getByRole('button',{name:'Print review',exact:true}).click();expect(await page.evaluate(()=>(window as any).__printCount)).toBe(1);
+ await page.evaluate(()=>{
+  const browser=window as Window&{__printCount:number};
+  browser.__printCount=0;
+  window.print=()=>{browser.__printCount++;};
+ });
+ await region.getByRole('button',{name:'Print review',exact:true}).click();
+ expect(await page.evaluate(()=>(window as Window&{__printCount:number}).__printCount)).toBe(1);
  const download=page.waitForEvent('download');await region.getByRole('button',{name:'Download review CSV',exact:true}).click();
  const file=await download,content=await readFile((await file.path())!,'utf8');
  expect(content).toContain('Latest state');expect(content).toContain(week);expect(content).toContain('2026-10-04T10:00:00.000Z');expect(content).toContain('Current blocked task');expect(content).not.toContain('PRIVATE');

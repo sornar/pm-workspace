@@ -28,7 +28,8 @@ test('Q14 malformed lint evidence fails closed instead of coercing values',()=>{
 
 test('Q23 cloud execution stays an operational observation and is not an application release criterion',()=>{
  assert.equal(SMARTKPI_RELEASE_POLICY.cloudExecutionRequired,false);
- assert.equal(SMARTKPI_RELEASE_POLICY.pmUatRequired,true);
+ assert.equal(SMARTKPI_RELEASE_POLICY.pmUatRequired,false);
+ assert.equal(SMARTKPI_RELEASE_POLICY.automatedAcceptanceRequired,true);
  assert.equal(SMARTKPI_RELEASE_POLICY.dependencyRemediationRequired,true);
  assert.equal(SMARTKPI_RELEASE_POLICY.productionAliasEvidenceRequired,true);
 });

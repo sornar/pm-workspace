@@ -12,18 +12,24 @@ const SHA='a'.repeat(40);
 test('CD-04 an empty mandatory set never establishes release readiness',()=>{
  assert.equal(policy.evaluateReleaseEvidenceMatrix(SHA,[],[]).pass,false);
 });
-test('CD-04 the immutable registry covers G1-G5 and all enforced local checks',()=>{
+test('the immutable registry enforces G1-G6 and separates preflight from live evidence',()=>{
  const registry=(policy as Record<string,unknown>).MANDATORY_RELEASE_EVIDENCE as Array<{gate:string;stage:string;check:string}>;
  assert.ok(Array.isArray(registry)&&registry.length>0);
- assert.deepEqual([...new Set(registry.map(row=>row.gate))].sort(),['G1','G2','G3','G4','G5']);
+ assert.deepEqual([...new Set(registry.map(row=>row.gate))].sort(),['G1','G2','G3','G4','G5','G6']);
  for(const check of ['PROVENANCE','UNIT','KPI','LINT','TYPECHECK','BUILD','POSTGRES','CSV_REPEAT','E2E','DEPENDENCIES'])
   assert.ok(registry.some(row=>row.stage==='LOCAL'&&row.check===check),check);
+ assert.ok(registry.every(row=>row.stage!=='PM_UAT'));
+ assert.ok(registry.some(row=>row.stage==='ACCEPTANCE'&&row.check==='BUSINESS_WORKFLOWS'));
+ assert.deepEqual(registry.slice(policy.PREFLIGHT_RELEASE_EVIDENCE.length).map(row=>row.check),['ALIAS','LIVE_SOURCE','PRODUCTION_SMOKE']);
+ for(const check of ['PROTECTED_PREVIEW','BUILD_ROOT','DB_COMPATIBILITY','ROLLBACK_SMOKE','EXACT_APPROVAL'])
+  assert.ok(policy.PREFLIGHT_RELEASE_EVIDENCE.some(row=>row.stage==='PRODUCTION'&&row.check===check),check);
+ assert.equal(policy.PREFLIGHT_RELEASE_EVIDENCE.filter(row=>row.gate==='G6').length,5);
  assert.ok(Object.isFrozen(registry)&&registry.every(Object.isFrozen));
 });
 const keys=generateKeyPairSync('ed25519');
 const publicKeyPem=keys.publicKey.export({format:'pem',type:'spki'}).toString();
 const root=(checks:string[])=>({
- schema:'smartkpi.release-trust.v1',candidateSha:SHA,accountablePmMemberId:'pm-fixture',
+ schema:'smartkpi.release-trust.v1',candidateSha:SHA,
  authorities:[{keyId:'fixture',memberId:'pm-fixture',publicKeyPem,checks}],
 });
 const body=(extra:Record<string,unknown>={})=>({
@@ -36,9 +42,8 @@ const envelope=(payload:unknown)=>{
 };
 const bundle=(receipts:unknown[])=>({schema:'smartkpi.release-bundle.v1',receipts});
 const lint=()=>({errors:0,warnings:12,baselineWarnings:12,changedWarnings:0,releaseCriticalWarnings:0});
-const uat=()=>({
- candidateSha:SHA,pmMemberId:'pm-fixture',signedAt:'2026-10-23T18:55:00+07:00',signedEvidenceReference:'fixture:pm-signed',
- checks:policy.REQUIRED_PM_UAT_DIMENSIONS.map(dimension=>({dimension,result:'PASS',evidenceReference:'fixture:'+dimension})),
+const observation=(stage:string,check:string,extra:Record<string,unknown>={})=>({
+ stage,check,status:'PASS',evidenceReference:'fixture:'+check,...extra,
 });
 test('CD-04 raw PASS/verified booleans and self-supplied authorities cannot create trusted rows',()=>{
  const forged={...bundle([]),rows:[{stage:'LOCAL',check:'LINT',candidateSha:SHA,status:'PASS',verified:true}],
@@ -47,12 +52,13 @@ test('CD-04 raw PASS/verified booleans and self-supplied authorities cannot crea
  assert.equal(result.pass,false);
  assert.equal(result.rows.length,0);
 });
-test('CD-04 valid pinned signatures invoke lint and accountable PM UAT gates',()=>{
+test('pinned signatures admit lint and automated acceptance for the same candidate',()=>{
  const result=assembleTrustedReleaseEvidence(SHA,bundle([
-  envelope(body({kind:'lint',lint:lint()})),envelope(body({kind:'pm-uat',uat:uat()})),
- ]),root(['LOCAL/LINT',...policy.REQUIRED_PM_UAT_DIMENSIONS.map(x=>'PM_UAT/'+x)]));
+  envelope(body({kind:'lint',lint:lint()})),
+  envelope(body({kind:'checks',checks:[observation('ACCEPTANCE','BUSINESS_WORKFLOWS')]})),
+ ]),root(['LOCAL/LINT','ACCEPTANCE/BUSINESS_WORKFLOWS']));
  assert.equal(result.pass,true,JSON.stringify(result.reasons));
- assert.equal(result.rows.length,8);
+ assert.equal(result.rows.length,2);
  assert.ok(result.rows.every((r:{status:string;verified:boolean})=>r.status==='PASS'&&r.verified));
 });
 test('CD-04 lint warning growth and changed/critical warnings remain blocking after signature validation',()=>{
@@ -77,16 +83,22 @@ test('CD-04 forged, tampered, wrong-candidate, unauthorized and duplicated recei
  const outside=assembleTrustedReleaseEvidence(SHA,bundle([good]),root(['LOCAL/UNIT']));
  assert.equal(outside.pass,false);
 });
-test('CD-04 PM UAT requires pinned accountable signer, exact SHA and every checklist dimension',()=>{
- const grants=policy.REQUIRED_PM_UAT_DIMENSIONS.map(x=>'PM_UAT/'+x);
- for(const changed of [
-  {pmMemberId:'somebody-else'},{candidateSha:'b'.repeat(40)},{checks:uat().checks.slice(1)},
-  {signedAt:'2026-02-30T00:00:00Z'},
- ]){
-  assert.equal(assembleTrustedReleaseEvidence(SHA,bundle([envelope(body({kind:'pm-uat',uat:{...uat(),...changed}}))]),root(grants)).pass,false);
- }
- const wrongOwner={...root(grants),accountablePmMemberId:'another-pm'};
- assert.equal(assembleTrustedReleaseEvidence(SHA,bundle([envelope(body({kind:'pm-uat',uat:uat()}))]),wrongOwner).pass,false);
+test('manual UAT cannot satisfy automated acceptance',()=>{
+ const result=assembleTrustedReleaseEvidence(SHA,bundle([envelope(body({kind:'pm-uat'}))]),root(['ACCEPTANCE/BUSINESS_WORKFLOWS']));
+ assert.equal(result.pass,false);
+ assert.ok(result.reasons.includes('RECEIPT_KIND_UNSUPPORTED'));
+ assert.deepEqual(result.rows,[]);
+});
+test('resource evidence requires a current provider observation and an authorized signer',()=>{
+ const now=Date.now(),future=new Date(now+60_000).toISOString(),past=new Date(now-60_000).toISOString();
+ const verifyResource=(issuedAt:string,validUntil:unknown,grants=['RESOURCE/VERCEL_HOBBY'])=>assembleTrustedReleaseEvidence(
+  SHA,bundle([envelope(body({issuedAt,kind:'checks',checks:[observation('RESOURCE','VERCEL_HOBBY',{validUntil})]}))]),root(grants),
+ );
+ assert.equal(verifyResource(past,future).pass,true);
+ assert.ok(verifyResource(past,undefined).reasons.includes('RESOURCE_EXPIRY_INVALID'));
+ assert.ok(verifyResource(past,past).reasons.includes('RESOURCE_EVIDENCE_NOT_CURRENT'));
+ assert.ok(verifyResource(future,future).reasons.includes('RESOURCE_EVIDENCE_NOT_CURRENT'));
+ assert.ok(verifyResource(past,future,['RESOURCE/SUPABASE_FREE']).reasons.includes('CHECK_NOT_AUTHORIZED'));
 });
 test('CD-04 signed generic rows cannot bypass special lint, provenance or UAT validators',()=>{
  for(const [stage,check] of [['LOCAL','PROVENANCE'],['LOCAL','LINT'],['PM_UAT','FULL_FUNCTIONAL']]){
@@ -131,8 +143,15 @@ test('CD-04 enforced CLI exits nonzero for valid provenance with incomplete rele
   const enforced=run([]);assert.equal(enforced.status,1,enforced.stderr);
   const output=JSON.parse(enforced.stdout);assert.equal(output.provenance.pass,true);
   assert.equal(output.releaseReady,false);assert.equal(output.mode,'enforce');
+  const preflight=run(['--preflight']);assert.equal(preflight.status,1,preflight.stderr);
+  const before=JSON.parse(preflight.stdout);
+  assert.equal(before.readyToPromote,false);assert.equal(before.releaseReady,false);
+  assert.ok(before.evidenceMatrix.reasons.includes('MISSING_EVIDENCE:RESOURCE/ZERO_ADDITIONAL_COST'));
+  assert.ok(before.evidenceMatrix.reasons.includes('MISSING_EVIDENCE:PRODUCTION/PROTECTED_PREVIEW'));
+  assert.equal(before.evidenceMatrix.rows.some((row:{check:string})=>row.check==='ALIAS'),false);
   const audit=run(['--audit']);assert.equal(audit.status,0,audit.stderr);
   assert.equal(JSON.parse(audit.stdout).releaseReady,false);
+  assert.equal(JSON.parse(audit.stdout).readyToPromote,false);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -162,9 +181,9 @@ test('CD-04 signed fixtures require fresh CD-03 hosted observation and still rej
   writeFileSync(trustFile,JSON.stringify({...root(grants),candidateSha:candidate}));
   const receipts=[
    envelope(body({candidateSha:candidate,kind:'lint',lint:lint()})),
-   envelope(body({candidateSha:candidate,kind:'pm-uat',uat:{...uat(),candidateSha:candidate}})),
-   ...registry.filter(row=>row.check!=='PROVENANCE'&&row.check!=='LINT'&&row.stage!=='PM_UAT'&&row.stage!=='HOSTED_CI').map(row=>
-    envelope(body({candidateSha:candidate,kind:'checks',checks:[{stage:row.stage,check:row.check,status:'PASS',evidenceReference:'fixture:observation'}]}))),
+   ...registry.filter(row=>row.check!=='PROVENANCE'&&row.check!=='LINT'&&row.stage!=='HOSTED_CI').map(row=>
+    envelope(body({candidateSha:candidate,kind:'checks',checks:[observation(row.stage,row.check,
+     row.stage==='RESOURCE'?{validUntil:new Date(Date.now()+3_600_000).toISOString()}:undefined)]}))),
   ];
   const run=(trustPath:string)=>spawnSync(process.execPath,['--experimental-strip-types',
    resolve('scripts/verify-release-evidence.ts'),manifest,repo,'--evidence',bundleFile],{
@@ -183,7 +202,7 @@ test('CD-04 signed fixtures require fresh CD-03 hosted observation and still rej
    const missing=run(trustFile);assert.equal(missing.status,1,'omitted receipt '+i);
    const missingData=JSON.parse(missing.stdout);assert.equal(missingData.releaseReady,false);
    const omitted=JSON.parse(receipts[i].payload);
-   const check=omitted.kind==='lint'?'LOCAL/LINT':omitted.kind==='pm-uat'?'PM_UAT/FULL_FUNCTIONAL':omitted.checks[0].stage+'/'+omitted.checks[0].check;
+   const check=omitted.kind==='lint'?'LOCAL/LINT':omitted.checks[0].stage+'/'+omitted.checks[0].check;
    assert.ok(missingData.evidenceMatrix.reasons.includes('MISSING_EVIDENCE:'+check),check);
   }
   writeFileSync(bundleFile,JSON.stringify(bundle(receipts)));
