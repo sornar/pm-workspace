@@ -34,9 +34,10 @@ export function pipelineSteps(flow:Flow):Step[] {
   ];
 }
 
-export function operationEnvironment(input:NodeJS.ProcessEnv, step:Pick<Step,'tool'|'operation'|'action'>) {
-  const env = Object.fromEntries(Object.entries(input).filter(([key]) =>
+export function operationEnvironment(input:Readonly<Record<string,string|undefined>>, step:Pick<Step,'tool'|'operation'|'action'>) {
+  const inherited = Object.fromEntries(Object.entries(input).filter(([key]) =>
     /^(PATH|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|SYSTEMROOT|PROGRAMDATA|TEMP|TMP|TMPDIR|LANG|LC_ALL|XDG_CONFIG_HOME|XDG_CACHE_HOME|HTTPS_PROXY|HTTP_PROXY|NO_PROXY|VERCEL_TOKEN|GITHUB_TOKEN|SMARTKPI_PRODUCTION_HOST_FILE)$/i.test(key)));
+  const env:NodeJS.ProcessEnv={...inherited,NODE_ENV:'production'};
   if (step.tool === 'native') {
     env.SMARTKPI_PRODUCTION_NATIVE_MODE = 'sql-editor';
   } else if (step.tool === 'release' && step.operation.startsWith('stage-')) {
@@ -132,6 +133,10 @@ function invoke(current:Step, action:string, permit:string, directory:string):Re
   return {status:'CHILD_OUTCOME_UNCONFIRMED'};
 }
 
+export function requiresChildRetry(tool:Tool,action:string,status:string){
+  return action==='reconcile'&&((tool==='native'&&status==='NOT_APPLIED')||(tool==='window'&&status==='REQUEST_NOT_APPLIED'));
+}
+
 function storeOnce(path:string, bytes:Buffer|string) {
   const contents = Buffer.from(bytes);
   if (!existsSync(path)) {
@@ -173,15 +178,8 @@ function runCycle(flow:Flow, round:string, inbox:string, directory:string, proje
     storeOnce(fixed,bytes);
     const action = childAction(directory,round,current);
     const result = invoke(current,action,fixed,directory);
-    if (action === 'reconcile' && ['NOT_APPLIED','REQUEST_NOT_APPLIED'].includes(result.status) &&
-        ['native','window'].includes(current.tool)) {
-      const retry = join(directory,round + '-pipeline-' + current.id + '-retry.json');
-      try {writeFileSync(retry,JSON.stringify({round,project,step:current.id}),{flag:'wx',flush:true});} catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return result;
-        throw error;
-      }
-      return invoke(current,'retry',fixed,directory);
-    }
+    // Each child serializes and counts the actual durable retry before the remote operation.
+    if (requiresChildRetry(current.tool,action,result.status)) return invoke(current,'retry',fixed,directory);
     return result;
   };
   return runSteps(pipelineSteps(flow),completed,execute,(current,result)=>{

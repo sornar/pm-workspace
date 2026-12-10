@@ -72,7 +72,7 @@ export function cliFor(host:Host,candidate:string){
   const result=spawnSync(process.execPath,[entry,...args,'--scope',host.provider.team],{encoding:'utf8',windowsHide:true,
    cwd:options.cwd??external(host.stateDirectory,candidate),timeout:options.timeout??25_000,
    maxBuffer:Math.min(3*1024*1024,options.maxBuffer??3*1024*1024),input:options.input,
-   env:{...inherited,VERCEL_TELEMETRY_DISABLED:'1',...options.additionalEnv}});
+   env:{...inherited,VERCEL_TELEMETRY_DISABLED:'1',...options.additionalEnv,NODE_ENV:'production'}});
   need(result.status===0&&!result.error,'PRODUCTION_HOST_VERCEL_OPERATION_UNCONFIRMED');
   return {out:result.stdout,err:result.stderr};
  };
@@ -167,7 +167,7 @@ function runOfficialGate(primary:string,candidate:string,trust:string,manifest:s
   '--evidence',bundle,'--hosted-ci',locator,...(mode==='enforce'?[]:['--'+mode])];
  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>allowedEnv.test(key)||key==='GITHUB_TOKEN'));
  const result=spawnSync(process.execPath,args,{cwd:sourceRoot,encoding:'utf8',windowsHide:true,timeout:110_000,maxBuffer:2*1024*1024,
-  env:{...env,GIT_OPTIONAL_LOCKS:'0',SMARTKPI_RELEASE_TRUST_FILE:trust}});
+  env:{...env,NODE_ENV:'production',GIT_OPTIONAL_LOCKS:'0',SMARTKPI_RELEASE_TRUST_FILE:trust}});
  need((result.status===0||result.status===1)&&!result.error&&result.stdout,'PRODUCTION_HOST_OFFICIAL_RELEASE_GATE_FAILED');
  const report=JSON.parse(result.stdout) as {schema?:string;mode?:string};
  need(report.schema==='smartkpi.release-verification.v4'&&report.mode===mode,'PRODUCTION_HOST_OFFICIAL_RELEASE_REPORT_INVALID');

@@ -6,7 +6,7 @@ import {
   type Journal, type Permit,
 } from '../server/production-host.ts';
 import {
-  archiveWindow, assertActiveWindow, matchesWindow, readWindow, sameDeployment, observeWindow, sendWindowChange, windowTarget,
+  archiveWindow, assertActiveWindow, matchesWindow, readWindow, sameDeployment, observeWindow, sendWindowChange, windowRetryOf, windowTarget,
   type WindowAction, type WindowRecord,
 } from '../server/production-window.ts';
 import {
@@ -89,6 +89,7 @@ export async function operateWindow(command: Command, envelope: string) {
       releaseId:plan.releaseId, project:host.provider.project, pair:plan.pair, leaseReference:plan.lease.reference,
       initial:action === 'open' ? target : previous!.initial, target, action, status:'REQUESTED',
       requestedAt:new Date().toISOString(),
+      ...(command==='retry' && {retryOf:windowRetryOf(previous!)}),
     };
     const path = '/v9/projects/' + host.provider.project + '?' + new URLSearchParams({teamId:host.provider.teamId});
     return sendWindowChange(directory, request, plan.lease.expiresAt, enabled => {

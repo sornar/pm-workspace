@@ -1,7 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import {existsSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {need, type Immutable, type Permit} from './production-host.ts';
+import {need, sha256, type Immutable, type Permit} from './production-host.ts';
 
 export type WindowAction = 'open' | 'restore' | 'abort';
 export type WindowRecord = {
@@ -15,6 +15,7 @@ export type WindowRecord = {
   status: 'REQUESTED' | 'OPEN' | 'RESTORED';
   requestedAt: string;
   observedAt?: string;
+  retryOf?: string;
 };
 
 type WindowScope = Pick<Permit, 'releaseId' | 'provider' | 'pair' | 'lease'>;
@@ -46,6 +47,11 @@ export function saveWindow(directory: string, record: WindowRecord) {
   const temporary = path + '.' + randomBytes(8).toString('hex') + '.tmp';
   writeFileSync(temporary, JSON.stringify(record, null, 2) + '\n', {flag:'wx', flush:true});
   renameSync(temporary, path);
+}
+
+export function windowRetryOf(record: WindowRecord) {
+  need(record.status === 'REQUESTED' && record.retryOf === undefined, 'PRODUCTION_HOST_ASSIGNMENT_RETRY_ALREADY_USED');
+  return sha256(JSON.stringify(record));
 }
 
 export function archiveWindow(directory: string, record: WindowRecord) {

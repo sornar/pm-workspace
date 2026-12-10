@@ -149,7 +149,7 @@ export function validateOpenedDatabaseWitness(plan:Permit,input:unknown,bound:Pa
  return row.epoch;
 }
 
-export function checkedRuntime(plan:Permit,env:NodeJS.ProcessEnv){
+export function checkedRuntime(plan:Permit,env:Readonly<Record<string,string|undefined>>){
  const staged=plan.artifact;
  need(staged,'PRODUCTION_HOST_STAGE_ARTIFACT_MISSING');
  const passwords=new Set<string>(),logins=new Set<string>();

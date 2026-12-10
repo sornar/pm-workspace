@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync, rmdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import type {Permit} from '../server/production-host.ts';
-import {assertActiveWindow, observeWindow, readWindow, sendWindowChange, windowTarget, type WindowRecord} from '../server/production-window.ts';
+import {assertActiveWindow, observeWindow, readWindow, sendWindowChange, windowRetryOf, windowTarget, type WindowRecord} from '../server/production-window.ts';
 
 const primary = {candidate:'1'.repeat(40), deployment:'dpl_New'};
 const fallback = {candidate:'2'.repeat(40), deployment:'dpl_Rollback'};
@@ -55,4 +55,24 @@ test('expired leases reject setting writes and restore targets are selected from
   assert.throws(() => windowTarget('restore',plan));
   assert.deepEqual(windowTarget('restore',{...plan,operation:'promote'}),primary);
   assert.deepEqual(windowTarget('restore',{...plan,operation:'rollback'}),fallback);
+});
+
+test('an interrupted planning step leaves the single retry available until the provider intent is persisted', async t => {
+  const dir=mkdtempSync(join(tmpdir(),'smartkpi-window-retry-'));
+  const journal=join(dir,'production-assignment-window.json');
+  t.after(()=>{rmSync(journal,{force:true});rmdirSync(dir);});
+  const original = await sendWindowChange(dir,open,expiry(),()=>{},async()=>true);
+  assert.equal(original.status,'REQUEST_NOT_APPLIED');
+  const planned=windowRetryOf(readWindow(dir)!);
+  assert.equal(windowRetryOf(readWindow(dir)!),planned);
+  let writes=0;
+  const retried=await sendWindowChange(dir,{...open,retryOf:planned},expiry(),()=>{
+    assert.equal(readWindow(dir)?.retryOf,planned);
+    writes++;
+    throw new Error('provider response lost');
+  },async()=>true);
+  assert.equal(retried.status,'REQUEST_NOT_APPLIED');
+  assert.equal(writes,1);
+  assert.throws(()=>windowRetryOf(readWindow(dir)!),/RETRY_ALREADY_USED/);
+  assert.equal(observeWindow(dir,readWindow(dir)!,false).status,'OPEN');
 });
