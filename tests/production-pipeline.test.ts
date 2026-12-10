@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {childAction,operationEnvironment,pipelineSteps,runSteps} from '../scripts/run-production-pipeline.ts';
+
+test('pipeline checkpoints only verified steps and resumes after signed inputs arrive', () => {
+  const steps = pipelineSteps('primary');
+  const completed = new Set<string>();
+  const calls:string[] = [];
+  let stageReady = false;
+  const execute = () => runSteps(steps,step => completed.has(step.id),step => {
+    calls.push(step.id);
+    return {status:step.id === 'stage-fallback' && !stageReady ? 'READY_AWAITING_BINDING' : step.success[0]};
+  },step => completed.add(step.id));
+  assert.deepEqual(execute(),{status:'READY_AWAITING_BINDING',step:'stage-fallback'});
+  assert.deepEqual([...completed],['open-window']);
+  stageReady = true;
+  assert.equal(execute().status,'COMPLETE');
+  assert.deepEqual(calls,['open-window','stage-fallback','stage-fallback','stage-primary','close-primary','route-primary',
+    'reopen-primary','verify-primary','restore-primary']);
+  assert.equal(execute().status,'COMPLETE');
+  assert.equal(calls.length,9);
+});
+
+test('unhealthy routing stops Primary before reopen and rollback verifies its own native outcome and restore', () => {
+  const steps = pipelineSteps('primary');
+  const calls:string[] = [];
+  const result = runSteps(steps,() => false,current => {
+    calls.push(current.id);
+    return {status:current.id === 'route-primary' ? 'ROUTED_UNHEALTHY' : current.success[0]};
+  },() => {});
+  assert.equal(result.status,'ROUTED_UNHEALTHY');
+  assert.ok(!calls.includes('reopen-primary'));
+  assert.deepEqual(pipelineSteps('fallback').map(step => step.id),
+    ['close-fallback','route-fallback','reopen-fallback','verify-fallback','restore-fallback']);
+});
+
+test('an existing native or provider intent selects readback and slot credentials reach only their intended subprocess', t => {
+  const dir = mkdtempSync(join(tmpdir(),'smartkpi-pipeline-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const steps = pipelineSteps('primary');
+  const native = steps.find(step => step.id === 'close-primary')!;
+  const stage = steps.find(step => step.id === 'stage-primary')!;
+  const round = 'ccddeeff';
+  assert.equal(childAction(dir,round,native),'apply');
+  writeFileSync(join(dir,round + '-native-close-primary-intent.json'),'{}');
+  writeFileSync(join(dir,round + '-stage-primary.json'),'{}');
+  assert.equal(childAction(dir,round,native),'reconcile');
+  assert.equal(childAction(dir,round,stage),'reconcile');
+  const source = {SMARTKPI_PRIMARY_SUPABASE_DB_URL:'fixture-primary',SMARTKPI_FALLBACK_SUPABASE_DB_URL:'fixture-standby',
+    SMARTKPI_PRODUCTION_OPERATOR_DATABASE_URL:'fixture-native',UNRELATED_SECRET:'unused'};
+  const env = operationEnvironment(source,stage);
+  assert.equal(env.SUPABASE_DB_URL,'fixture-primary');
+  assert.equal(env.SMARTKPI_PRODUCTION_OPERATOR_DATABASE_URL,undefined);
+  assert.ok(!Object.values(env).includes('fixture-standby'));
+  assert.equal(operationEnvironment(source,{...stage,action:'reconcile'}).SUPABASE_DB_URL,undefined);
+  const nativeEnv = operationEnvironment(source,native);
+  assert.equal(nativeEnv.SMARTKPI_PRODUCTION_OPERATOR_DATABASE_URL,'fixture-native');
+  assert.equal(nativeEnv.SUPABASE_DB_URL,undefined);
+  assert.equal(nativeEnv.UNRELATED_SECRET,undefined);
+});

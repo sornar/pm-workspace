@@ -135,3 +135,24 @@ node --experimental-strip-types scripts/operate-production-window.ts restore <fi
 node --experimental-strip-types scripts/operate-production-window.ts reconcile <same-operation-envelope>
 node --experimental-strip-types scripts/operate-production-window.ts retry <fresh-operation-envelope>
 ```
+
+## รัน pipeline ตามลำดับด้วยคำสั่งเดียว
+
+ผู้ดูแล release host เปิดใช้ `scripts/run-production-pipeline.ts` ด้วยบัญชีของ host ที่ได้รับอนุมัติ ใช้ไดเรกทอรี input นอก checkout และ state directory ที่อนุญาตเฉพาะ operator ตัวรันใช้ signed envelope ของแต่ละขั้นจาก authority ที่กำหนดใน host config ชื่อไฟล์เรียงตามงานดังนี้
+
+| Primary | Compatible fallback |
+| --- | --- |
+| `open-window.json`, `stage-fallback.json`, `stage-primary.json` | ใช้ staged pair และ window เดิม |
+| `close-primary.json`, `route-primary.json`, `reopen-primary.json` | `close-fallback.json`, `route-fallback.json`, `reopen-fallback.json` |
+| `verify-primary.json`, `restore-primary.json` | `verify-fallback.json`, `restore-fallback.json` |
+
+ใช้ release ID เดียวกันทั้งรอบ ใส่ envelope ใหม่จาก release authority เมื่อได้หลักฐานจริงจาก stage หรือ database witness ขั้นก่อนหน้า โหมดรออ่านได้สูงสุด 7,200 วินาที ทุกการเปลี่ยนสถานะยังตรวจอายุ lease ของตัวเอง เมื่อรันซ้ำ ตัวรันอ่าน journal ของ mutation ที่อาจถูกส่งไปแล้ว
+
+```text
+node --experimental-strip-types scripts/run-production-pipeline.ts primary <release-id> <absolute-signed-input-directory> 1800
+node --experimental-strip-types scripts/run-production-pipeline.ts fallback <release-id> <absolute-signed-input-directory> 1800
+```
+
+ระหว่าง Stage ให้ secret store ตั้งตัวแปร runtime ทั้งสามด้วย prefix `SMARTKPI_PRIMARY_` หรือ `SMARTKPI_FALLBACK_` ตาม slot เช่น `SMARTKPI_PRIMARY_SUPABASE_DB_URL` ตัวรันส่งเฉพาะค่าของ slot นั้นไปยัง subprocess ที่อัปโหลด ส่วน native executor รับ `SMARTKPI_PRODUCTION_OPERATOR_DATABASE_URL` และ CA ของ Supabase จาก host custody เฉพาะในขั้น native
+
+เมื่อ Primary ถูกสลับจริงและทั้ง provider กับ health ยืนยัน `ROUTED_UNHEALTHY` ตัวรันเลือกเส้นทาง fallback ที่มี signed authority ของตัวเอง หากขาด signed input หรือหลักฐานยังไม่ครบ ผลลัพธ์จะบอกชื่อขั้นที่ค้าง หลักฐานจาก release เดิมและ synthetic tests ใช้ทดสอบตัวควบคุมได้ การเปิด permit หรือสิทธิ์ DB สำหรับ release ใหม่ยังต้องอยู่ในขอบเขตที่ PM อนุมัติ
