@@ -139,8 +139,10 @@ const installedNext = json(join(source, 'node_modules', 'next', 'package.json'))
 assert.equal(installedNext, lock.packages['node_modules/next'].version);
 const isolatedCliState = join(work, 'vercel-cli-config');
 mkdirSync(isolatedCliState);
+const buildStartedAt = new Date();
 run(process.execPath, [vercelEntry, 'build', '--prod', '--standalone', '--non-interactive',
   '--global-config', isolatedCliState], { cwd: source, env: npmEnv, stdio: 'inherit', timeout: 12 * 60_000 });
+const buildCompletedAt = new Date();
 
 function inventory(root) {
   const entries = [];
@@ -189,9 +191,14 @@ const measured = inventory(output);
 const runtimeConfigs = measured.entries.filter(({ path, type }) => type === 'file'
   && path.startsWith('functions/') && path.endsWith('/.next/required-server-files.json'));
 assert.ok(runtimeConfigs.length > 0, 'Expected Next server configurations in Build Output functions');
+// Match immutable next.config.ts, including a possible Bangkok midnight rollover.
+const releaseCalendar = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok', year: 'numeric', month: '2-digit', day: '2-digit' });
+const allowedReleaseDates = new Set([buildStartedAt, buildCompletedAt].map(date => releaseCalendar.format(date)));
+const releasedAt = json(join(output, runtimeConfigs[0].path)).config.env.NEXT_PUBLIC_RELEASED_AT;
+assert.ok(allowedReleaseDates.has(releasedAt), 'Compiled Production date is outside the actual Bangkok build interval');
 for (const { path } of runtimeConfigs) {
   assert.deepEqual(json(join(output, path)).config.env, {
-    NEXT_PUBLIC_BUILD_SHA: commit, NEXT_PUBLIC_RELEASED_AT: '',
+    NEXT_PUBLIC_BUILD_SHA: commit, NEXT_PUBLIC_RELEASED_AT: releasedAt,
   });
 }
 
@@ -216,7 +223,8 @@ writeJson(join(artifactDirectory, 'production-package.receipt.json'), {
   buildRoot: '.', outputVersion: 3, buildsJsonSha256: hashFile(join(output, 'builds.json')),
   sourceArchiveSha256: hashFile(sourceArchive),
   excludedTemplateSha256: hashFile(excludedTemplate),
-  lockSha256: hashFile(packageLock), runtimeConfigs: runtimeConfigs.length, releasedAt: '',
+  lockSha256: hashFile(packageLock), runtimeConfigs: runtimeConfigs.length,
+  releasedAt, releaseTimezone: 'Asia/Bangkok', buildStartedAt: buildStartedAt.toISOString(), buildCompletedAt: buildCompletedAt.toISOString(),
   archive: 'smartkpi-production-prebuilt.tgz', archiveSha256: hash(payload), fileUid: hash(payload, 'sha1'),
   archiveBytes: payload.length, expandedBytes: measured.bytes, verifiedPaths: measured.entries.length,
   inventorySha256: hashFile(inventoryPath),
