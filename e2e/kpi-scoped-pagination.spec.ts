@@ -4,6 +4,7 @@ import {createServer,connect,type AddressInfo} from 'node:net';
 import {mkdirSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import {signInDemo} from './demo-sign-in';
 
 // The shared E2E demo is intentionally mutated by other suites. This contract needs
 // a pristine access model, so run the existing native build against its own fixture.
@@ -66,9 +67,11 @@ test('real KPI iframe reads every authorized page beyond 500 hidden-Team rows',a
    memberPage.on('response',response=>{const url=new URL(response.url());if(url.pathname==='/api/kpi/records'&&response.ok()){offsets.push(Number(url.searchParams.get('offset')??0));reads.push(response.json());}});
    memberPage.on('request',request=>{if(request.method()!=='GET'&&/\/api\/(commands|kpi\/commands)$/.test(new URL(request.url()).pathname))writes++;});
    try{
-    await memberPage.goto('/kpi');await memberPage.getByRole('button',{name:/Mali · Demo/}).click();
+    await memberPage.goto('/kpi');await signInDemo(memberPage,/Mali · Demo/);
     await memberPage.getByRole('button',{name:'English',exact:true}).click();
-    const checked=await (await memberPage.request.get('/api/bootstrap')).json();
+    const bootstrap=await memberPage.request.get('/api/bootstrap');
+    await expect(bootstrap).toBeOK();
+    const checked=await bootstrap.json();
     expect(checked.actorScope.visibleTeamIds).toEqual(['MASTER_ORDER_ALLOCATION']);
     const frame=memberPage.frameLocator('iframe[title="Smart KPI"]');
     await expect(frame.locator('#searchInput')).toBeEnabled();

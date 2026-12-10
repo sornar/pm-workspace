@@ -1,8 +1,9 @@
 import {test,expect} from '@playwright/test';
+import {signInDemo} from './demo-sign-in';
 
 test('closing FTE member detail aborts its pending scoped read',async({page})=>{
  await page.goto('/');
- await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await signInDemo(page,/Pakkad · Demo PM/);
  await page.getByRole('button',{name:'English',exact:true}).click();
  await page.goto('/fte');
  const table=page.getByRole('table',{name:'Member Capacity',exact:true});

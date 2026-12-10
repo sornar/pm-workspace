@@ -1,8 +1,9 @@
 import {test,expect,type Page} from '@playwright/test';
+import {signInDemo} from './demo-sign-in';
 
 async function login(page:Page){
  await page.goto('/tasks');
- await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await signInDemo(page,/Pakkad · Demo PM/);
  await page.getByRole('button',{name:'English',exact:true}).click();
 }
 

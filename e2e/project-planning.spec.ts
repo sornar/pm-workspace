@@ -1,7 +1,8 @@
 import {test,expect,type Page,type Locator} from '@playwright/test';
+import {signInDemo} from './demo-sign-in';
 
 async function login(page:Page,member='Pakkad · Demo PM'){
- await page.goto('/projects');await page.getByRole('button',{name:new RegExp(member)}).click();
+ await page.goto('/projects');await signInDemo(page,new RegExp(member));
  await page.getByRole('button',{name:'English',exact:true}).click();
 }
 const futureMonday=()=>{const date=new Date();date.setUTCDate(date.getUTCDate()+14+(8-date.getUTCDay())%7);return date.toISOString().slice(0,10);};

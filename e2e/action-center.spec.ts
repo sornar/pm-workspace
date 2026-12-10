@@ -1,8 +1,9 @@
 import {test,expect,type Page} from '@playwright/test';
+import {signInDemo} from './demo-sign-in';
 
 async function login(page:Page,member='Pakkad · Demo PM'){
  await page.goto('/actions');
- await page.getByRole('button',{name:new RegExp(member)}).click();
+ await signInDemo(page,new RegExp(member));
  await page.getByRole('button',{name:'English',exact:true}).click();
 }
 
@@ -19,6 +20,7 @@ test('PM Action Center opens an existing review workflow',async({page})=>{
 
 test('member Action Center omits access and governance-decision actions',async({page})=>{
  await login(page,'Mali · Demo');
+ await expect(page.getByRole('status').filter({hasText:/^(Showing \d+ of \d+ actions|แสดง \d+ จาก \d+ รายการ)$/})).toBeVisible();
  await expect(page.locator('[data-action-category="access"]')).toHaveCount(0);
  await expect(page.locator('[data-action-kind="GOVERNANCE_DECISION"]')).toHaveCount(0);
 });
@@ -28,8 +30,9 @@ test('Action Center reloads actor-scoped data after sign-out and actor switch',a
  await login(page);
  await page.getByTestId('desktop-sidebar').getByRole('button',{name:'Sign out',exact:true}).evaluate((button:HTMLButtonElement)=>button.click());
  await expect(page.getByRole('button',{name:/Mali · Demo/})).toBeVisible();
- await page.getByRole('button',{name:/Mali · Demo/}).click();
+ await signInDemo(page,/Mali · Demo/);
  await expect(page.locator('.sidebar-identity')).toContainText('Mali');
+ await expect(page.getByRole('status').filter({hasText:/^(Showing \d+ of \d+ actions|แสดง \d+ จาก \d+ รายการ)$/})).toBeVisible();
  await expect(page.locator('[data-action-category="access"]')).toHaveCount(0);
  await expect(page.locator('[data-action-kind="GOVERNANCE_DECISION"]')).toHaveCount(0);
  expect(actionReads).toBeGreaterThanOrEqual(2);

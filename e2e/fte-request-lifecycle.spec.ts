@@ -1,8 +1,9 @@
 import {test,expect} from '@playwright/test';
+import {signInDemo} from './demo-sign-in';
 
 test('leaving FTE Requests aborts its pending scoped read',async({page})=>{
  await page.goto('/');
- await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await signInDemo(page,/Pakkad · Demo PM/);
  await page.getByRole('button',{name:'English',exact:true}).click();
 
  let signalStarted!:()=>void,release!:()=>void;

@@ -1,10 +1,13 @@
 import {test,expect} from '@playwright/test';
+import {signInDemo} from './demo-sign-in';
 
 test('closing Task Detail aborts an outstanding scoped FTE read',async({page})=>{
  await page.goto('/tasks');
- await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await signInDemo(page,/Pakkad · Demo PM/);
  await page.getByRole('button',{name:'English',exact:true}).click();
- const workspace=await (await page.request.get('/api/data')).json();
+ const data=await page.request.get('/api/data');
+ await expect(data).toBeOK();
+ const workspace=await data.json();
  const taskId=workspace.data.tasks[0]?.id as string;
  expect(taskId).toBeTruthy();
 

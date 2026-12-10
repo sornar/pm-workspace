@@ -1,7 +1,8 @@
 import {test,expect} from '@playwright/test';
+import {signInDemo} from './demo-sign-in';
 
 test.beforeEach(async({page})=>{
- await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await page.goto('/');await signInDemo(page,/Pakkad · Demo PM/);
  await page.getByRole('button',{name:'English',exact:true}).click();
 });
 
