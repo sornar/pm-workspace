@@ -56,3 +56,4 @@ Bundle ใช้ `smartkpi.release-bundle.v1` แต่ละ envelope มี `k
 - [Hosted CI provenance](hosted-ci-provenance.md)
 - [GitHub environment secrets สำหรับ private repositories](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#environment-secrets)
 - [Vercel promoting a deployment](https://vercel.com/docs/deployments/promoting-a-deployment)
+ขั้นตอน Stage, Promote และ Rollback จาก trusted host อยู่ใน [Production release host](production-release-host.md)
