@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {childAction,operationEnvironment,pipelineSteps,runSteps} from '../scripts/run-production-pipeline.ts';
+import {childAction,nativeResult,operationEnvironment,pipelineSteps,runSteps} from '../scripts/run-production-pipeline.ts';
 
 test('pipeline checkpoints only verified steps and resumes after signed inputs arrive', () => {
   const steps = pipelineSteps('primary');
@@ -57,7 +58,26 @@ test('an existing native or provider intent selects readback and slot credential
   assert.ok(!Object.values(env).includes('fixture-standby'));
   assert.equal(operationEnvironment(source,{...stage,action:'reconcile'}).SUPABASE_DB_URL,undefined);
   const nativeEnv = operationEnvironment(source,native);
-  assert.equal(nativeEnv.SMARTKPI_PRODUCTION_OPERATOR_DATABASE_URL,'fixture-native');
+  assert.equal(nativeEnv.SMARTKPI_PRODUCTION_OPERATOR_DATABASE_URL,undefined);
+  assert.equal(nativeEnv.SMARTKPI_PRODUCTION_NATIVE_MODE,'sql-editor');
   assert.equal(nativeEnv.SUPABASE_DB_URL,undefined);
   assert.equal(nativeEnv.UNRELATED_SECRET,undefined);
+});
+
+test('a SQL Editor handoff exposes checked files and the verified native witness pins the actual cutoff', t => {
+  const dir = mkdtempSync(join(tmpdir(),'smartkpi-sql-editor-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const sql = join(dir,'close.sql'), readbackSql = join(dir,'read.sql'), witness = join(dir,'witness.json');
+  const digest = (s:string) => createHash('sha256').update(s).digest('hex');
+  writeFileSync(sql,'fixture close');
+  writeFileSync(readbackSql,'fixture read');
+  writeFileSync(witness,'{}');
+  const input = {sql,sqlSha256:digest('fixture close'),readbackSql,readbackSqlSha256:digest('fixture read'),
+    signedReadback:join(dir,'observed.json'),challenge:'a'.repeat(64),expiresAt:new Date(Date.now()+60_000).toISOString()};
+  assert.equal(nativeResult('AWAITING_SQL_EDITOR',input,dir).sqlEditor?.sql,sql);
+  assert.throws(() => nativeResult('AWAITING_SQL_EDITOR',{...input,sqlSha256:'0'.repeat(64)},dir));
+  const cutoff = {epoch:1,highWater:17,closedAt:new Date().toISOString()};
+  const verified = {witness,sha256:digest('{}'),phase:'closed',epoch:1,cutoff};
+  assert.deepEqual(nativeResult('VERIFIED',verified,dir).nativeEvidence,verified);
+  assert.throws(() => nativeResult('VERIFIED',{...verified,cutoff:{...cutoff,epoch:2}},dir));
 });
