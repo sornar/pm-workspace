@@ -2,7 +2,7 @@ import type {AccessState} from '../src/domain/access.ts';
 import {emptyAccessState} from '../src/domain/access.ts';
 import {fail} from '../src/domain/validation.ts';
 
-export interface AccessConnection {query(sql:string,values?:unknown[]):Promise<{rows:Record<string,any>[];rowCount?:number|null}>;}
+export interface AccessConnection {query(sql:string,values?:unknown[]):Promise<{rows:Record<string,unknown>[];rowCount?:number|null}>;}
 export const ACCESS_TABLE_NAMES=['pm_workspace_roles','pm_team_memberships','pm_project_teams','pm_access_cutover'] as const;
 type TableName=typeof ACCESS_TABLE_NAMES[number];
 type Row=Record<string,unknown>;
