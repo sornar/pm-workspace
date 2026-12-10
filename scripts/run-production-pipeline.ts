@@ -96,8 +96,9 @@ export function nativeResult(status:string, raw:Record<string,unknown>, director
       (data.phase === 'open' || data.phase === 'closed') && Number.isSafeInteger(data.epoch) && data.epoch! >= 0,
       'PRODUCTION_HOST_INVALID_NATIVE_RECEIPT');
     const cutoff = data.cutoff;
-    if (data.phase === 'closed') need(cutoff?.epoch === data.epoch && Number.isSafeInteger(cutoff?.highWater) &&
-      cutoff!.highWater >= 0 && Number.isFinite(Date.parse(cutoff!.closedAt)),'PRODUCTION_HOST_INVALID_NATIVE_CUTOFF');
+    const closedEpoch = data.phase === 'closed' ? data.epoch : data.epoch! - 1;
+    need(cutoff && cutoff.epoch === closedEpoch && Number.isSafeInteger(cutoff.highWater) &&
+      cutoff.highWater >= 0 && Number.isFinite(Date.parse(cutoff.closedAt)),'PRODUCTION_HOST_INVALID_NATIVE_CUTOFF');
     return {status,nativeEvidence:{witness:data.witness,sha256:data.sha256,phase:data.phase,epoch:data.epoch!,
       ...(cutoff && {cutoff:{epoch:cutoff.epoch,highWater:cutoff.highWater,closedAt:cutoff.closedAt}})}};
   }

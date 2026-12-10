@@ -80,4 +80,6 @@ test('a SQL Editor handoff exposes checked files and the verified native witness
   const verified = {witness,sha256:digest('{}'),phase:'closed',epoch:1,cutoff};
   assert.deepEqual(nativeResult('VERIFIED',verified,dir).nativeEvidence,verified);
   assert.throws(() => nativeResult('VERIFIED',{...verified,cutoff:{...cutoff,epoch:2}},dir));
+  assert.equal(nativeResult('VERIFIED',{...verified,phase:'open',epoch:2},dir).nativeEvidence?.epoch,2);
+  assert.throws(() => nativeResult('VERIFIED',{...verified,phase:'open',epoch:2,cutoff:null},dir));
 });
