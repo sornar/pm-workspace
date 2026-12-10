@@ -11,7 +11,7 @@ import {readWindow} from '../server/production-window.ts';
 type Tool = 'window' | 'release' | 'native';
 type Flow = 'primary' | 'fallback';
 type Step = {id:string; tool:Tool; operation:string; action:string; success:string[]};
-type Result = {status:string; code?:string};
+type Result = {status:string; code?:string; probeUrl?:string; deployment?:string; expiresAt?:string};
 const step = (id:string, tool:Tool, operation:string, action:string, ...success:string[]):Step =>
   ({id, tool, operation, action, success});
 
@@ -80,10 +80,14 @@ function invoke(current:Step, action:string, permit:string):Result {
   for (const output of [run.stdout,run.stderr]) {
     for (const line of (output ?? '').trim().split(/\r?\n/).reverse()) {
       try {
-        const result = JSON.parse(line) as Result;
+        const result = JSON.parse(line) as Result & {host?:string};
         if (/^[A-Z_]+$/.test(result.status)) {
           if (run.status !== 0 && current.success.includes(result.status)) return {status:'CHILD_OUTCOME_UNCONFIRMED'};
-          return {status:result.status,...(result.code && /^PRODUCTION_[A-Z_]+$/.test(result.code) ? {code:result.code} : {})};
+          const probe = result.status === 'READY_AWAITING_BINDING' && typeof result.host === 'string' &&
+            /^[a-z0-9][a-z0-9-]+\.vercel\.app$/.test(result.host) && /^dpl_[A-Za-z0-9]+$/.test(result.deployment ?? '') &&
+            typeof result.expiresAt === 'string' && Number.isFinite(Date.parse(result.expiresAt))
+            ? {probeUrl:'https://' + result.host + '/api/health',deployment:result.deployment,expiresAt:result.expiresAt} : {};
+          return {status:result.status,...probe,...(result.code && /^PRODUCTION_[A-Z_]+$/.test(result.code) ? {code:result.code} : {})};
         }
       } catch { /* Reading only structured control output keeps provider details out of the driver journal. */ }
     }
