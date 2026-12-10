@@ -1,28 +1,14 @@
 import {randomBytes} from 'node:crypto';
 import {existsSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
-import {TLSSocket} from 'node:tls';
 import {pathToFileURL} from 'node:url';
-import {Client} from 'pg';
 import {external,hostConfig,json,releaseVerdict,snapshotProductionRoute,withProductionHostLock} from './operate-production-release.ts';
 import {need,sha256,type Binding,type Slot} from '../server/production-host.ts';
-import {applyNativeRelease,expectedNativeCanonical,nativeSlot,readNativePermit,reconcileNativeRelease,requireNativeReopenRoute,
- type NativeIntent,type NativePermit,type NativeWitness} from '../server/production-native.ts';
+import {expectedNativeCanonical,nativeSlot,readNativePermit,requireNativeReopenRoute,type NativePermit,type NativeWitness} from '../server/production-native.ts';
+import {prepareEditorHandoff,verifyEditorReadback,type EditorHandoff} from '../server/production-native-editor.ts';
 import {assertActiveWindow} from '../server/production-window.ts';
-import {supabaseTls} from '../server/supabase-tls.ts';
 
 const slots=['primary','fallback'] as const;
-
-function operatorUrl(plan:NativePermit){
- const raw=process.env.SMARTKPI_PRODUCTION_OPERATOR_DATABASE_URL;
- let url:URL;
- try{url=new URL(raw??'');}catch{throw new Error('PRODUCTION_NATIVE_OPERATOR_CUSTODY_REQUIRED');}
- const direct=url.hostname===`db.${plan.provider.databaseProject}.supabase.co`&&url.username===plan.operatorLogin;
- const session=url.hostname===plan.provider.databasePooler&&url.username===`${plan.operatorLogin}.${plan.provider.databaseProject}`;
- need(url.protocol==='postgresql:'&&url.port==='5432'&&url.pathname==='/postgres'&&url.password&&!url.search&&!url.hash&&
-  (direct||session),'PRODUCTION_NATIVE_OPERATOR_DATABASE_SCOPE_MISMATCH');
- return raw!;
-}
 
 function verifyStageBindings(plan:NativePermit,bindings:Partial<Record<Slot,Binding>>){
  for(const slot of slots){
@@ -35,15 +21,8 @@ function verifyStageBindings(plan:NativePermit,bindings:Partial<Record<Slot,Bind
 }
 
 function verifyApprovedRoute(directory:string,plan:NativePermit){
- const slot=nativeSlot(plan.operation);
- const operation=slot==='primary'?'promote':'rollback';
+ const operation=nativeSlot(plan.operation)==='primary'?'promote':'rollback';
  requireNativeReopenRoute(plan,json(join(directory,plan.releaseId+'-'+operation+'.json')));
-}
-
-function publish(file:string,value:unknown){
- const bytes=JSON.stringify(value)+'\n';
- writeFileSync(file,bytes,{flag:'wx',flush:true});
- return sha256(bytes);
 }
 
 function publishWitness(directory:string,stem:string,witness:NativeWitness){
@@ -55,79 +34,81 @@ function publishWitness(directory:string,stem:string,witness:NativeWitness){
  return {status:'VERIFIED' as const,witness:file,sha256:digest,phase:witness.phase,epoch:witness.epoch,cutoff:witness.cutoff};
 }
 
-function replaceUnappliedIntent(intentPath:string,archived:string,entry:NativeIntent){
- const bytes=readFileSync(intentPath);
- if(existsSync(archived))need(readFileSync(archived).equals(bytes),'PRODUCTION_NATIVE_RECOVERY_ATTEMPT_ALREADY_USED');
- else writeFileSync(archived,bytes,{flag:'wx',flush:true});
- const temporary=intentPath+'.'+randomBytes(8).toString('hex')+'.tmp';
- publish(temporary,entry);
- renameSync(temporary,intentPath);
+function editorPaths(directory:string,stem:string,handoff:EditorHandoff){
+ need(/^[a-f0-9]{64}$/.test(handoff.challenge),'PRODUCTION_NATIVE_EDITOR_HANDOFF_MISMATCH');
+ const prefix=join(directory,stem+'-'+handoff.challenge.slice(0,24));
+ return {sql:prefix+'.sql',readbackSql:prefix+'-readback.sql',signedReadback:prefix+'-signed-readback.json'};
+}
+
+function packetReport(files:ReturnType<typeof editorPaths>,handoff:EditorHandoff){
+ return {status:'AWAITING_SQL_EDITOR' as const,...files,sqlSha256:handoff.sqlSha256,readbackSqlSha256:handoff.readbackSqlSha256,
+  challenge:handoff.challenge,expiresAt:handoff.expiresAt};
+}
+
+function capturePacket(directory:string,stem:string,intentPath:string,packet:ReturnType<typeof prepareEditorHandoff>,retry:boolean){
+ const files=editorPaths(directory,stem,packet.handoff);
+ const backup=intentPath+'.before-retry';
+ if(retry)need(!existsSync(backup),'PRODUCTION_NATIVE_RECOVERY_ATTEMPT_ALREADY_USED');
+ writeFileSync(files.sql,packet.sql,{flag:'wx',flush:true});
+ writeFileSync(files.readbackSql,packet.readbackSql,{flag:'wx',flush:true});
+ const bytes=JSON.stringify(packet.handoff)+'\n';
+ if(retry){
+  writeFileSync(backup,readFileSync(intentPath),{flag:'wx',flush:true});
+  const temporary=intentPath+'.'+randomBytes(8).toString('hex')+'.tmp';
+  writeFileSync(temporary,bytes,{flag:'wx',flush:true});
+  renameSync(temporary,intentPath);
+ }else writeFileSync(intentPath,bytes,{flag:'wx',flush:true});
+ return packetReport(files,packet.handoff);
 }
 
 async function run([mode,permitPath,...extra]:string[]){
  need((mode==='apply'||mode==='reconcile'||mode==='retry')&&permitPath&&extra.length===0,'PRODUCTION_NATIVE_COMMAND_REQUIRED');
+ need((process.env.SMARTKPI_PRODUCTION_NATIVE_MODE??'sql-editor')==='sql-editor','PRODUCTION_NATIVE_SQL_EDITOR_MODE_REQUIRED');
  const host=hostConfig();
  const input=external(permitPath);
- const authorization=readNativePermit(json(input),host.provider,host.authorities,Date.now(),mode==='reconcile');
+ const envelope=json(input) as {keyId:string};
+ const authorization=readNativePermit(envelope,host.provider,host.authorities,Date.now(),mode==='reconcile');
  const {plan}=authorization;
+ need(plan.operatorLogin==='postgres','PRODUCTION_NATIVE_HOST_WITNESS_OPERATOR_MISMATCH');
  const candidate=external(plan.verification.candidateRepo);
  external(input,candidate);
  const directory=external(host.stateDirectory,candidate);
  const stem=plan.releaseId+'-'+plan.operation;
  const intentPath=join(directory,stem+'-intent.json');
- const close=plan.operation==='native-close-primary'||plan.operation==='native-close-fallback';
  return withProductionHostLock(directory,plan,async()=>{
   if(mode==='apply')need(!existsSync(intentPath),'PRODUCTION_NATIVE_EXISTING_INTENT_RECONCILE_FIRST');
-  else need(existsSync(intentPath),'PRODUCTION_NATIVE_DURABLE_INTENT_REQUIRED');
-  if(mode!=='reconcile'){
-   assertActiveWindow(directory,plan);
-   releaseVerdict(plan,host,candidate,'preflight');
-   if(!close)verifyApprovedRoute(directory,plan);
-   const route=await snapshotProductionRoute(host,plan,expectedNativeCanonical(plan),plan.staged,plan.operation==='native-close-fallback');
-   verifyStageBindings(plan,route.bindings);
+  else{
+   const handoff=json(external(intentPath,candidate)) as EditorHandoff;
+   const rebuilt=prepareEditorHandoff(authorization,envelope.keyId,handoff.challenge,Date.parse(handoff.createdAt));
+   need(JSON.stringify(rebuilt.handoff)===JSON.stringify(handoff),'PRODUCTION_NATIVE_EDITOR_HANDOFF_MISMATCH');
+   const files=editorPaths(directory,stem,handoff);
+   need(readFileSync(external(files.sql,candidate),'utf8')===rebuilt.sql&&
+    readFileSync(external(files.readbackSql,candidate),'utf8')===rebuilt.readbackSql,'PRODUCTION_NATIVE_EDITOR_SQL_DIGEST_MISMATCH');
+   if(!existsSync(files.signedReadback))return packetReport(files,handoff);
+   const result=verifyEditorReadback(authorization,handoff,json(external(files.signedReadback,candidate)),host.authorities);
+   if(result.status==='VERIFIED')return publishWitness(directory,stem,result.witness);
+   if(result.status==='AWAITING_SQL_EDITOR')return packetReport(files,handoff);
+   if(mode==='reconcile')return {status:'NOT_APPLIED',intent:intentPath};
   }
-  // The existing Production owner uses this login with SET LOCAL ROLE, which scopes the native SQL below.
-  need(plan.operatorLogin==='postgres','PRODUCTION_NATIVE_HOST_WITNESS_OPERATOR_MISMATCH');
-  const client=new Client({connectionString:operatorUrl(plan),ssl:supabaseTls(),application_name:'smartkpi-production-native',
-   connectionTimeoutMillis:7_000,query_timeout:37_000});
-  try{
-   await client.connect();
-   const stream=client.connection.stream;
-   need(stream instanceof TLSSocket&&stream.authorized&&['TLSv1.2','TLSv1.3'].includes(stream.getProtocol()??''),'PRODUCTION_NATIVE_OPERATOR_TLS_REQUIRED');
-   if(mode==='retry'){
-    const prior=await reconcileNativeRelease(client,authorization,'postgres',json(intentPath) as NativeIntent);
-    if(prior.status==='VERIFIED')return publishWitness(directory,stem,prior.witness);
-   }
-   if(mode!=='reconcile'){
-    assertActiveWindow(directory,plan);
-    await applyNativeRelease(client,authorization,'postgres',intent=>{
-     if(mode==='retry')replaceUnappliedIntent(intentPath,join(directory,stem+'-first-not-applied.json'),intent);
-     else publish(intentPath,intent);
-    });
-   }
-   const result=await reconcileNativeRelease(client,authorization,'postgres',json(intentPath) as NativeIntent);
-   if(result.status==='NOT_APPLIED')return {status:'NOT_APPLIED',intent:intentPath};
-   return publishWitness(directory,stem,result.witness);
-  }catch(error){
-   if(existsSync(intentPath)){
-    const code=error instanceof Error?error.message:'';
-    return {status:'OUTCOME_UNCONFIRMED',intent:intentPath,
-     code:/^PRODUCTION_[A-Z_]+$/.test(code)?code:'PRODUCTION_NATIVE_DATABASE_OPERATION_UNCONFIRMED'};
-   }
-   throw error;
-  }finally{
-   await client.end().catch(()=>{});
-  }
+  assertActiveWindow(directory,plan);
+  releaseVerdict(plan,host,candidate,'preflight');
+  if(plan.operation.startsWith('native-reopen-'))verifyApprovedRoute(directory,plan);
+  const route=await snapshotProductionRoute(host,plan,expectedNativeCanonical(plan),plan.staged,plan.operation==='native-close-fallback');
+  verifyStageBindings(plan,route.bindings);
+  assertActiveWindow(directory,plan);
+  const packet=prepareEditorHandoff(authorization,envelope.keyId,randomBytes(32).toString('hex'));
+  return capturePacket(directory,stem,intentPath,packet,mode==='retry');
  });
 }
 
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
  run(process.argv.slice(2)).then(result=>{
   console.log(JSON.stringify(result));
-  if(result.status!=='VERIFIED')process.exitCode=1;
+  if(!['VERIFIED','AWAITING_SQL_EDITOR'].includes(result.status))process.exitCode=1;
  }).catch(error=>{
   const code=error instanceof Error?error.message:'';
-  console.error(JSON.stringify({status:'BLOCKED',code:/^PRODUCTION_[A-Z_]+$/.test(code)?code:'PRODUCTION_NATIVE_COMMAND_REFUSED'}));
+  const status=code==='PRODUCTION_NATIVE_EDITOR_OUTCOME_UNCONFIRMED'?'OUTCOME_UNCONFIRMED':'BLOCKED';
+  console.error(JSON.stringify({status,code:/^PRODUCTION_[A-Z_]+$/.test(code)?code:'PRODUCTION_NATIVE_COMMAND_REFUSED'}));
   process.exitCode=1;
  });
 }

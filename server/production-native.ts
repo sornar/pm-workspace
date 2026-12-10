@@ -4,13 +4,15 @@ import {deploymentId,need,readAuthorizedPayload,sha256,stores,utc,
  type Authority,type Immutable,type Journal,type Permit,type Provider,type Slot,type Store} from './production-host.ts';
 
 const actions=['native-close-primary','native-reopen-primary','native-close-fallback','native-reopen-fallback'] as const;
-const lanes=['auth','automation','bau','classic','google_groups','limiter','period','scim','team','workspace'];
+export const nativeLanes=['auth','automation','bau','classic','google_groups','limiter','period','scim','team','workspace'];
 const slots=['primary','fallback'] as const;
 const hash40=/^[a-f0-9]{40}$/;
 const hash64=/^[a-f0-9]{64}$/;
 const loginName=/^[a-z_][a-z0-9_]{0,62}$/;
 const validOid=(oid:string)=>/^[1-9]\d{0,9}$/.test(oid)&&Number(oid)<=4294967295;
 const validText=(value:unknown)=>typeof value==='string'&&value.trim().length>0&&value.length<=4096;
+export const nativeReleaseLock=(scopeSha256:string)=>'smartkpi:production-native-release:'+scopeSha256;
+export const nativeOutboxLock='pm_cutover:outbox_egress';
 export type NativeAction=typeof actions[number];
 type Writer={store:Store;login:string;oid:string;identitySha256:string};
 type Cohort=Immutable&{writers:Writer[]};
@@ -114,8 +116,8 @@ async function transaction<T>(client:Transaction,plan:NativePermit,database:stri
    const {rows:[row]}=await client.query<{locked:boolean}>('select pg_try_advisory_xact_lock(hashtextextended($1,0)) as locked',[name]);
    need(row.locked,'PRODUCTION_NATIVE_ADVISORY_LOCK_BUSY');
   };
-  await lock('smartkpi:production-native-release:'+plan.provider.scopeSha256);
-  await lock('pm_cutover:outbox_egress');
+  await lock(nativeReleaseLock(plan.provider.scopeSha256));
+  await lock(nativeOutboxLock);
   const result=await work();
   if(!readOnly)await databaseLease(client,plan);
   await client.query('COMMIT');
@@ -180,12 +182,12 @@ async function drain(client:Transaction,scope:string){
   (select count(*)::int from pm_cutover.admission where status in ('reserved','quarantined')) as "unresolvedAdmissions",
   (select count(*)::int from pm_cutover.outbox_event where phase in ('leased','armed','started','unknown')) as "unresolvedDispatches"`);
  const {rows:laneRows}=await client.query<NativeWitness['lanes'][number]>(`select lane,pm_cutover.scope_held($1,lane) as held
-  from unnest($2::text[]) as requested(lane)`,[scope,lanes]);
+  from unnest($2::text[]) as requested(lane)`,[scope,nativeLanes]);
  return {...counts,lanes:laneRows};
 }
 
 function verifyDrain(witness:Awaited<ReturnType<typeof drain>>){
- need(witness.unresolvedAdmissions===0&&witness.unresolvedDispatches===0&&witness.lanes.length===lanes.length&&
+ need(witness.unresolvedAdmissions===0&&witness.unresolvedDispatches===0&&witness.lanes.length===nativeLanes.length&&
   witness.lanes.every(lane=>lane.held===false),'PRODUCTION_NATIVE_PENDING_OR_UNKNOWN_EFFECTS');
 }
 
@@ -198,7 +200,7 @@ async function scopeAndRegistry(client:Transaction,plan:NativePermit,state:State
  return {scope,staged:{primary:await registry(client,plan.staged.primary),fallback:await registry(client,plan.staged.fallback)}};
 }
 
-function plannedActivation(plan:NativePermit,slot:Slot,after:boolean){
+export function plannedNativeActivation(plan:NativePermit,slot:Slot,after:boolean){
  if(after&&!isClose(plan.operation)&&nativeSlot(plan.operation)===slot)return plan.fenceEpoch+1;
  return slot==='primary'&&plan.fenceEpoch===plan.baseEpoch+1?plan.baseEpoch+1:null;
 }
@@ -221,7 +223,7 @@ export async function applyNativeRelease(client:Transaction,authorization:Author
   const first=plan.operation==='native-close-primary';
   const mayRegister=first&&slots.every(slot=>staged[slot].length===0);
   for(const slot of slots){
-   if(!mayRegister)verifyRegistry(staged[slot],plan.staged[slot],scope,plannedActivation(plan,slot,false));
+   if(!mayRegister)verifyRegistry(staged[slot],plan.staged[slot],scope,plannedNativeActivation(plan,slot,false));
    if(first||nativeSlot(plan.operation)===slot||plan.operation==='native-reopen-primary')
     await verifyEligible(client,plan.staged[slot],plan.writerValidThrough);
   }
@@ -244,7 +246,7 @@ export async function applyNativeRelease(client:Transaction,authorization:Author
   const after=await readState(client);
   need(after.phase===(isClose(plan.operation)?'closed':'open')&&after.epoch===plan.fenceEpoch+Number(!isClose(plan.operation))&&
    after.deployment===(isClose(plan.operation)?null:expectedNativeCanonical(plan).deployment),'PRODUCTION_NATIVE_TRANSITION_RETURNED_UNKNOWN_STATE');
-  for(const slot of slots)verifyRegistry(await registry(client,plan.staged[slot]),plan.staged[slot],scope,plannedActivation(plan,slot,true));
+  for(const slot of slots)verifyRegistry(await registry(client,plan.staged[slot]),plan.staged[slot],scope,plannedNativeActivation(plan,slot,true));
  });
 }
 
@@ -276,7 +278,7 @@ export async function reconcileNativeRelease(client:Transaction,authorization:Au
   if(!plan.existingFence&&state.phase===(close?'open':'closed')&&state.epoch===plan.fenceEpoch&&state.deployment===(close?nativeIncumbent(plan).deployment:null)&&
    (close?cutoff===null:cutoff!==null)){
    for(const slot of slots){
-    if(intent.stagedPreviouslyRegistered)verifyRegistry(staged[slot],plan.staged[slot],scope,plannedActivation(plan,slot,false));
+    if(intent.stagedPreviouslyRegistered)verifyRegistry(staged[slot],plan.staged[slot],scope,plannedNativeActivation(plan,slot,false));
     else need(staged[slot].length===0,'PRODUCTION_NATIVE_RECONCILIATION_UNCONFIRMED');
    }
    return {status:'NOT_APPLIED' as const};
@@ -287,7 +289,7 @@ export async function reconcileNativeRelease(client:Transaction,authorization:Au
   const writers:NativeWitness['writers']=[];
   for(const slot of slots){
    const cohort=plan.staged[slot];
-   const activatedEpoch=plannedActivation(plan,slot,true);
+   const activatedEpoch=plannedNativeActivation(plan,slot,true);
    verifyRegistry(staged[slot],cohort,scope,activatedEpoch);
    for(const writer of cohort.writers){
     const role=await writerStatus(client,writer);

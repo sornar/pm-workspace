@@ -3,13 +3,14 @@ import {generateKeyPairSync,randomBytes,sign} from 'node:crypto';
 import test from 'node:test';
 import {Client} from 'pg';
 import {applyNativeRelease,readNativePermit,reconcileNativeRelease,requireNativeReopenRoute,type NativeIntent,type NativePermit} from '../server/production-native.ts';
+import {prepareEditorHandoff,verifyEditorReadback} from '../server/production-native-editor.ts';
 import {sha256,stores,type Store} from '../server/production-host.ts';
 import {postgresFixture} from './support/postgres-fixture.ts';
 
 const lanes=['auth','automation','bau','classic','google_groups','limiter','period','scim','team','workspace'];
 const rolesByStore={workspace:'pm_workspace_writer',kpi:'pm_kpi_server',ingress:'pm_cutover_ingress'} as const;
 
-test('a signed subsequent release drains, fences, opens and falls back using exact PostgreSQL writers',async()=>{
+test('a signed subsequent release and SQL Editor handoffs fence, reopen and fall back with exact PostgreSQL writers',async()=>{
  const fixture=await postgresFixture();
  const database=new URL(fixture.adminUrl).pathname.slice(1);
  const scope='native-release-fixture';
@@ -163,6 +164,85 @@ test('a signed subsequent release drains, fences, opens and falls back using exa
   const earlyFallback=await apply('native-reopen-fallback',3,nextPlan);
   assert.equal(earlyFallback.epoch,4);
   assert.equal(earlyFallback.activeDeployment,next.fallback.deployment);
+
+  const editorPair={primary:await cohort('editorprimary','5'.repeat(40)),fallback:await cohort('editorfallback','6'.repeat(40))};
+  const editorPlan={releaseId:'abcd9999',pair:{primary:editorPair.primary.candidate,fallback:editorPair.fallback.candidate},
+   predecessor:next.fallback,staged:editorPair,baseEpoch:4};
+  const observerKeys=generateKeyPairSync('ed25519');
+  const observer={keyId:'db-observer',publicKeyPem:observerKeys.publicKey.export({type:'spki',format:'pem'}).toString(),
+   operations:['native-sql-editor-observe']};
+  const editorAuthorities=[...authorities,observer];
+  async function runEditor(operation:NativePermit['operation'],fenceEpoch:number,overrides:Partial<NativePermit>={},expired=false){
+   const authorization=authorize(operation,fenceEpoch,{...editorPlan,...overrides});
+   const preparedAt=Date.now()-(expired?6*60_000:0);
+   const packet=prepareEditorHandoff(authorization,authorities[0].keyId,randomBytes(32).toString('hex'),preparedAt,database);
+   const read=async()=>{
+    const results=await client.query(packet.readbackSql);
+    const list=Array.isArray(results)?results:[results];
+    const row=list.find(result=>result.command==='SELECT')?.rows[0]?.native_editor_readback;
+    assert.ok(row);
+    return row;
+   };
+   const signReadback=(readback:Awaited<ReturnType<typeof read>>,keyId=observer.keyId,privateKey=observerKeys.privateKey)=>{
+    const payload=JSON.stringify({schema:'smartkpi.native-sql-editor-observation.v1',operation:'native-sql-editor-observe',
+     source:'supabase-sql-editor',observedDatabaseProject:provider.databaseProject,
+     sqlSha256:packet.handoff.sqlSha256,readbackSqlSha256:packet.handoff.readbackSqlSha256,readback});
+    return {keyId,payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')};
+   };
+   const verify=(observation:ReturnType<typeof signReadback>)=>
+    verifyEditorReadback(authorization,packet.handoff,observation,editorAuthorities,Date.now()+1000,database);
+   const before=await read();
+   assert.throws(()=>verify(signReadback(before,authorities[0].keyId,keys.privateKey)),/INDEPENDENT_OBSERVER_REQUIRED/);
+   assert.throws(()=>verify(signReadback({...before,challenge:'a'.repeat(64)})),/OBSERVATION_SCOPE_MISMATCH/);
+   if(expired){
+    await assert.rejects(client.query(packet.sql),/LEASE_NOT_CURRENT/);
+    await client.query('ROLLBACK');
+    assert.equal(verify(signReadback(await read())).status,'NOT_APPLIED');
+    return null;
+   }
+   if(!overrides.existingFence)assert.equal(verify(signReadback(before)).status,'AWAITING_SQL_EDITOR');
+   try{await client.query(packet.sql);}catch(error){await client.query('ROLLBACK');throw error;}
+   if(!overrides.existingFence){
+    await assert.rejects(client.query(packet.sql),/UNEXPECTED_GENERATION/);
+    await client.query('ROLLBACK');
+   }
+   const after=await read();
+   const verified=verify(signReadback(after));
+   if(verified.status!=='VERIFIED')assert.fail('SQL Editor effect was not independently observed');
+   assert.throws(()=>verify(signReadback({...after,epoch:after.epoch+9})),/OUTCOME_UNCONFIRMED/);
+   return verified.witness;
+  }
+  const pastLease={...plan.lease,startsAt:new Date(Date.now()-10*60_000).toISOString()};
+  assert.equal(await runEditor('native-close-primary',4,{lease:pastLease},true),null);
+  const editorClose=await runEditor('native-close-primary',4);
+  assert.ok(editorClose);
+  assert.equal(editorClose.phase,'closed');
+  assert.ok(editorClose.cutoff);
+  const editorOpen=await runEditor('native-reopen-primary',4);
+  assert.ok(editorOpen);
+  assert.equal(editorOpen.activeDeployment,editorPair.primary.deployment);
+  for(const writer of editorPair.primary.writers)await fixture.admin.query(`ALTER ROLE ${writer.login} NOLOGIN`);
+  const editorRollback=await runEditor('native-close-fallback',5);
+  assert.ok(editorRollback);
+  assert.equal(editorRollback.operation,'rollback');
+  assert.ok(editorRollback.writers.filter(writer=>writer.slot==='primary').every(writer=>!writer.eligible));
+  const editorRecovery=await runEditor('native-reopen-fallback',5);
+  assert.ok(editorRecovery);
+  assert.equal(editorRecovery.activeDeployment,editorPair.fallback.deployment);
+  assert.equal(editorRecovery.epoch,6);
+  const earlyPair={primary:await cohort('editornextprimary','7'.repeat(40)),fallback:await cohort('editornextfallback','8'.repeat(40))};
+  const editorNext={releaseId:'abcd0001',pair:{primary:earlyPair.primary.candidate,fallback:earlyPair.fallback.candidate},
+   predecessor:editorPair.fallback,staged:earlyPair,baseEpoch:6};
+  const editorNextClose=await runEditor('native-close-primary',6,editorNext);
+  assert.ok(editorNextClose?.cutoff);
+  const editorExisting=await runEditor('native-close-fallback',6,{...editorNext,existingFence:{
+   canonical:{deployment:editorPair.fallback.deployment,candidate:editorPair.fallback.candidate},cutoff:editorNextClose.cutoff}});
+  assert.ok(editorExisting);
+  assert.deepEqual(editorExisting.cutoff,editorNextClose.cutoff);
+  assert.ok(editorExisting.writers.every(writer=>writer.activatedEpoch===null));
+  const editorEarlyRecovery=await runEditor('native-reopen-fallback',6,editorNext);
+  assert.ok(editorEarlyRecovery);
+  assert.equal(editorEarlyRecovery.activeDeployment,earlyPair.fallback.deployment);
  }finally{
   await Promise.allSettled(clients.map(client=>client.end()));
   await fixture.admin.query('ROLLBACK').catch(()=>{});
