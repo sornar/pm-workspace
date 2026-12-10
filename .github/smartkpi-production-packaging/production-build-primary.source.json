@@ -1,0 +1,9 @@
+{
+  "candidate": "7eaa42f31cee0e3d844e85a1eb675e6cff88fb10",
+  "tree": "d01b4b7e946eaa13f5eb6b94fb801a8e2f16557c",
+  "run": "48475306477",
+  "ref": "refs/heads/sornar/dev/release/smartkpi-20261210-g5-primary",
+  "attempt": 1,
+  "artifactSha256": "a537899159d23798e9f9c7f855e84fd95d60b4fb72ef220d724d0e5d51a61630",
+  "artifactId": "16368792338"
+}

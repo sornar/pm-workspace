@@ -1,0 +1,9 @@
+{
+  "candidate": "6e7565704f3650470888e347bc3589adbe2437fd",
+  "tree": "23b45d3c16ba55947bcfe3542b4353356a73082c",
+  "run": "48470007748",
+  "ref": "refs/heads/sornar/dev/release/smartkpi-20261210-g5-fallback",
+  "attempt": 1,
+  "artifactSha256": "a62ba106d2dca0c1c04ef58a94c64ae20955cfffaed6345958f58cf45b6e05fd",
+  "artifactId": "16367060882"
+}

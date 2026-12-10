@@ -1,0 +1,83 @@
+name: SmartKPI exact Production build artifacts
+
+on:
+  push:
+    branches:
+      - sornar/dev/release/smartkpi-20261210-production-packaging
+    paths:
+      - .github/workflows/package-production-prebuilt.yml
+      - .github/smartkpi-production-packaging/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smartkpi-production-prebuilt-bundle
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package Production ${{ matrix.slot }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    strategy:
+      max-parallel: 1
+      matrix:
+        include:
+          - slot: primary
+            candidate: 7eaa42f31cee0e3d844e85a1eb675e6cff88fb10
+            node: '24.23.0'
+            npm: '11.21.3'
+          - slot: fallback
+            candidate: 6e7565704f3650470888e347bc3589adbe2437fd
+            node: '24.22.3'
+            npm: '11.19.1'
+    steps:
+      - name: Check out reviewed packaging recipe
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: tooling
+          persist-credentials: false
+      - name: Check out exact application source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.candidate }}
+          path: candidate
+          persist-credentials: false
+      - name: Set up exact build Node version
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install pinned Vercel CLI with a clean npm configuration
+        shell: bash
+        env:
+          EXPECTED_NPM_VERSION: ${{ matrix.npm }}
+        run: |
+          set -euo pipefail
+          test "$(npm --version)" = "$EXPECTED_NPM_VERSION"
+          cli_dir="$RUNNER_TEMP/smartkpi-vercel-cli"
+          mkdir -- "$cli_dir"
+          : > "$cli_dir/user.npmrc"
+          : > "$cli_dir/global.npmrc"
+          npm --userconfig "$cli_dir/user.npmrc" --globalconfig "$cli_dir/global.npmrc" \
+            --registry https://registry.npmjs.org/ --cache "$cli_dir/cache" \
+            --prefix "$cli_dir" install --ignore-scripts --no-audit --no-fund --no-save vercel@66.0.0
+      - name: Build and verify isolated Production output
+        shell: bash
+        working-directory: candidate
+        env:
+          ARTIFACT_SLOT: ${{ matrix.slot }}
+        run: |
+          set -euo pipefail
+          tooling="$GITHUB_WORKSPACE/tooling/.github/smartkpi-production-packaging"
+          node "$tooling/package-production-prebuilt.mjs" "$tooling/production-build-$ARTIFACT_SLOT.source.json" \
+            "$RUNNER_TEMP/smartkpi-vercel-cli/node_modules/vercel"
+      - name: Upload Production build archive and provenance
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: smartkpi-prebuilt-production-${{ matrix.slot }}-${{ matrix.candidate }}
+          path: ${{ runner.temp }}/smartkpi-production-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

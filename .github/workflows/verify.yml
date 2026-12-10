@@ -1,5 +1,9 @@
 name: Verify PM Workspace
-on: [push, pull_request]
+on:
+  push:
+    branches-ignore:
+      - sornar/dev/release/smartkpi-20261210-production-packaging
+  pull_request:
 permissions:
   contents: read
 concurrency:
