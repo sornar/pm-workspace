@@ -2,7 +2,7 @@
 
 ## 10 ธันวาคม 2026
 
-**Production HOLD · SmartKPI 2.0.1** การอ่าน canonical เวลา 19:43:58 ICT ยืนยันว่า `smartkpi.vercel.app` ชี้ไปที่ `dpl_6QutUBck3WTrD7HS1SXnUpMswrgB` จาก build `db086ab1c307dce7275e1dacb7592ece4dd71fff`. `/api/health` และ `/api/ready` ตอบ HTTP 200 และการอ่านเวลา 19:46:23 ICT ไม่พบ promotion ที่ค้างอยู่
+**Production HOLD · SmartKPI 2.0.1** การอ่าน Vercel เวลา 20:23:04 ICT ยืนยันว่า `smartkpi.vercel.app` ชี้ไปที่ `dpl_6QutUBck3WTrD7HS1SXnUpMswrgB` จาก build `db086ab1c307dce7275e1dacb7592ece4dd71fff` และไม่มี promotion ค้างอยู่ หลังเตรียมฐานเสร็จ `/api/health` และ `/api/ready` ตอบ HTTP 200 เวลา 20:41:37 ICT
 
 ### Candidate 2.1.0
 
@@ -19,23 +19,25 @@ Checkpoint ก่อน R3 เวลา 13:57 ICT บันทึกว่าร
 
 ### Production preparation
 
-- ผลอ่านเวลา 19:49 ICT พบว่า Vercel Production project ผูก GitHub กับ `sornar/smartkpi`, Production branch `main` และ `autoAssignCustomDomains=true`. Candidate archives มาจาก `sornar/pm-workspace`. การตรวจ Supabase Production พบ 27 migration records เดิมและ native migrations ชุดใหม่ 0 รายการ
-- ผู้ใช้อนุมัติให้ปิด auto-assignment ของ Production ชั่วคราวและคืนค่าเดิมเมื่อปิดงาน อนุมัติการดำเนินการแบบ sole operator และการส่ง PGP ciphertext ของ Production 6 รายการไปยัง release host เพื่อเก็บด้วย Windows DPAPI พร้อมส่งเฉพาะ runtime values ของแต่ละ slot ให้ Vercel Production. การเปลี่ยน setting, การเตรียมฐาน และการสร้าง staged Production deployments ยังรอเงื่อนไขของ G5. หลักฐาน exact signed approval, signed stage permit และ exclusive lease ที่เปิดใช้งานยังอยู่ระหว่างการยืนยัน
+- เวลา 19:49 ICT Vercel ยังผูกกับ `sornar/smartkpi:main` และ Supabase มี migration เดิม 27 รายการ เวลา 20:19:51 ICT อ่านยืนยันการตัด Git link เดิมตามอนุมัติ Production release ใช้ gated pipeline ของ `sornar/pm-workspace` และ canonical ยังชี้ไป 2.0.1
+- ผู้ใช้อนุมัติการดำเนินการแบบ sole operator และส่ง PGP ciphertext ของ Production 6 รายการไปยัง release host ด้วย Windows DPAPI ก่อนส่งเฉพาะ runtime values ของแต่ละ slot ให้ Vercel Production อ่านยืนยัน `autoAssignCustomDomains=false` เวลา 20:23:04 ICT ในรอบ `c9da2510` ภายใต้ lease ถึง 21:34 ICT มีคำอนุมัติให้คืนค่าเดิมเมื่อปิดช่วง release
+- SQL Editor ใช้ compatibility migrations `20261202000100` ถึง `20261202000700` แยก 7 transactions โดยตรวจ ledger หลังแต่ละรายการ เวลา 20:41:22 ICT ตรวจครบ 34 migration records และยืนยัน raw source SHA-256 ของทั้ง 7 รายการ Native state เป็น `compatibility/0`, `legacyWriteHold=false` และ writers, admissions, cutoffs เป็น 0 ทั้งหมด ฐานยังรองรับ write path ของ 2.0.1 ตาม compatibility mode.
+- ยังรอ staging ของ primary และ fallback, runtime binding readback, signed Production evidence และ full preflight ก่อนเริ่ม write hold หรือย้าย canonical alias การให้บริการยังเป็น 2.0.1 ตามผลอ่านข้างต้น
 
 ### Release gates
 
 | Gate | สถานะล่าสุด | หลักฐานและสิ่งที่ยังค้าง |
 | --- | --- | --- |
-| G1 Functional | BLOCKED | Scope ของ Weekly Review และ automated e23 R3 workflows ทั้ง 5 lanes ผ่านตามขอบเขต รอ signed candidate-bound acceptance evidence |
-| G2 Engineering | PASS ณ การตรวจ | Hosted 8 checks, Windows Native E2E 207/207, serial PostgreSQL 118/118 และ automated BAU Preview + Confirm และ recovery ผ่าน |
-| G3 Security and data | BLOCKED | Hosted dependency audit, TLS/startup role bindings, passive role scope, native receipt accounting และ e23 restoration มีผลตรวจแล้ว รอ signed candidate-bound authorization และ data-integrity evidence |
-| G4 UX and compatibility | PASS ณ การตรวจ | Exact automated evidence สำหรับ desktop/mobile, TH/EN, accessibility และ performance |
-| G5 Deployment | BLOCKED | Exact Preview readiness, bindings และ scoped clean rollback ผ่านแล้ว ยังขาด Hosted retained-write denial, ผลอ่านยืนยันการใช้ Production approval, exclusive lease, Production compatibility และ staged pair, signed exact approval และ full preflight |
-| G6 Cost | PASS ณ การตรวจ 13:37 ICT | GitHub Free, Vercel Hobby และ Supabase Free. เพิ่ม USD 0 และ ARSA API 0 requests. Snapshot มีอายุถึง 21:37:13 ICT วันที่ 10 ธันวาคม. [Resource budget](RESOURCE_BUDGET.md) |
+| G1 Functional | PASS | Hosted preflight v5 ตรวจ signed candidate-bound scope และ automated acceptance จาก scoped e23 R3 ทั้ง 5 lanes |
+| G2 Engineering | PASS | Hosted 8 checks, Windows Native E2E 207/207, serial PostgreSQL 118/118 และ automated BAU Preview + Confirm และ recovery ผ่าน |
+| G3 Security and data | PASS | Hosted preflight v5 ตรวจ signed authorization และ data-integrity evidence ตามขอบเขต R3 รวม TLS startup bindings, privilege metadata, native receipt accounting และการคืนสิทธิ์. Active retained-write denial ยังเป็น `NOT_RUN` ใน Hosted R3 |
+| G4 UX and compatibility | PASS | Hosted preflight v5 ตรวจ exact automated evidence สำหรับ desktop/mobile, TH/EN, accessibility และ performance |
+| G5 Deployment | BLOCKED | Signed Protected Preview ผ่านและ Production compatibility migrations ครบแล้ว Hosted preflight v5 ยังรอ `BUILD_ROOT`, `DB_COMPATIBILITY`, `ROLLBACK_SMOKE` และ `EXACT_APPROVAL` สำหรับ Production ต้องผูก staged pair กับ runtime และรัน full preflight ก่อน cutover |
+| G6 Cost | PASS ณ การตรวจ 13:37 ICT | Hosted preflight v5 ตรวจ GitHub Free, Vercel Hobby และ Supabase Free. เพิ่ม USD 0 และ ARSA API 0 requests ณ snapshot. หลักฐานมีอายุถึง 21:37:13 ICT วันที่ 10 ธันวาคม. [Resource budget](RESOURCE_BUDGET.md) |
 
-Release verifier ที่บันทึกก่อน R3 ตรวจ raw Git files ตรง 638/638 และยอมรับ signed observations 23 รายการ. ผล offline ขาด 9 รายการ รวม direct Hosted CI lookup ของ verifier โดยมี Hosted Verify receipt แยกต่างหาก. ผลที่บันทึกคือ `readyToPromote=false` และ `releaseReady=false`. รออัปเดต signed evidence และรัน full preflight ก่อนเปลี่ยนสถานะ release. [Backlog](BACKLOG.md) · [Release verifier](docs/release-verification.md)
+Hosted preflight v5 ยอมรับ signed observations 27 รายการและตรวจ Hosted CI ของ `4e5e98e` โดยตรง ค่า `readyToPromote=false` และ `releaseReady=false` มาจาก Production evidence ที่ยังค้าง 4 รายการ การตรวจ migration หลัง v5 เป็นหลักฐานสำหรับรัน full preflight รอบถัดไป. [Backlog](BACKLOG.md) · [Release verifier](docs/release-verification.md)
 
-หลักฐานอยู่ใน workspace `.data/smartkpi-cicd-20261209/`. ผล R3 อยู่ใน `r3/e23-r2-business-authorized-primary-proof.json`, `r3/e23-r2-writer-clean-fallback.json`, `r3/e23-r2-retained-observation-result.json` และ `r3/restoration-20261210.json`. Readiness และ binding ของทั้งคู่ใช้ `r3/primary-browser-readiness.json`, `r3/fallback-browser-readiness.json`, `r3/e23-r2-primary-binding-readback.json` และ `r3/e23-r2-fallback-binding-readback.json`. ผลอ่าน Production อยู่ใน `production-g5-preparation/production-g5-entry-post-r3-readonly-20261210.json`
+หลักฐานอยู่ใน workspace `.data/smartkpi-cicd-20261209/`. ผล R3 อยู่ใน `r3/e23-r2-business-authorized-primary-proof.json`, `r3/e23-r2-writer-clean-fallback.json`, `r3/e23-r2-retained-observation-result.json` และ `r3/restoration-20261210.json`. Readiness และ binding ของทั้งคู่ใช้ `r3/primary-browser-readiness.json`, `r3/fallback-browser-readiness.json`, `r3/e23-r2-primary-binding-readback.json` และ `r3/e23-r2-fallback-binding-readback.json`. ผล Vercel และ Supabase อยู่ใน `production-g5-preparation/production-git-disconnect-20261210.json`, `production-g5-preparation/production-assignment-window-c9da2510.json`, `production-g5-preparation/production-migration-step-7-c9da2510.json` และ `production-g5-preparation/production-migration-step-7-c9da2510-verified.json`. ตัวตรวจ gates ล่าสุดอยู่ใน `qa-g5-pair-20261210/hosted-preflight-4e5e98e-v5.json`
 
 ผล Windows อยู่ใน `g5-primary-4e5e98e-full.result.json` และ `g5-primary-4e5e98e-postgres-serial-evidence/result.json`. ผล loopback อยู่ใน `e23-clean-fallback-local-4e5e98e/clean-classic-fallback-4e5e98e.json`. ผล verifier ก่อน R3 อยู่ใน `qa-g5-pair-20261210/local-only-preflight-4e5e98e-v4.json` และ `qa-g5-pair-20261210/release-gate-ledger-4e5e98e-v4.json`
 
