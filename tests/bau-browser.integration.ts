@@ -111,7 +111,11 @@ test('BA1 Tasks surface uses real scoped PostgreSQL previews, explicit Confirm a
    const key='pm-bau-request:v1:'+encodeURIComponent('isolated-wr1-browser-fixture')+':alice';
    const saved=await page.evaluate(key=>localStorage.getItem(key),key);assert.ok(saved);
    const before=commands.length;
-   await page.keyboard.press('Escape');await page.reload();
+   await expect(dialog.getByRole('button',{name:'Close dialog',exact:true})).toBeEnabled();
+   await page.keyboard.press('Escape');
+   await expect(page).not.toHaveURL(/schedule=/);
+   await expect(dialog).not.toBeVisible();
+   await page.reload();
    const pending=page.getByRole('status',{name:'BAU pending request'});await expect(pending).toContainText(JSON.parse(saved).requestId);
    await pending.getByRole('button',{name:'Check original result',exact:true}).click();
    await expect(pending).toContainText('Original request confirmed');
