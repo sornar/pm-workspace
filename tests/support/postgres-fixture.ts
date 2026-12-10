@@ -1,6 +1,7 @@
 import {Client,Pool} from 'pg';
 import {randomBytes} from 'node:crypto';
 import {readFile,readdir} from 'node:fs/promises';
+import {setTimeout as delay} from 'node:timers/promises';
 export interface PostgresFixtureOptions {beforeMigration?:(name:string,client:Client)=>Promise<void>;}
 /** Legacy KPI prerequisites are built below; Supabase auth bootstrap is not a vanilla-PG fixture. */
 export function fixtureMigrationNames(names:readonly string[]):string[]{
@@ -19,7 +20,26 @@ export async function postgresFixture(options:PostgresFixtureOptions={}){
  const scoped=new URL(raw);scoped.pathname='/'+database;
  const setup=new Client({connectionString:scoped.href,ssl:false});await setup.connect();
  const pools:Pool[]=[];
- const close=async()=>{await Promise.all(pools.map(p=>p.end()));await setup.end();await admin.query(`drop database ${database} with (force)`);await admin.query(`drop role if exists ${login}`);await admin.end();};
+ const close=async()=>{
+  try {
+   await Promise.all(pools.map(pool=>pool.end()));
+   await setup.end();
+   // Pool shutdown can finish before PostgreSQL observes the final socket closing.
+   await admin.query(`alter database ${database} allow_connections false`);
+   const deadline=Date.now()+5000;
+   for(;;){
+    const {rows:[row]}=await admin.query(
+     'select exists(select 1 from pg_stat_activity where datname=$1) as active',[database]);
+    if(!row.active)break;
+    if(Date.now()>=deadline)throw new Error('PostgreSQL test fixture connections did not drain.');
+    await delay(25);
+   }
+   await admin.query(`drop database ${database}`);
+   await admin.query(`drop role if exists ${login}`);
+  } finally {
+   await admin.end();
+  }
+ };
  try{
   for(const role of ['anon','authenticated','service_role'])await setup.query(`do $$ begin if not exists(select 1 from pg_roles where rolname='${role}') then create role ${role} nologin; end if; end $$`);
   // Match the native display-name FKs and managed timestamps from the pinned legacy Team migration.

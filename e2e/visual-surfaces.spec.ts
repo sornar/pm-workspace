@@ -29,8 +29,9 @@ for(const size of sizes)for(const language of ['en','th'])for(const theme of ['l
    await page.goto(route);
    await expect(page.locator('.main-content h1')).toBeVisible();
    await fits(page);
-   await expect(page.locator('.panel,.metric-card').first()).toBeVisible();
+   await expect(page.locator('.panel:not(.fte-loading),.metric-card').first()).toBeVisible();
    if((size.width===1280&&language==='en'&&theme==='light')||(size.width===320&&language==='th'&&theme==='dark'))await page.screenshot({path:info.outputPath((route.split('?')[0].replaceAll('/','')||'overview')+'.png'),fullPage:false});
+   if(route==='/fte')await expect(page.locator('.fte-board-panel')).toBeVisible();
    const raised=await page.locator('.panel,.metric-card').evaluateAll(nodes=>nodes.filter(el=>getComputedStyle(el).boxShadow!=='none').map(el=>el.className));
    expect(raised,route+' ordinary surfaces have drop shadows').toEqual([]);
   }
