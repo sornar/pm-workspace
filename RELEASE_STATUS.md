@@ -2,9 +2,9 @@
 
 ## 10 ธันวาคม 2026
 
-**Production HOLD · SmartKPI 2.0.1** เวลา 21:29:31 ICT Vercel ยืนยันว่า `smartkpi.vercel.app` ยังชี้ไปที่ `dpl_6QutUBck3WTrD7HS1SXnUpMswrgB` ของ `db086ab1c307dce7275e1dacb7592ece4dd71fff` และ `/api/health` กับ `/api/ready` ตอบ 200 ฐานอยู่ `compatibility/0` และ first fence กับ Production promotion ยังไม่เริ่ม
+**PRODUCTION_VERIFIED · SmartKPI 2.1.0** วันที่ 10 ธันวาคม 2026 Canonical ให้บริการ `4e5e98ec4aa4eff3cc7ebfd07af629380563cee9` จาก `dpl_E8cstXQSXsvfojB7tsWieNtg7vkW` Official live verifier ให้ `releaseReady=true` หลังตรวจหลักฐานที่ลงนาม 34 รายการและ raw Git 638 paths. [Production](https://smartkpi.vercel.app/) · [Candidate commit](https://github.com/sornar/pm-workspace/commit/4e5e98ec4aa4eff3cc7ebfd07af629380563cee9)
 
-### Candidate 2.1.0
+### Verification ของ 2.1.0
 
 - Primary `4e5e98ec4aa4eff3cc7ebfd07af629380563cee9` (tree `49916b3682bc4b157309c21d6336ddef19c015f6`) เปิดคิว Blocked, Overdue และ In review จาก Weekly Project Review โดยคงโปรเจกต์ ทีม และขอบเขตสิทธิ์เดิม Compatible fallback คือ `6e7565704f3650470888e347bc3589adbe2437fd`. [Changelog](CHANGELOG.md)
 - Hosted CI ผ่าน 8 checks บน primary ตรง SHA, attempt 1 ได้แก่ Unit, Classic KPI, Lint, Typecheck, Build, PostgreSQL, CSV repeat และ Browser E2E. Hosted dependency audit พบ 0 advisories. ในเครื่อง Windows Native E2E ผ่าน 207/207 และ serial PostgreSQL ผ่าน 118/118 เวลา 14:16:16 ICT. Runner คืน exit 0 และปิด PostgreSQL fixture แล้ว. [GitHub Actions Verify](https://github.com/sornar/pm-workspace/actions/runs/48483862108)
@@ -26,20 +26,36 @@ Checkpoint ก่อน R3 เวลา 13:57 ICT บันทึกว่าร
 - เวลา 21:28:18 ICT ตรวจ fresh TLS 1.3 และ SCRAM-SHA-256 พร้อม effective startup OIDs เดิมครบหกบัญชี แผนเดิมเริ่ม 10 ธันวาคม 2026 เวลา 21:19:29.335 ICT กำหนดอายุบัญชี 90 วันถึง 10 มีนาคม 2027 เวลา 21:19:29.335 ICT และรักษา Fallback 14 วันถึง 24 ธันวาคม 2026 เวลา 21:19:29.335 ICT ผู้รับผิดชอบ rotation คือ `PM`
 - ผู้ใช้อนุมัติหน้าต่างต่อเนื่องถึง 23:00 ICT รอบ `c9da2510` สำหรับ immutable pair และหก OIDs เดิม ตรวจ official preflight ใหม่ก่อนเริ่ม write hold หรือย้าย canonical และคืนค่า auto-assignment ตามขอบเขตเมื่อปิดช่วง
 
+### Production cutover และการตรวจหลังปล่อย
+
+| เวลา ICT | ผลที่ตรวจได้ |
+| --- | --- |
+| 21:46:32.096 | Supabase บันทึก cutoff ของ epoch 0, high-water 0 และปิดทางเขียนเดิมที่อยู่ใต้ native guard |
+| 21:55:38.896–22:03:17.247 | ส่งคำขอย้าย canonical ไป Primary และตรวจ alias ยืนยันจาก provider หลัง 7 นาที 38.351 วินาที |
+| 22:04:28.102 | การอ่านฐานจากอีก session ยืนยัน native `open/1` ของ Primary มี writer 3 รายการ และ held lanes, quarantined admissions กับ unknown outbox เป็น 0 ครบ เวลานี้เป็นเวลาอ่านผล ระยะ cutoff ถึงอ่านยืนยันการเปิดเท่ากับ 17 นาที 56.006 วินาที |
+| 22:05:13–22:05:30 | JavaScript จาก canonical ยืนยันเวอร์ชัน `2.1.0` และ SHA ตรง Git, `/api/health` กับ `/api/ready` ตอบ 200 และ `/api/bootstrap` แบบ anonymous ตอบ 401 `UNAUTHENTICATED` |
+| 22:08:30.231 | Vercel ยืนยันคืน `autoAssignCustomDomains=true` แล้ว Git link เดิมยังถูกตัด, pending promotion เป็น false, alias ยังชี้ Primary และ health/readiness ตอบ 200 |
+
+ช่วงเวลาที่บันทึกวัดระหว่างเหตุการณ์ควบคุม cutover และการอ่านยืนยัน การตรวจ Production เป็น smoke แบบอ่านอย่างเดียว การทดสอบ writer และ rollback ของ compatible Fallback ใช้ fixture แยกตามขอบเขตด้านบน
+
+หากต้อง rollback ให้ปิด native epoch ที่ใช้งาน ตรวจผลของ cutoff และรายการค้าง ย้าย canonical ไป compatible Fallback ที่ตรวจไว้ ยืนยัน alias แล้วเปิด epoch ถัดไปด้วย writer ของ Fallback เท่านั้น แผนนี้เก็บ compatibility migrations ไว้และใช้ Fallback ของ `6e7565704f3650470888e347bc3589adbe2437fd`. [Release verifier](docs/release-verification.md)
+
+GitHub `main` fast-forward จาก `70419ec` ถึง exact Primary `4e5e98e` แล้ว Main Verify เป็นหลักฐานหลัง fast-forward แยกจาก Hosted Verify ที่ใช้ให้สิทธิ์ cutover. [Main Verify](https://github.com/sornar/pm-workspace/actions/runs/48576261943)
+
 ### Release gates
 
-| Gate | สถานะล่าสุด | หลักฐานและสิ่งที่ยังค้าง |
+| Gate | สถานะล่าสุด | หลักฐาน |
 | --- | --- | --- |
 | G1 Functional | PASS | Hosted preflight v5 ตรวจ signed candidate-bound scope และ automated acceptance จาก scoped e23 R3 ทั้ง 5 lanes |
 | G2 Engineering | PASS | Hosted 8 checks, Windows Native E2E 207/207, serial PostgreSQL 118/118 และ automated BAU Preview + Confirm และ recovery ผ่าน |
 | G3 Security and data | PASS | Hosted preflight v5 ตรวจ signed authorization และ data-integrity evidence ตามขอบเขต R3 รวม TLS startup bindings, privilege metadata, native receipt accounting และการคืนสิทธิ์. Active retained-write denial ยังเป็น `NOT_RUN` ใน Hosted R3 |
 | G4 UX and compatibility | PASS | Hosted preflight v5 ตรวจ exact automated evidence สำหรับ desktop/mobile, TH/EN, accessibility และ performance |
-| G5 Deployment | PASS ใน preflight | Official preflight รอบเดิมเวลา 21:18:59 ICT และรอบต่อเนื่องเวลา 21:33:18 ICT ยอมรับ signed observations 31 รายการต่อรอบ ทั้งสองได้ `readyToPromote=true` ยังรอ first fence, promotion และ canonical smoke |
+| G5 Deployment | PASS | Official preflight รอบต่อเนื่องเวลา 21:33:18 ICT ยอมรับ signed observations 31 รายการและได้ `readyToPromote=true` หลัง cutover ตัวตรวจโหมด enforce ยอมรับหลักฐานรวม 34 รายการและได้ `releaseReady=true` |
 | G6 Cost | PASS ณ การตรวจ 21:27–21:30 ICT | Fresh dashboards ยืนยัน GitHub Free, Vercel Hobby และ Supabase Free ค่าใช้จ่ายเพิ่ม USD 0 และ ARSA API 0 requests หลักฐานใช้ได้ถึง 23:00 ICT วันที่ 10 ธันวาคม. [Resource budget](RESOURCE_BUDGET.md) |
 
-Official preflight รอบเดิมและรอบต่อเนื่อง `c9da2510` ได้ `readyToPromote=true` และ `releaseReady=false` รอ native cutover และการตรวจ canonical หลัง promote เพื่อปิด release. [Backlog](BACKLOG.md) · [Release verifier](docs/release-verification.md)
+Official live report `production-cutover-operation/production-official-verified-c9da2510.json` มี SHA-256 `306e40902f43f580489d5369765af1853e9640d4f0b90b5715ea6aaca80082bb` หลักฐาน cutover เพิ่มเติมอยู่ใน `production-routing-c9da2510-primary.json`, `post-open-database-c9da2510.json`, `post-promote-live-source-c9da2510.json`, `post-promote-smoke-c9da2510.json` และ `post-promote-alias-c9da2510.json` ในโฟลเดอร์เดียวกัน ผลคืน auto-assignment อยู่ใน `production-g5-preparation/production-assignment-window-c9da2510.json`. [Backlog](BACKLOG.md) · [Release verifier](docs/release-verification.md)
 
-หลักฐานอยู่ใน workspace `.data/smartkpi-cicd-20261209/`. ผล R3 อยู่ใน `r3/e23-r2-business-authorized-primary-proof.json`, `r3/e23-r2-writer-clean-fallback.json`, `r3/e23-r2-retained-observation-result.json` และ `r3/restoration-20261210.json`. Canonical และ signed continuation อยู่ใน `production-cutover-operation/production-continuation-assignment-c9da2510.json` และ `production-cutover-operation/production-window-continuation-c9da2510.json`. Immutable Production proofs อยู่ใน `production-g5-preparation/production-stage-c9da2510-primary-readback.json` และ `production-g5-preparation/production-stage-c9da2510-fallback-readback.json`. ผล migration ที่เจ็ดอยู่ใน `production-g5-preparation/production-migration-step-7-c9da2510-verified.json` ผล preflight รอบเดิมและรอบต่อเนื่องอยู่ใน `production-cutover-operation/production-official-preflight-c9da2510.json` และ `production-cutover-operation/production-continuation-official-preflight-c9da2510.json` ผลหก startup checks อยู่ใน `production-cutover-operation/continuity-readback-c9da2510.json`
+หลักฐานอยู่ใน workspace `.data/smartkpi-cicd-20261209/`. ผล R3 อยู่ใน `r3/e23-r2-business-authorized-primary-proof.json`, `r3/e23-r2-writer-clean-fallback.json`, `r3/e23-r2-retained-observation-result.json` และ `r3/restoration-20261210.json`. Pre-cutover canonical และ signed continuation อยู่ใน `production-cutover-operation/production-continuation-assignment-c9da2510.json` และ `production-cutover-operation/production-window-continuation-c9da2510.json`. Immutable Production proofs อยู่ใน `production-g5-preparation/production-stage-c9da2510-primary-readback.json` และ `production-g5-preparation/production-stage-c9da2510-fallback-readback.json`. ผล migration ที่เจ็ดอยู่ใน `production-g5-preparation/production-migration-step-7-c9da2510-verified.json` ผล preflight รอบเดิมและรอบต่อเนื่องอยู่ใน `production-cutover-operation/production-official-preflight-c9da2510.json` และ `production-cutover-operation/production-continuation-official-preflight-c9da2510.json` ผลหก startup checks อยู่ใน `production-cutover-operation/continuity-readback-c9da2510.json`
 
 ผล Windows อยู่ใน `g5-primary-4e5e98e-full.result.json` และ `g5-primary-4e5e98e-postgres-serial-evidence/result.json`. ผล loopback อยู่ใน `e23-clean-fallback-local-4e5e98e/clean-classic-fallback-4e5e98e.json`. ผล verifier ก่อน R3 อยู่ใน `qa-g5-pair-20261210/local-only-preflight-4e5e98e-v4.json` และ `qa-g5-pair-20261210/release-gate-ledger-4e5e98e-v4.json`
 

@@ -11,7 +11,7 @@
 | Supabase Free | รอบ 21 พ.ย.–21 ธ.ค. quota dashboard แสดง database 0.066 จาก 0.5 GB, uncached egress 0.014 จาก 5 GB และ Auth 13 จาก 50,000 MAU | Database 13.2%, egress 0.28% และ Auth 0.026% ณ เวลาอ่าน quota Dashboard ระบุว่ามาตรวัดอาจล่าช้าได้ถึงหนึ่งชั่วโมง. [Supabase Usage](https://supabase.com/dashboard/org/rgflxjgzqoeiyawcmjex/usage) |
 | ARSA API | Candidate requests 0, USD 0 จาก ARSA API | ยอดเครดิตที่ใช้ได้จริงและ model eligibility สำหรับ candidate ยังรอยืนยัน งานรอบนี้ใช้ Codex และเครื่องมือ deterministic |
 
-ตัวชี้วัดที่มี quota และตรวจได้อยู่ในระดับ GREEN ณ เวลาอ่าน หลักฐานอยู่ใน `.data/smartkpi-cicd-20261209/candidate-resource-observation-4e5e98e-continuation-c9da2510.json` ส่วน snapshot รอบเดิม 13:37 ICT เก็บใน `candidate-resource-observation-4e5e98e-post-ci-20261210.json`
+ตัวชี้วัดที่มี quota และตรวจได้อยู่ในระดับ GREEN ณ เวลาอ่าน Official live verifier รับ snapshot นี้สำหรับ cutover ของ 2.1.0 รอบ `c9da2510` ตัวเลขในตารางผูกกับช่วงที่ dashboards รายงานก่อน cutover หลักฐานอยู่ใน `.data/smartkpi-cicd-20261209/candidate-resource-observation-4e5e98e-continuation-c9da2510.json` ส่วน snapshot รอบเดิม 13:37 ICT เก็บใน `candidate-resource-observation-4e5e98e-post-ci-20261210.json`
 
 ## 9 ธันวาคม 2026
 
