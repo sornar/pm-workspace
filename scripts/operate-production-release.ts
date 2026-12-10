@@ -5,7 +5,7 @@ import {closeSync,existsSync,lstatSync,openSync,readFileSync,readdirSync,realpat
 import {hostname} from 'node:os';
 import {isAbsolute,join,relative,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {checkedPackaging,checkedRuntime,checkedStagedDeployment,deploymentHost,deploymentId,dispatchRecorded,isStage,matchingRuntimeObservation,need,promotionIsTerminal,readPermit,routeCommand,sha256,slotFor,stageCommand,utc,validateDatabaseWitness,validateOpenedDatabaseWitness,verdict,
+import {checkedPackaging,checkedRuntime,checkedStagedDeployment,deploymentHost,deploymentId,dispatchRecorded,isStage,matchingRuntimeObservation,need,promotionIsTerminal,readPermit,routeCommand,sha256,slotFor,stageCommand,stageProbeNeedsDispatch,utc,validateDatabaseWitness,validateOpenedDatabaseWitness,verdict,
  type Authority,type Binding,type EvidenceFile,type Immutable,type Journal,type Packaging,type Permit,type Provider,type Slot} from '../server/production-host.ts';
 
 const sourceRoot=fileURLToPath(new URL('../',import.meta.url));
@@ -16,7 +16,7 @@ const hex40=/^[a-f0-9]{40}$/;
 const privateFile=/(?:^|\/)(?:\.env(?:\.[^/]*)?|\.npmrc|id_rsa|id_ed25519|credentials\.json)$|\.(?:pem|key|pfx|p12|dpapi)$/i;
 const routed=['ROUTE_VERIFIED','PRODUCTION_VERIFIED','ROLLBACK_VERIFIED'];
 export type Host={schema:string;provider:Provider;authorities:Authority[];stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string};
-type StagingJournal=Journal&{host?:string;binding?:Binding};
+type StagingJournal=Journal&{host?:string;binding?:Binding;probeAccepted?:boolean};
 export type Remote={autoAssignCustomDomains:boolean;alias:{alias:string;projectId:string;deploymentId?:string;deployment?:{id:string}};deployments:Array<{uid?:string;id?:string;projectId:string;createdAt?:number;created?:number;target?:string;readyState?:string;state?:string;meta?:Record<string,string>}>};
 type GateMode='stage-preflight'|'preflight'|'enforce';
 export type RouteScope=Pick<Permit,'releaseId'|'provider'|'lease'|'pair'|'verification'>;
@@ -312,7 +312,16 @@ function observations(value:unknown, depth=0):unknown[]{
  return row.event==='staged-runtime-binding'?[row]:Object.values(value).flatMap(entry=>observations(entry,depth+1));
 }
 
-async function reconcile(cli:Cli,host:Host,plan:Permit,directory:string,file:string,entry:StagingJournal,allowProbe:boolean){
+async function requestScopedStageProbe(url:string,secret:string){
+ try{
+  const probe=await publicFetch(url,{'x-vercel-protection-bypass':secret});
+  if(!probe.headers.get('content-type')?.includes('application/json')){await probe.body?.cancel();return false;}
+  const reply=await probe.json() as {code?:string;ok?:boolean};
+  return (probe.status===403&&reply.code==='ORIGIN')||(probe.status===200&&reply.ok===true);
+ }catch{return false;}
+}
+
+async function reconcile(cli:Cli,host:Host,plan:Permit,directory:string,file:string,entry:StagingJournal){
  const remote=inspectRoute(cli,host,plan);
  ensureExclusiveInventory(remote,directory,plan);
  if(isStage(plan.operation)){
@@ -320,27 +329,38 @@ async function reconcile(cli:Cli,host:Host,plan:Permit,directory:string,file:str
   const assigned=remote.deployments.filter(row=>row.meta?.smartkpiObservation===entry.nonce);
   need(assigned.length<=1,'PRODUCTION_HOST_DUPLICATE_STAGE_PROVIDER_TARGET');
   if(!assigned.length||(assigned[0].readyState??assigned[0].state)!=='READY')return {status:'STAGE_OUTCOME_UNCONFIRMED'};
-  const id=assigned[0].uid??assigned[0].id;
-  const {url}=checkedStagedDeployment(api(cli,'/v13/deployments/'+id,host),plan,entry);
-  const anonymous=await publicFetch('https://'+url+'/api/health');
+  const candidateId=assigned[0].uid??assigned[0].id;
+  const {id,url}=checkedStagedDeployment(api(cli,'/v13/deployments/'+candidateId,host),plan,entry);
+  need(id===candidateId,'PRODUCTION_HOST_PROVIDER_STAGE_IDENTITY_INVALID');
+  const probeUrl='https://'+url+'/api/health';
+  const anonymous=await publicFetch(probeUrl);
   const sso=new URL(anonymous.headers.get('location')??'/','https://'+url);
   await anonymous.body?.cancel();
   need(anonymous.status===302&&sso.origin==='https://vercel.com'&&sso.pathname==='/sso-api','PRODUCTION_HOST_STAGE_PROTECTION_WRONG');
+  need(utc(entry.expiresAt),'PRODUCTION_HOST_STAGE_CHALLENGE_WINDOW_INVALID');
+  let observation=entry;
   const bypass=process.env.SMARTKPI_STAGE_PROBE_BYPASS;
-  if(allowProbe&&bypass){
-   const probe=await publicFetch('https://'+url+'/api/health',{'x-vercel-protection-bypass':bypass});
-   await probe.body?.cancel();
+  if(bypass&&stageProbeNeedsDispatch(plan,entry)){
+   assertActiveWindow(directory,plan);
+   observation={...entry,deployment:id,host:url,probeAttemptedAt:new Date().toISOString()};
+   journalSave(file,observation);
+   observation.probeAccepted=await requestScopedStageProbe(probeUrl,bypass);
+   journalSave(file,observation);
   }
-  const raw=cli(['logs','runtime','--project',host.provider.project,'--deployment',id!,'--since',entry.requestedAt,
+  const since=new Date(Math.max(Date.parse(entry.requestedAt),Date.now()-59*60_000)).toISOString();
+  const raw=cli(['logs','runtime','--project',host.provider.project,'--deployment',id,'--since',since,
    '--limit','80','--query','staged-runtime-binding','--json']);
   const observed=raw.out.split(/\r?\n/).filter(line=>line.trim().startsWith('{')).map(line=>JSON.parse(line))
    .filter(row=>row.type==='log').flatMap(row=>observations(row.data)).filter(row=>(row as {challenge?:string}).challenge===entry.nonce);
-  const bound=observed.length>0&&observed.every(row=>matchingRuntimeObservation(row,plan,entry,id!,url));
+  const bound=observed.length>0&&observed.every(row=>matchingRuntimeObservation(row,plan,entry,id,url));
   const status=bound?'STAGED_AND_BOUND':'READY_AWAITING_BINDING';
-  const updated:StagingJournal={...entry,status,deployment:id!,host:url,
-   ...(bound?{binding:{deployment:id!,candidate:plan.pair[slotFor(plan.operation)],archiveSha256:plan.artifact!.archiveSha256,writers:plan.artifact!.writers,host:url},verifiedAt:new Date().toISOString()}:{} )};
+  const updated:StagingJournal={...observation,status,deployment:id,host:url,
+   ...(bound?{binding:{deployment:id,candidate:plan.pair[slotFor(plan.operation)],archiveSha256:plan.artifact!.archiveSha256,writers:plan.artifact!.writers,host:url},verifiedAt:new Date().toISOString()}:{} )};
   journalSave(file,updated);
-  return {status,deployment:id,host:url};
+  const expiresAt=entry.expiresAt!;
+  if(bound)return {status,deployment:id,host:url,expiresAt};
+  if(Date.parse(expiresAt)<=Date.now())return {status:'STAGE_BINDING_WINDOW_EXPIRED',deployment:id,host:url,expiresAt};
+  return {status,deployment:id,host:url,expiresAt,browserAuthenticationRequired:observation.probeAccepted!==true};
  }
  const target=plan.staged![slotFor(plan.operation)];
  const current=remote.alias.deploymentId??remote.alias.deployment?.id;
@@ -404,7 +424,7 @@ async function main(args:string[]){
    need(entry.releaseId===plan.releaseId&&entry.operation===plan.operation&&entry.project===host.provider.project&&
     entry.permitSha256===permitSha256&&utc(entry.requestedAt),'PRODUCTION_HOST_RECONCILE_JOURNAL_MISMATCH');
    if(entry.status==='STAGED_AND_BOUND'||routed.includes(entry.status))return {status:entry.status,deployment:entry.deployment};
-   return reconcile(cli,host,plan,directory,name,entry,false);
+   return reconcile(cli,host,plan,directory,name,entry);
   }
   need(!existsSync(name),'PRODUCTION_HOST_EXISTING_INTENT_RECONCILE_FIRST');
   assertActiveWindow(directory,plan);
@@ -438,6 +458,7 @@ async function main(args:string[]){
   const expiresAt=artifact?new Date(Math.min(Date.parse(plan.lease.expiresAt),now+90*60_000)).toISOString():undefined;
   const entry:StagingJournal={releaseId:plan.releaseId,operation:plan.operation,permitSha256,project:host.provider.project,pair:plan.pair,
    predecessor:plan.predecessor,requestedAt:new Date(now).toISOString(),status:'REQUESTED',nonce,expiresAt,databaseEpoch,
+   leaseReference:plan.lease.reference,leaseExpiresAt:plan.lease.expiresAt,
    archiveSha256:plan.artifact?.archiveSha256,inputSha256:artifact?.inputSha256,
    ...(packaging&&{packaging:{run:packaging.run,artifactId:packaging.artifactId}})};
   const sent=dispatchRecorded(()=>writeFileSync(name,JSON.stringify(entry)+'\n',{flag:'wx',flush:true}),()=>{
@@ -446,7 +467,7 @@ async function main(args:string[]){
    else cli(routeCommand(plan),{timeout:45_000});
   });
   if(!sent)return {status:'PROVIDER_OUTCOME_UNCONFIRMED',operation:plan.operation,releaseId:plan.releaseId,officialReportSha256:reportSha256};
-  return await reconcile(cli,host,plan,directory,name,entry,true);
+  return await reconcile(cli,host,plan,directory,name,entry);
  });
 }
 
@@ -454,7 +475,7 @@ if(process.argv[1]&&realpathSync(process.argv[1])===realpathSync(fileURLToPath(i
  try{
   const result=await main(process.argv.slice(2));
   console.log(JSON.stringify(result));
-  if(/UNCONFIRMED|AWAITING_BINDING|UNHEALTHY|BLOCKED/.test(result.status))process.exitCode=1;
+  if(/UNCONFIRMED|AWAITING_BINDING|UNHEALTHY|BLOCKED|EXPIRED/.test(result.status))process.exitCode=1;
  }catch(error){
   const code=error instanceof Error&&/^PRODUCTION_HOST_[A-Z_]+$/.test(error.message)?error.message:'PRODUCTION_HOST_REQUEST_REFUSED';
   console.error(JSON.stringify({status:'BLOCKED',code}));

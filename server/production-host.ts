@@ -23,6 +23,7 @@ export type Journal={
  releaseId:string;operation:Operation;permitSha256:string;project:string;pair:Record<Slot,string>;predecessor:Immutable;requestedAt:string;
  status:'REQUESTED'|'READY_AWAITING_BINDING'|'STAGED_AND_BOUND'|'ROUTED_UNHEALTHY'|'ROUTE_VERIFIED'|'PRODUCTION_VERIFIED'|'ROLLBACK_VERIFIED';nonce?:string;deployment?:string;
  archiveSha256?:string;inputSha256?:string;verifiedAt?:string;expiresAt?:string;databaseEpoch?:number;packaging?:Pick<Packaging,'run'|'artifactId'>;
+ leaseReference?:string;leaseExpiresAt?:string;probeAttemptedAt?:string;
 };
 
 const slots=['fallback','primary'] as const;
@@ -187,6 +188,13 @@ export function routeCommand(plan:Permit){
  const slot=slotFor(plan.operation),id=plan.staged?.[slot].deployment;
  need(!isStage(plan.operation)&&id&&deploymentId.test(id)&&id!==plan.predecessor.deployment,'PRODUCTION_HOST_ROUTE_COMMAND_INVALID');
  return ['promote',id,'--timeout=20s','--non-interactive'];
+}
+
+export function stageProbeNeedsDispatch(plan:Permit,journal:Journal,at=Date.now()){
+ return isStage(plan.operation)&&journal.operation===plan.operation&&journal.releaseId===plan.releaseId&&
+  journal.leaseReference===plan.lease.reference&&journal.leaseExpiresAt===plan.lease.expiresAt&&!journal.probeAttemptedAt&&
+  utc(journal.requestedAt)&&utc(journal.expiresAt)&&Date.parse(plan.lease.startsAt)<=at&&Date.parse(journal.requestedAt)<=at&&
+  at<Date.parse(plan.lease.expiresAt)&&at<Date.parse(journal.expiresAt!);
 }
 
 export function promotionIsTerminal(stdout:string,stderr:string,version:string,projectName:string,live:{id:string;url:string}){

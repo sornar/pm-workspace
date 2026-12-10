@@ -81,6 +81,7 @@ node --experimental-strip-types scripts/operate-production-release.ts apply <abs
 node --experimental-strip-types scripts/operate-production-release.ts reconcile <absolute-promote-envelope>
 ```
 
+เมื่อได้ `READY_AWAITING_BINDING` ให้ใช้ `host`, `deployment` และ `expiresAt` จากผลล่าสุด เปิด `https://<host>/api/health` โดยพิมพ์ URL ของ generated deployment ตรงใน address bar ของเบราว์เซอร์ที่ผ่าน Vercel Authentication แล้ว SmartKPI อาจตอบ `403 ORIGIN` เพราะ generated host อยู่นอก canonical app origin เรียก `reconcile` ภายในช่วงดังกล่าวเพื่อเก็บผล TLS runtime จาก Vercel logs และตรวจ binding หากมี bypass credential ที่อนุมัติไว้แล้ว ตัวควบคุมจะลอง GET ได้หนึ่งครั้งภายใน lease และ challenge เดิม [Vercel Authentication](https://vercel.com/docs/deployment-protection/automated-agent-access), [Runtime Logs](https://vercel.com/docs/logs/runtime)
 เมื่อได้ `ROUTE_VERIFIED_AWAITING_NATIVE_REOPEN` ให้ DB operator เปิด generation ที่สอดคล้องกับ deployment ที่ canonical domain เสิร์ฟจริง เก็บหลักฐาน Production alias, build source, API readiness และ business smoke หลังเปิดใน signed final bundle ใช้ `verify` กับ envelope ใหม่ที่มี final bundle, readback ล่าสุดของ native generation และ lease ที่ยัง valid คำสั่งตรวจ epoch หลัง reopen, official evidence, canonical และ health ก่อนรายงาน `PRODUCTION_RELEASE_VERIFIED` จึงปิด lease และคืน auto-assignment ตาม release plan
 
 ```text

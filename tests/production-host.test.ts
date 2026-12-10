@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {verifyDeadLock} from '../scripts/recover-production-host-lock.ts';
-import {checkedPackaging,checkedRuntime,checkedStagedDeployment,dispatchRecorded,matchingRuntimeObservation,promotionIsTerminal,readPermit,routeCommand,sha256,stageCommand,stores,validateDatabaseWitness,validateOpenedDatabaseWitness,verdict,
+import {checkedPackaging,checkedRuntime,checkedStagedDeployment,dispatchRecorded,matchingRuntimeObservation,promotionIsTerminal,readPermit,routeCommand,sha256,stageCommand,stageProbeNeedsDispatch,stores,validateDatabaseWitness,validateOpenedDatabaseWitness,verdict,
  type Authority,type Binding,type Journal,type Operation,type Permit,type Provider,type Slot} from '../server/production-host.ts';
 
 const at=Date.parse('2026-06-09T16:00:00.000Z');
@@ -138,6 +138,19 @@ test('provider stage and runtime proof share immutable Deployment, artifact, non
  assert(!matchingRuntimeObservation({...observation,observedAt:date(1)},plan,journal,id,url,at));
  assert(!matchingRuntimeObservation({...observation,hostname:provider.domain},plan,journal,id,url,at));
  assert(!matchingRuntimeObservation({...observation,bindings:observation.bindings.map(row=>({...row,tls:'SSLv3'}))},plan,journal,id,url,at));
+});
+
+test('Stage may dispatch a single optional probe only in its original lease and observation window',()=>{
+ const plan=permit();
+ const journal:Journal={releaseId:plan.releaseId,operation:'stage-fallback',permitSha256:sha256('permit'),project:provider.project,
+  pair:plan.pair,predecessor:plan.predecessor,requestedAt:date(-2),expiresAt:date(10),nonce,packaging,status:'REQUESTED',
+  leaseReference:plan.lease.reference,leaseExpiresAt:plan.lease.expiresAt};
+ assert(stageProbeNeedsDispatch(plan,journal,at));
+ assert(!stageProbeNeedsDispatch(plan,{...journal,probeAttemptedAt:date(-1)},at));
+ assert(!stageProbeNeedsDispatch(plan,{...journal,leaseReference:'different window'},at));
+ assert(!stageProbeNeedsDispatch(plan,journal,Date.parse(date(10))));
+ assert(!stageProbeNeedsDispatch(plan,{...journal,expiresAt:date(30)},Date.parse(date(25))));
+ assert(!stageProbeNeedsDispatch(plan,{...journal,requestedAt:date(1)},at));
 });
 
 test('provider terminal status accepts only the exact idle or currently routed deployment formats',()=>{
