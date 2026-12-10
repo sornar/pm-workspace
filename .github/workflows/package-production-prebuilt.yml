@@ -16,22 +16,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  package:
-    name: Package Production ${{ matrix.slot }}
+  package-primary:
+    name: Package Production primary
     runs-on: ubuntu-latest
     timeout-minutes: 24
-    strategy:
-      max-parallel: 1
-      matrix:
-        include:
-          - slot: primary
-            candidate: 7eaa42f31cee0e3d844e85a1eb675e6cff88fb10
-            node: '24.23.0'
-            npm: '11.21.3'
-          - slot: fallback
-            candidate: 6e7565704f3650470888e347bc3589adbe2437fd
-            node: '24.22.3'
-            npm: '11.19.1'
     steps:
       - name: Check out reviewed packaging recipe
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -39,20 +27,49 @@ jobs:
           ref: ${{ github.sha }}
           path: tooling
           persist-credentials: false
+      - name: Read the verified Preview build runtime
+        id: runtime
+        shell: bash
+        env:
+          EXPECTED_PRIMARY: 4e5e98ec4aa4eff3cc7ebfd07af629380563cee9
+          EXPECTED_TREE: 49916b3682bc4b157309c21d6336ddef19c015f6
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+
+          recipe = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / 'tooling/.github/smartkpi-production-packaging/production-build-primary-4e5e98e.source.json'
+          source = json.loads(recipe.read_text(encoding='utf-8'))
+          assert source['candidate'] == os.environ['EXPECTED_PRIMARY']
+          assert source['tree'] == os.environ['EXPECTED_TREE']
+          assert source['run'] == '48483862108'
+          assert re.fullmatch('[a-f0-9]{64}', source['artifactSha256'])
+          assert source['previewRuntime']['platform'] == 'linux/x64'
+          assert source['previewRuntime']['vercel'] == '66.0.0'
+          node = source['previewRuntime']['node']
+          npm = source['previewRuntime']['npm']
+          assert re.fullmatch('24[.][0-9]+[.][0-9]+', node)
+          assert re.fullmatch('[0-9]+[.][0-9]+[.][0-9]+', npm)
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write(f'nodeVersion={node}\nnpmVersion={npm}\n')
+          PY
       - name: Check out exact application source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ matrix.candidate }}
+          ref: 4e5e98ec4aa4eff3cc7ebfd07af629380563cee9
           path: candidate
           persist-credentials: false
       - name: Set up exact build Node version
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: ${{ matrix.node }}
+          node-version: ${{ steps.runtime.outputs.nodeVersion }}
       - name: Install pinned Vercel CLI with a clean npm configuration
         shell: bash
         env:
-          EXPECTED_NPM_VERSION: ${{ matrix.npm }}
+          EXPECTED_NPM_VERSION: ${{ steps.runtime.outputs.npmVersion }}
         run: |
           set -euo pipefail
           test "$(npm --version)" = "$EXPECTED_NPM_VERSION"
@@ -66,17 +83,15 @@ jobs:
       - name: Build and verify isolated Production output
         shell: bash
         working-directory: candidate
-        env:
-          ARTIFACT_SLOT: ${{ matrix.slot }}
         run: |
           set -euo pipefail
           tooling="$GITHUB_WORKSPACE/tooling/.github/smartkpi-production-packaging"
-          node "$tooling/package-production-prebuilt.mjs" "$tooling/production-build-$ARTIFACT_SLOT.source.json" \
+          node "$tooling/package-production-prebuilt.mjs" "$tooling/production-build-primary-4e5e98e.source.json" \
             "$RUNNER_TEMP/smartkpi-vercel-cli/node_modules/vercel"
       - name: Upload Production build archive and provenance
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: smartkpi-prebuilt-production-${{ matrix.slot }}-${{ matrix.candidate }}
+          name: smartkpi-prebuilt-production-primary-4e5e98ec4aa4eff3cc7ebfd07af629380563cee9
           path: ${{ runner.temp }}/smartkpi-production-artifact/
           if-no-files-found: error
           compression-level: 0

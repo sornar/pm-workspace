@@ -1,0 +1,15 @@
+{
+  "candidate": "4e5e98ec4aa4eff3cc7ebfd07af629380563cee9",
+  "tree": "49916b3682bc4b157309c21d6336ddef19c015f6",
+  "run": "48483862108",
+  "ref": "refs/heads/sornar/dev/release/smartkpi-20261210-g5-primary",
+  "attempt": 1,
+  "artifactSha256": "3e70cba0fe907e52797aadf87e0b46f5733f2a0addb2b6d193506584c296f02a",
+  "artifactId": "16372808074",
+  "previewRuntime": {
+    "platform": "linux/x64",
+    "node": "24.22.3",
+    "npm": "11.19.1",
+    "vercel": "66.0.0"
+  }
+}
