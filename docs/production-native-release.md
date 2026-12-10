@@ -1,0 +1,34 @@
+# Production PostgreSQL release operations
+
+These commands run on the trusted release host for SmartKPI releases that already have an open native database generation. Start with an active assignment window and the two verified, unaliased Production deployments from the [release host procedure](production-release-host.md). Run the exact G1–G6 preflight for the same pair. Initial activation from the legacy compatibility generation has its own database and external effect reconciliation procedure.
+
+Keep `SMARTKPI_PRODUCTION_HOST_FILE` and the permits outside the checkout. The normal mode is `SMARTKPI_PRODUCTION_NATIVE_MODE=sql-editor`. Use the existing authenticated Supabase SQL Editor for the exact project in the signed permit. Each transaction checks the authenticated `postgres` identity and switches to `pm_cutover_owner` before calling the installed native cutover functions. The release host uses its existing provider credentials for read-only routing and staging checks. Provisioning the six incoming startup logins and supplying the runtime connection strings to staging are separate authorized operations.
+
+## Follow the database and routing phases
+
+| Step | Required state | Signed PostgreSQL operation and result |
+| --- | --- | --- |
+| Fence the incumbent | Its immutable deployment serves Production and owns the open native `baseEpoch`. Both staged writer cohorts have passed runtime binding. | `native-close-primary` uses `fenceEpoch = baseEpoch`. It checks all pending effects and holds, registers both verified cohorts if both are absent, and commits the cutoff. |
+| Route the primary | The database is closed at `baseEpoch`. | Pass the returned witness file and SHA-256 to the release host's `promote` permit. Wait for actual `ROUTE_VERIFIED` under the same lease and closed epoch. |
+| Open the primary | The route journal and live canonical readback agree on the immutable primary. | `native-reopen-primary` uses `fenceEpoch = baseEpoch`. It opens the primary cohort at `baseEpoch + 1`. Supply the opened witness to the host's live verification. |
+| Fence for rollback after primary activation | The primary owns the open `baseEpoch + 1`. | `native-close-fallback` uses `fenceEpoch = baseEpoch + 1`. It checks drain and verifies the eligible incoming fallback cohort. |
+| Verify the existing fence for rollback before primary activation | The database remains closed at `baseEpoch`. The canonical alias serves the incumbent or the staged primary. | `native-close-fallback` uses `fenceEpoch = baseEpoch` and signs `existingFence` with the actual exact canonical deployment and the previously verified cutoff. It reads the database and produces a fresh rollback witness from the existing cutoff. |
+| Route and open the fallback | Rollback's closed witness is verified. | Use the host `rollback` permit and wait for exact `ROUTE_VERIFIED`. Use `native-reopen-fallback` with the same closed `fenceEpoch` before running live rollback verification. |
+
+The permit envelope is the same Ed25519 envelope used by the release host. Its authorized `operation` must be one of the four native operations. The signed `smartkpi.production-native-permit.v1` payload includes the release ID, provider, exact release pair, lease, verification references and `operatorLogin`. It also includes `baseEpoch`, `fenceEpoch`, `writerValidThrough`, `predecessor` and `staged.primary` and `staged.fallback`. Each cohort includes its immutable `deployment`, `candidate`, and three writers. Each writer includes `store`, `login`, its exact PostgreSQL `oid` as a decimal string, and the observed runtime `identitySha256`. The identity fingerprint is SHA-256 of the UTF-8 JSON array `[store, "postgres", login]`. The existing-fence rollback also includes `existingFence.canonical` with the candidate and deployment and `existingFence.cutoff` with `epoch`, `highWater` and `closedAt`.
+
+## Run and recover
+
+```powershell
+node --experimental-strip-types scripts/operate-production-native.ts apply C:/approved-release/native-permit.json
+node --experimental-strip-types scripts/operate-production-native.ts reconcile C:/approved-release/native-permit.json
+```
+
+`VERIFIED` includes the observed phase, epoch, cutoff, immutable witness path and digest. `BLOCKED` occurs before the command dispatches a transition. A concurrent lock or an unresolved admission, external dispatch or inherited hold blocks a transition. Resolve uncertain effects with separate operational evidence before rechecking.
+
+1. `apply` reruns the trusted release gate and exact assignment-window, canonical routing and staged runtime checks. `AWAITING_SQL_EDITOR` reports the mutation SQL and its digest, a separate read-only SQL and digest, the signed readback destination, and the execution deadline. The SQL packet expires at most five minutes after it was prepared, within the signed release lease.
+2. The operator opens the exact authenticated Supabase project and runs the emitted SQL byte for byte after verifying its SHA-256. The transaction checks the database identity, exact generation and writers, unresolved effects and deadlines. A stale or repeated transition fails the phase guard. For rollback at an existing cutoff, this transaction verifies the cutoff in read-only mode.
+3. An independent observer runs the second SQL in that project and captures the `native_editor_readback` JSON. The observer signs that actual row in the standard Ed25519 envelope. The key must be authorized for `native-sql-editor-observe` and distinct from the key that signed the transition. The signed payload has `schema: "smartkpi.native-sql-editor-observation.v1"`, `operation: "native-sql-editor-observe"`, `source: "supabase-sql-editor"`, `observedDatabaseProject` from the authenticated dashboard, `sqlSha256`, `readbackSqlSha256`, and `readback` with the exact returned row. Publish it at `signedReadback`. Use the signed host evidence custody process for both authorities.
+4. `reconcile` authenticates the observer and checks the two SQL digests, unique challenge, exact project, writer registry, held lanes, cutoff and observed generation. Use the resulting `VERIFIED` witness for the next signed route or live verification step. A changed fence, registry or ambiguous result stops the pipeline for review. The SQL Editor mutation result alone cannot advance it.
+
+`reconcile` accepts a fresh readback after the execution packet expires so an uncertain action can still be resolved. An exact unchanged generation and writer registry observed after expiry returns `NOT_APPLIED`. If the original signed lease and mandatory gates remain current, `retry` can issue one fresh SQL packet. It preserves the previous intent and requires fresh routing evidence. The shared host lock recovery procedure applies if the process dies while holding the host lock.

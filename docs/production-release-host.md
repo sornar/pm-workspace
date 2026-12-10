@@ -1,0 +1,160 @@
+# SmartKPI Production release host
+
+ใช้ Node.js 24 บน release host เดียวที่ PM อนุมัติ เรียกจาก checkout ของตัวควบคุม release ที่ review แล้ว ให้ checkout ของ application candidate เป็น clean checkout แยกต่างหาก GitHub Actions ทำ Verify และ Preview packaging ตามเดิม เก็บ Vercel และฐานข้อมูล Production ไว้กับ release host ภายใต้ lease ที่ครอบคลุม operation และ deployment pair จริง
+
+## ตั้งค่า release host
+
+กำหนด `SMARTKPI_PRODUCTION_HOST_FILE` เป็น absolute path ของ JSON นอก checkouts ให้สิทธิ์อ่านและเขียนเฉพาะผู้ดูแล release host และเก็บ `stateDirectory` ในพื้นที่เดียวกัน เตรียมไฟล์ trust policy สำหรับ release verifier ตาม [Release verification](release-verification.md) และ pin ไฟล์ `package.json` กับ `dist/vc.js` ของ Vercel CLI ที่ตรวจแล้ว ติดตั้ง CLI ในพื้นที่ที่ candidate แก้ไขไม่ได้
+
+| Field | Value |
+| --- | --- |
+| `schema` | `smartkpi.production-host.v1` |
+| `provider` | Vercel `project`, `projectName`, `team`, `teamId`, canonical `domain`, `region`, Supabase `databaseProject`, `databasePooler` และ SHA-256 ของ workspace scope ใน `scopeSha256` |
+| `authorities` | รายการ `{ keyId, publicKeyPem, operations }` โดย public key เป็น Ed25519 SPKI และ scope เป็น `stage-fallback`, `stage-primary`, `promote`, `rollback` หรือ `recover-lock` ที่ authority มีสิทธิ์จริง |
+| `stateDirectory` | Absolute path ของไดเรกทอรีที่สร้างไว้สำหรับ lock และ operation journals |
+| `releaseTrustFile` | Absolute path ของ trusted release policy ซึ่ง pin candidate และ Hosted CI |
+| `vercelPackageDirectory` | Absolute path ของ pinned Vercel npm package |
+| `vercelPackageSha256`, `vercelEntrySha256` | SHA-256 ของ `package.json` และ `dist/vc.js` ตามลำดับ |
+| `packagingWorkflow` | `.github/workflows/verify.yml` สำหรับ packaged releases ปัจจุบัน หรือ path ของ workflow แบบเดิมที่ host เคยตรวจแล้ว |
+| `useExistingProjectStageCredential` | Optional boolean เริ่มต้นปิด ตั้งเป็น `true` เมื่อมีสิทธิ์อ่าน Vercel Automation Bypass เดิมของ project นี้สำหรับ Stage GET เท่านั้น |
+
+ใช้บัญชี Vercel CLI ของ host ที่มีสิทธิ์กับ project นี้และ `GITHUB_TOKEN` ที่อ่าน Actions ของ repository ได้ โหลดเฉพาะ database URLs ของ stage slot ปัจจุบันจาก secret store ของ host เข้า process environment ได้แก่ `SUPABASE_DB_URL`, `SUPABASE_KPI_DB_URL` และ `SMARTKPI_KPI_CUTOVER_INGRESS_DB_URL` ตัวควบคุมส่งค่าเหล่านี้ให้ Vercel CLI child process ระหว่าง Stage เท่านั้น `SMARTKPI_STAGE_PROBE_BYPASS` เป็นทางเลือกสำหรับ credential ที่มีอยู่แล้วและได้รับอนุญาตให้ใช้กับ GET ของ deployment ที่กำลังตรวจ หรือใช้ Vercel Authentication เข้าถึง endpoint เดียวกันแล้วเรียก `reconcile`
+
+## เตรียม inputs ของ operation
+
+1. เก็บ absolute path และ SHA-256 ของ raw Git manifest, signed release bundle, Hosted CI locator และ sanitized database witness แยกจาก source ใช้ G6 ที่ยังอยู่ภายในเวลาของ evidence ตาม [Release verification](release-verification.md)
+2. สำหรับ Stage ให้ตรวจ GitHub Production package ภายใต้ tooling commit ที่ review แล้ว ดาวน์โหลด exact artifact ID และตรวจ SHA-256 ตาม provider จากนั้นตรวจและเตรียม Vercel Build Output API v3 ซึ่ง build แบบ Production บน Linux จาก exact source tree เก็บเฉพาะ `.vercel/output` ใน upload directory และ materialize links จากภายใน archive ไปยังไฟล์ปลายทางที่เทียบเนื้อหาแล้ว เก็บ directory นี้ในพื้นที่ trusted ของ host ระหว่างตรวจและ deploy
+3. เก็บ packaging provenance JSON fields `candidate`, `tree`, `ref`, `toolingCommit`, `packagerSha256`, `run`, `attempt`, `artifactId`, `artifactSha256` ของ GitHub ZIP และ `archiveSha256` ของ Vercel archive Workflow Verify ใช้ชื่อ `smartkpi-prebuilt-production-<slot>-<candidate>-<attempt>` ส่วน packaging workflow แบบเดิมใช้ชื่อที่ไม่มี attempt suffix ตัวควบคุมตรวจ workflow path, run, attempt, artifact digest และ expiry กับ GitHub ก่อน Stage
+4. เก็บ sanitized database witness จาก approved Supabase project ใน schema `smartkpi.production-host-database-witness.v1` พร้อม `releaseId`, `operation`, `databaseProject`, `scopeSha256`, `observedAt`, `database`, `sessionUser`, `effectiveUser`, `phase`, `epoch` และ `writers` จาก catalog จริง ใช้ `postgres` สำหรับ database/session และ `pm_cutover_owner` สำหรับ effective user แปลง writer ของทั้งสอง slots เป็น `slot`, `store`, `oid` แบบ decimal string, `identitySha256`, `eligible`, `passwordExpiresAt` และ `activatedEpoch` hash คำนวณจาก UTF-8 ของ JSON array `[store, database, startupLogin]` ใช้ UTC ISO timestamps ที่มี milliseconds
+5. Stage หลัง native cutover ใช้ phase `open` และ `activeDeployment` ตรงกับ canonical predecessor พร้อม writer ใหม่สองชุดที่ยัง inactive การเริ่มต้น native ครั้งแรกใช้ compatibility epoch 0 และ `legacyWritesPreserved=true` สำหรับ Promote หรือ Rollback ให้ operator ที่มีสิทธิ์ทำ native fence และเก็บ readback สดภายในห้านาที โดยเพิ่ม `activeDeployment: null`, `cutoff` ที่มี `epoch`, `highWater`, `closedAt`, `unresolvedAdmissions: 0`, `unresolvedDispatches: 0` และ `{ lane, held }` ของ `auth`, `automation`, `bau`, `classic`, `google_groups`, `limiter`, `period`, `scim`, `team`, `workspace` พร้อม deployment ID จริงในแต่ละ writer ตรวจ reconciliation ของ native และผลกระทบค้างจาก legacy ก่อนยืนยันว่า lane เปิดได้
+
+ตัวอ่าน [Production DB witness](../scripts/production-host-witness.sql) ใช้ PostgreSQL client ใน read-only transaction ให้ operator ตรวจ Supabase project ตาม lease ก่อนเชื่อมต่อ ตั้งค่า libpq service ใน host secret store แล้วส่งค่า `writers` เป็น JSON array ของ `{ slot, store, login }` สำหรับหกบัญชีของ release นี้ ผลลัพธ์มี role fingerprints กับ OIDs
+
+```text
+psql -X -qAt --set=release_id=<release-id> --set=operation=<operation> --set=database_project=<supabase-project> --set='writers=<six-role-json>' --file=scripts/production-host-witness.sql
+```
+
+Native operator ใช้ `pm_cutover.register_writer` ผูก cohort หลังมี Stage binding, `pm_cutover.close_generation` เพื่อหยุด admission ของ incumbent, และ `pm_cutover.reopen` หลังยืนยัน canonical route แล้ว ค่า `scope` และ deployment IDs ต้องมาจาก plan ที่ได้รับอนุมัติ การ reopen เพิ่ม epoch หนึ่งขั้นและเปิด writer ของ target ที่ตรงกัน ตรวจ readback หลังแต่ละ transition และหยุดหากผลจาก DB หรือ routing ยังไม่ชัดเจน
+
+ดาวน์โหลด ZIP ตาม GitHub artifact ID ผ่าน `GET /repos/sornar/pm-workspace/actions/artifacts/<artifact-id>/zip` แบบรักษา binary bytes แล้วใช้ตัวตรวจและ materializer ที่อยู่ใน repository ไฟล์ binding ของ packaging runs แบบเดิมต้องเพิ่ม `toolingRef` ที่อ่านยืนยันจาก GitHub ส่วน workflow Verify ใช้ candidate ref เดียวกัน
+
+```text
+python scripts/materialize-production-artifact.py <verified-provider-zip> <packaging-binding-json> --output <fresh-absolute-directory>
+```
+
+คำสั่งตรวจ archive, inventory, compiled SHA และ bytes หลัง materialize ก่อนคืน `inputSha256` ใช้ผล fingerprint ต่อไปนี้ตรวจค่าเดียวกันกับไฟล์ที่เตรียมส่งจริง
+
+```text
+node --experimental-strip-types scripts/operate-production-release.ts fingerprint <absolute-output-directory> <exact-sha>
+```
+
+ถือ `inputSha256` จากผล fingerprint เป็น digest ของ normalized input และใส่ใน operation permit
+
+## ลงนาม permit และดำเนินการ
+
+ผู้มี scope ตาม host policy ออก permit สำหรับ operation เดียว ใช้ schema `smartkpi.production-host-permit.v1` โดยใส่ `operation`, `releaseId` แบบ 8–32 lowercase hex เดียวตลอดรอบ, `provider` จาก host policy, `pair: { primary, fallback }` ที่มี SHA 40 ตัว, `predecessor: { deployment, candidate }` ของ canonical ปัจจุบัน และ `lease: { reference, operator, startsAt, expiresAt }` จากการจองช่วงดำเนินการจริง
+
+- `verification` ใช้ `{ candidateRepo, manifest, bundle, hostedCi }` โดยสามไฟล์หลักฐาน และ `databaseWitness` มีรูปแบบ `{ file, sha256 }`
+- `stage-fallback` และ `stage-primary` ใช้ `artifact: { directory, inputSha256, archiveSha256, packaging, writers }` โดย `packaging` เป็น `{ file, sha256 }` และ `writers` มี `{ store, identitySha256 }` สามรายการของ slot นั้น
+- `promote` และ `rollback` ใช้ `staged: { primary, fallback }` แต่ละ slot มี `{ deployment, candidate }` ที่ตรวจ runtime binding แล้ว
+
+ให้ signer ของ host สร้าง envelope `{ keyId, payload, signature }` โดย `payload` เป็นข้อความ JSON ที่ลงนามด้วย Ed25519 บน UTF-8 bytes ตรงตัว และ `signature` เป็น Base64 ใช้ key custody ที่ได้รับอนุญาตนอก repository ตัวอย่างสำหรับ host ที่ใช้ OS-restricted key file ซึ่ง `<operation-payload.json>` มีข้อมูลข้างต้น
+
+```js
+const { readFileSync, writeFileSync } = require('node:fs');
+const { createPrivateKey, sign } = require('node:crypto');
+const [payloadPath, keyPath, keyId, outputPath] = process.argv.slice(2);
+const payload = readFileSync(payloadPath, 'utf8');
+const key = createPrivateKey(readFileSync(keyPath));
+if (key.asymmetricKeyType !== 'ed25519') throw new Error('Ed25519 key required');
+const signature = sign(null, Buffer.from(payload), key).toString('base64');
+writeFileSync(outputPath, JSON.stringify({ keyId, payload, signature }) + '\n', { flag: 'wx', mode: 0o600 });
+```
+
+ตรวจบน Vercel ว่า Git auto-deploy link ถูกตัดแล้ว, Deployment Protection ปกป้อง generated hosts และ auto-assignment ปิดอยู่ตาม lease ก่อนทำ Stage รัน fallback ก่อน primary และรอ `STAGED_AND_BOUND` ทั้งสองงาน ตัวควบคุมบันทึก intent ก่อนส่งคำสั่งและทำ post-readback กับ alias ของจริง ใช้ `reconcile` กับ permit เดิมหาก timeout หรือยังรอ runtime evidence
+
+```text
+node --experimental-strip-types scripts/operate-production-release.ts apply <absolute-stage-fallback-envelope>
+node --experimental-strip-types scripts/operate-production-release.ts reconcile <absolute-stage-fallback-envelope>
+node --experimental-strip-types scripts/operate-production-release.ts apply <absolute-stage-primary-envelope>
+node --experimental-strip-types scripts/operate-production-release.ts reconcile <absolute-stage-primary-envelope>
+node --experimental-strip-types scripts/operate-production-release.ts apply <absolute-promote-envelope>
+node --experimental-strip-types scripts/operate-production-release.ts reconcile <absolute-promote-envelope>
+```
+
+เมื่อได้ `READY_AWAITING_BINDING` ให้ใช้ `host`, `deployment` และ `expiresAt` จากผลล่าสุด เปิด `https://<host>/api/health` โดยพิมพ์ URL ของ generated deployment ตรงใน address bar ของเบราว์เซอร์ที่ผ่าน Vercel Authentication แล้ว SmartKPI อาจตอบ `403 ORIGIN` เพราะ generated host อยู่นอก canonical app origin เรียก `reconcile` ภายในช่วงดังกล่าวเพื่อเก็บผล TLS runtime จาก Vercel logs และตรวจ binding หากมี bypass credential ที่อนุมัติไว้แล้ว ตัวควบคุมจะลอง GET ได้หนึ่งครั้งภายใน lease และ challenge เดิม เมื่อเปิด `useExistingProjectStageCredential` ตัวควบคุมค้นหา credential เดิมที่ active เพียงรายการเดียวจาก authenticated project GET ผ่าน management token ที่มีอยู่หรือ Vercel CLI session เดิม แล้วใช้เฉพาะใน request header ของ `/api/health` บน immutable host [Vercel Authentication](https://vercel.com/docs/deployment-protection/automated-agent-access), [Runtime Logs](https://vercel.com/docs/logs/runtime)
+เมื่อได้ `ROUTE_VERIFIED_AWAITING_NATIVE_REOPEN` ให้ DB operator เปิด generation ที่สอดคล้องกับ deployment ที่ canonical domain เสิร์ฟจริง เก็บหลักฐาน Production alias, build source, API readiness และ business smoke หลังเปิดใน signed final bundle ใช้ `verify` กับ envelope ใหม่ที่มี final bundle, readback ล่าสุดของ native generation และ lease ที่ยัง valid คำสั่งตรวจ epoch หลัง reopen, official evidence, canonical และ health ก่อนรายงาน `PRODUCTION_RELEASE_VERIFIED` จึงปิด lease และคืน auto-assignment ตาม release plan
+
+```text
+node --experimental-strip-types scripts/operate-production-release.ts verify <absolute-final-promote-envelope>
+node --experimental-strip-types scripts/operate-production-release.ts apply <absolute-authorized-rollback-envelope>
+node --experimental-strip-types scripts/operate-production-release.ts reconcile <absolute-authorized-rollback-envelope>
+node --experimental-strip-types scripts/operate-production-release.ts verify <absolute-post-rollback-envelope>
+```
+
+ใช้ rollback permit ที่ระบุ verified fallback และ fence readback สดเมื่อ primary ที่ยืนยัน alias แล้ว unhealthy หลัง route กลับให้เปิด native generation ของ fallback และเก็บ recovery evidence ตาม incident plan ผล `PRODUCTION_ROLLBACK_VERIFIED` ยืนยัน canonical fallback และ readback ของ generation ที่เพิ่งเปิด หาก outcome ยัง `UNCONFIRMED` ให้เก็บ journal และอ่าน provider ด้วย `reconcile` จนได้หลักฐานชัดเจน แม้ lease เดิมหมดแล้ว
+
+ถ้า process หยุดและทิ้ง lock ใช้ `inspect` เพื่ออ่าน release ID, operation และ digest ของ lock ให้ authority ที่มี `recover-lock` ลงนาม payload `smartkpi.production-host-lock-recovery.v1` พร้อม `operation: 'recover-lock'`, `project`, `releaseId`, `lockedOperation`, `lockSha256`, `approvalReference`, `startsAt` และ `expiresAt` หลังตรวจว่า PID บน host เดิมจบจริง เครื่องมือจะเก็บ lock เดิมไว้ใน archive และรักษา intent สำหรับ reconciliation
+
+```text
+node --experimental-strip-types scripts/recover-production-host-lock.ts inspect
+node --experimental-strip-types scripts/recover-production-host-lock.ts archive <absolute-recovery-envelope>
+```
+
+## ตรวจหลักฐานโดยไม่ทำ deployment
+
+ตั้ง `SMARTKPI_RELEASE_TRUST_FILE` และ read-only GitHub credential ตาม host policy แล้วใช้ `gate` กับ paths แบบ absolute คำสั่งนี้ตรวจ signed bundle และ exact hosted CI จาก provider โดยอ่านอย่างเดียว
+
+```text
+node --experimental-strip-types scripts/operate-production-release.ts gate <stage-preflight|preflight|enforce> <exact-primary-sha> <manifest> <clean-candidate-repo> <signed-bundle> <hosted-ci-locator>
+```
+
+ขอบเขตคำสั่ง `apply` ครอบคลุม Stage และ routing เท่านั้น เตรียม schema, writer grants, native fence, egress reconciliation, reopen และ restore project settings ภายใต้สิทธิ์ของ operator ที่เกี่ยวข้อง Verification รับเฉพาะ actual evidence จาก operations เหล่านั้น GitHub Free, Vercel Hobby และ Supabase Free ใช้ resource policy เดียวกับ G6 ของ release verifier
+
+- [Vercel CLI deploy](https://vercel.com/docs/cli/deploy)
+- [Vercel CLI promote](https://vercel.com/docs/cli/promote)
+
+## ช่วงสลับรุ่นบน Vercel
+
+Production packaging ทำงานต่อจาก Preview บน GitHub Actions สำหรับ release branch ที่ลงท้าย `-primary` หรือ `-fallback` โดยใช้ commit และ runtime เดียวกัน GitHub เก็บ artifact แยกตาม SHA และ run attempt เป็นเวลา 3 วัน สำหรับ workflow นี้ให้ระบุ `.github/workflows/verify.yml` ใน host config
+
+ก่อน Stage ให้เพิ่ม `assignment-window` ในขอบเขตของ signing authority ที่ PM อนุมัติ และระบุ `assignmentWindow: ["open", "abort"]` ใน signed Stage Fallback permit ส่วน final promote หรือ rollback permit ระบุ `assignmentWindow: ["restore"]` ตัวควบคุมตรวจ project, canonical, การตัด Git link, สถานะ promotion, inventory, native witness และ lease ก่อนเปลี่ยนการตั้งค่า
+
+```text
+node --experimental-strip-types scripts/operate-production-window.ts open <stage-fallback-envelope>
+node --experimental-strip-types scripts/operate-production-release.ts apply <stage-fallback-envelope>
+```
+
+เมื่อ `verify` ยืนยัน Primary หรือ Fallback ที่เปิดเขียนบนโดเมนจริงแล้ว ให้ส่ง final envelope พร้อม native witness สดเพื่อคืน Auto-assign
+
+```text
+node --experimental-strip-types scripts/operate-production-window.ts restore <final-envelope>
+```
+
+กรณีหยุดก่อน cutoff ใช้ `abort` พร้อม signed Stage Fallback permit และหลักฐานสดว่า deployment เดิมยังเปิดเขียนอยู่ หากผู้ให้บริการตอบไม่ครบให้รัน `reconcile` ก่อน ตัวควบคุมจะอ่านผลจาก Vercel และบันทึกผลใน release journal หากผลยังเป็น `REQUEST_NOT_APPLIED` ใช้ `retry` ภายใต้ lease ที่ยังมีผล เมื่อหมดเวลาต้องมีสิทธิ์ช่วงใหม่สำหรับการเปลี่ยนค่าครั้งถัดไป
+
+```text
+node --experimental-strip-types scripts/operate-production-window.ts reconcile <same-operation-envelope>
+node --experimental-strip-types scripts/operate-production-window.ts retry <fresh-operation-envelope>
+```
+
+## รัน pipeline ตามลำดับด้วยคำสั่งเดียว
+
+ผู้ดูแล release host เปิดใช้ `scripts/run-production-pipeline.ts` ด้วยบัญชีของ host ที่ได้รับอนุมัติ ใช้ไดเรกทอรี input นอก checkout และ state directory ที่อนุญาตเฉพาะ operator ตัวรันใช้ signed envelope ของแต่ละขั้นจาก authority ที่กำหนดใน host config ชื่อไฟล์เรียงตามงานดังนี้
+
+| Primary | Compatible fallback |
+| --- | --- |
+| `open-window.json`, `stage-fallback.json`, `stage-primary.json` | ใช้ staged pair และ window เดิม |
+| `close-primary.json`, `route-primary.json`, `reopen-primary.json` | `close-fallback.json`, `route-fallback.json`, `reopen-fallback.json` |
+| `verify-primary.json`, `restore-primary.json` | `verify-fallback.json`, `restore-fallback.json` |
+
+ใช้ release ID เดียวกันทั้งรอบ ใส่ envelope ใหม่จาก release authority เมื่อได้หลักฐานจริงจาก stage หรือ database witness ขั้นก่อนหน้า โหมดรออ่านได้สูงสุด 7,200 วินาที ทุกการเปลี่ยนสถานะยังตรวจอายุ lease ของตัวเอง เมื่อรันซ้ำ ตัวรันอ่าน journal ของ mutation ที่อาจถูกส่งไปแล้ว
+
+```text
+node --experimental-strip-types scripts/run-production-pipeline.ts primary <release-id> <absolute-signed-input-directory> 1800
+node --experimental-strip-types scripts/run-production-pipeline.ts fallback <release-id> <absolute-signed-input-directory> 1800
+```
+
+ระหว่าง Stage ให้ secret store ตั้งตัวแปร runtime ทั้งสามด้วย prefix `SMARTKPI_PRIMARY_` หรือ `SMARTKPI_FALLBACK_` ตาม slot เช่น `SMARTKPI_PRIMARY_SUPABASE_DB_URL` ตัวรันส่งเฉพาะค่าของ slot นั้นไปยัง subprocess ที่อัปโหลด ขั้น native ใช้ Supabase SQL Editor ตามนโยบายของ PM ตัวรันคืนไฟล์ SQL ที่ตรวจ hash พร้อมคำสั่งอ่านยืนยัน ผลจาก observer ที่ลงนามและตรงกับ transaction จึงปลดล็อกขั้นถัดไป
+
+เมื่อ Primary ถูกสลับจริงและทั้ง provider กับ health ยืนยัน `ROUTED_UNHEALTHY` ตัวรันเลือกเส้นทาง fallback ที่มี signed authority ของตัวเอง หากขาด signed input หรือหลักฐานยังไม่ครบ ผลลัพธ์จะบอกชื่อขั้นที่ค้าง หลักฐานจาก release เดิมและ synthetic tests ใช้ทดสอบตัวควบคุมได้ การเปิด permit หรือสิทธิ์ DB สำหรับ release ใหม่ยังต้องอยู่ในขอบเขตที่ PM อนุมัติ

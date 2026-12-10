@@ -169,6 +169,12 @@ export const PREFLIGHT_RELEASE_EVIDENCE:readonly MandatoryCheck[]=Object.freeze(
  ...checks('G6','RESOURCE',['GITHUB_FREE_ACTIONS','VERCEL_HOBBY','SUPABASE_FREE','ARSA_API','ZERO_ADDITIONAL_COST']),
 ]);
 
+// Build, database, fallback and exact approval observations join the matrix after Production staging.
+const observedAfterStaging=new Set(['BUILD_ROOT','DB_COMPATIBILITY','ROLLBACK_SMOKE','EXACT_APPROVAL']);
+export const STAGE_PREFLIGHT_RELEASE_EVIDENCE:readonly MandatoryCheck[]=Object.freeze(
+ PREFLIGHT_RELEASE_EVIDENCE.filter(row=>row.stage!=='PRODUCTION'||!observedAfterStaging.has(row.check)),
+);
+
 /** A completed release adds evidence from the canonical domain after promotion. */
 export const MANDATORY_RELEASE_EVIDENCE:readonly MandatoryCheck[]=Object.freeze([
  ...PREFLIGHT_RELEASE_EVIDENCE,

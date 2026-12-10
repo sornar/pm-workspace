@@ -1,5 +1,20 @@
 # SmartKPI Resource Budget
 
+## 10 ธันวาคม 2026
+
+ผลอ่าน dashboards เวลา 21:27–21:30 ICT หลัง stage ทั้งสอง Vercel deployments ของ candidate `4e5e98ec4aa4eff3cc7ebfd07af629380563cee9` ค่าใช้จ่ายเพิ่มที่ตรวจพบรวม **USD 0** หลักฐาน G6 นี้ใช้ได้ถึง **23:00 ICT** วันที่ 10 ธันวาคม 2026. [Hosted CI run](https://github.com/sornar/pm-workspace/actions/runs/48483862108) · [Release status](RELEASE_STATUS.md)
+
+| Provider | ผลอ่านตามรอบ | Headroom และผลต่อ release |
+| --- | --- | --- |
+| GitHub Free | รอบ 1–31 ธ.ค. Actions gross USD 1.72 และส่วนลด USD 1.72 จาก included compute allowance USD 12 ใช้ Linux 287 นาที Dashboard สรุป storage usage 0 GB จาก 0.5 GB และ usage สะสม 3.37 GB-hours เรียกเก็บ compute/storage รวม USD 0 | Gross เทียบ included compute allowance อยู่ที่ 14.3% ตามค่าที่ dashboard แสดง. [GitHub Actions usage](https://github.com/settings/billing/usage?group=2&period=3&query=product%3Aactions) · [Included usage](https://docs.github.com/en/billing/reference/product-usage-included) |
+| Vercel Hobby | รอบเลื่อน 30 วัน Active CPU 575 วินาทีจาก 4 ชั่วโมง, provisioned memory 0.32 จาก 360 GB-hours, invocations ประมาณ 3,200 จาก 1,000,000 และ Fast Data Transfer 167.35 MB จาก 100 GB Build CPU 116 นาที | Active CPU 4.0% ตัวชี้วัดอื่นที่มี quota ต่ำกว่า 1% ผู้ใช้ยืนยัน personal/non-commercial และทั้งสอง staged deployments ใช้ verified prebuilt archives. [Vercel Usage](https://vercel.com/sornar-s-projects/~/usage) · [Hobby limits](https://vercel.com/docs/plans/hobby) |
+| Supabase Free | รอบ 21 พ.ย.–21 ธ.ค. quota dashboard แสดง database 0.066 จาก 0.5 GB, uncached egress 0.014 จาก 5 GB และ Auth 13 จาก 50,000 MAU | Database 13.2%, egress 0.28% และ Auth 0.026% ณ เวลาอ่าน quota Dashboard ระบุว่ามาตรวัดอาจล่าช้าได้ถึงหนึ่งชั่วโมง. [Supabase Usage](https://supabase.com/dashboard/org/rgflxjgzqoeiyawcmjex/usage) |
+| ARSA API | Candidate requests 0, USD 0 จาก ARSA API | ยอดเครดิตที่ใช้ได้จริงและ model eligibility สำหรับ candidate ยังรอยืนยัน งานรอบนี้ใช้ Codex และเครื่องมือ deterministic |
+
+ตัวชี้วัดที่มี quota และตรวจได้อยู่ในระดับ GREEN ณ เวลาอ่าน Official live verifier รับ snapshot นี้สำหรับ cutover ของ 2.1.0 รอบ `c9da2510` ตัวเลขในตารางผูกกับช่วงที่ dashboards รายงานก่อน cutover หลักฐานอยู่ใน `.data/smartkpi-cicd-20261209/candidate-resource-observation-4e5e98e-continuation-c9da2510.json` ส่วน snapshot รอบเดิม 13:37 ICT เก็บใน `candidate-resource-observation-4e5e98e-post-ci-20261210.json`
+
+## 9 ธันวาคม 2026
+
 ผลอ่าน dashboard วันที่ 9 ธันวาคม 2026 ตามเวลาไทย
 
 | Provider | แผนและผลอ่าน | ผลต่อ release |

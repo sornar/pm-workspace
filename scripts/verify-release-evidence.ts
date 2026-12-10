@@ -4,7 +4,7 @@ import {assembleTrustedReleaseEvidence} from '../server/release-evidence.ts';
 import {collectHostedCi,getHostedCiEvidence} from '../server/hosted-ci-provenance.ts';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {evaluateReleaseProvenance,evaluateReleaseEvidenceMatrix,MANDATORY_RELEASE_EVIDENCE,PREFLIGHT_RELEASE_EVIDENCE,type ReleaseEvidenceRow} from '../src/domain/release-acceptance.ts';
+import {evaluateReleaseProvenance,evaluateReleaseEvidenceMatrix,MANDATORY_RELEASE_EVIDENCE,PREFLIGHT_RELEASE_EVIDENCE,STAGE_PREFLIGHT_RELEASE_EVIDENCE,type ReleaseEvidenceRow} from '../src/domain/release-acceptance.ts';
 
 /** Read-only observations with enforced CD-04 exit status. --audit is diagnostic only. */
 type Entry={path:string;selected:boolean;bytes:number;sha256:string};
@@ -21,10 +21,11 @@ async function run():Promise<void> {
  // Both inputs are explicit: a clean checkout cannot silently inspect the old deployed snapshot.
  const [manifestPath,repo,...options]=process.argv.slice(2);
  if(!manifestPath||!repo)fail('RELEASE_INPUTS_REQUIRED');
- let mode:'audit'|'preflight'|'enforce'='enforce';
+ let mode:'audit'|'stage-preflight'|'preflight'|'enforce'='enforce';
  let bundlePath:string|undefined,hostedPath:string|undefined;
  for(let i=0;i<options.length;i++){
   if(options[i]==='--audit'&&mode==='enforce')mode='audit';
+  else if(options[i]==='--stage-preflight'&&mode==='enforce')mode='stage-preflight';
   else if(options[i]==='--preflight'&&mode==='enforce')mode='preflight';
   else if(options[i]==='--evidence'&&!bundlePath&&options[i+1]&&!options[i+1].startsWith('--'))bundlePath=options[++i];
   else if(options[i]==='--hosted-ci'&&!hostedPath&&options[i+1]&&!options[i+1].startsWith('--'))hostedPath=options[++i];
@@ -128,8 +129,10 @@ async function run():Promise<void> {
   stage:'LOCAL',check:'PROVENANCE',candidateSha:commit,
   status:decision.pass?'PASS':'FAIL',verified:decision.pass,evidenceReference:decision.pass?'git:'+commit:undefined,
  },...assembled.rows,...(hostedRow?[hostedRow]:[])];
- const required=mode==='preflight'?PREFLIGHT_RELEASE_EVIDENCE:MANDATORY_RELEASE_EVIDENCE;
- const matrix=evaluateReleaseEvidenceMatrix(commit,supplied,required);
+ const staging=mode==='stage-preflight';
+ const required=staging?STAGE_PREFLIGHT_RELEASE_EVIDENCE:mode==='preflight'?PREFLIGHT_RELEASE_EVIDENCE:MANDATORY_RELEASE_EVIDENCE;
+ const rows=staging?supplied.filter(row=>required.some(requirement=>requirement.stage===row.stage&&requirement.check===row.check)):supplied;
+ const matrix=evaluateReleaseEvidenceMatrix(commit,rows,required);
  const gatesPassed=decision.pass&&assembled.pass&&hosted.pass&&matrix.pass;
  const readyToPromote=mode==='preflight'&&gatesPassed;
  const releaseReady=mode==='enforce'&&gatesPassed;
@@ -142,7 +145,7 @@ async function run():Promise<void> {
    mismatchedPathCount:mismatches.length},
   trustedEvidence:{pass:assembled.pass,reasons:assembled.reasons,acceptedCount:assembled.rows.length},
   hostedCi:hosted,
-  evidenceMatrix:matrix,readyToPromote,releaseReady,
+  evidenceMatrix:matrix,...(staging?{stageEvidenceReady:gatesPassed}:{}),readyToPromote,releaseReady,
  }));
  if(!decision.pass||(mode!=='audit'&&!gatesPassed))process.exitCode=1;
 }

@@ -112,6 +112,12 @@ test('member imports own edits, sees errors for another owner, and settings rema
 
 test('a change after preview fails the imported update instead of overwriting newer data',async({page})=>{
  await login(page);await page.goto('/tasks');const snapshot=await data(page),task=snapshot.data.tasks.find((t:Task)=>t.status==='IN_PROGRESS');await upload(page,`id,version,title\n${task.id},${task.version},Stale import`);
+ const dialog=page.getByRole('dialog',{name:'Import data'});
+ await expect(dialog.getByRole('status')).toContainText('Ready: 1');
  const response=await page.request.post('/api/commands',{headers:{Origin:new URL(page.url()).origin,'X-CSRF-Token':snapshot.session.csrf},data:{requestId:crypto.randomUUID(),command:{type:'UPDATE_TASK',id:task.id,version:task.version,patch:{title:'Concurrent change'}}}});expect(response.status()).toBe(200);
- const dialog=page.getByRole('dialog',{name:'Import data'});await dialog.getByRole('button',{name:'Import valid rows / retry'}).click();await expect(dialog).toContainText('Errors: 1');expect((await data(page)).data.tasks.find((t:Task)=>t.id===task.id).title).toBe('Concurrent change');
+ const importedUpdate=page.waitForResponse(result=>new URL(result.url()).pathname==='/api/commands'&&result.request().method()==='POST');
+ await dialog.getByRole('button',{name:'Import valid rows / retry'}).click();
+ expect((await importedUpdate).status()).toBe(409);
+ await expect(dialog.getByRole('status')).toContainText('Errors: 1');
+ expect((await data(page)).data.tasks.find((t:Task)=>t.id===task.id).title).toBe('Concurrent change');
 });
