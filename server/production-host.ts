@@ -197,6 +197,31 @@ export function stageProbeNeedsDispatch(plan:Permit,journal:Journal,at=Date.now(
   at<Date.parse(plan.lease.expiresAt)&&at<Date.parse(journal.expiresAt!);
 }
 
+const headerValue=(value:string)=>value.length>0&&value.length<=512&&[...value].every(character=>{
+ const code=character.charCodeAt(0);
+ return code>=33&&code<=126;
+});
+
+export function selectExistingProjectStageCredential(input:unknown,provider:Provider,at=Date.now()){
+ const project=input as {id:string;name:string;accountId:string;autoAssignCustomDomains:boolean;ssoProtection?:{deploymentType:string};
+  protectionBypass?:Record<string,{scope:string;expiresAt?:number|null;revoked?:boolean|null}>};
+ if(project?.id!==provider.project||project.name!==provider.projectName||project.accountId!==provider.teamId||
+    project.autoAssignCustomDomains!==false||project.ssoProtection?.deploymentType!=='all_except_custom_domains')return;
+ const bypass=project.protectionBypass;
+ if(!bypass||typeof bypass!=='object'||Array.isArray(bypass))return;
+ const entries=Object.entries(bypass).filter(([,entry])=>entry?.scope==='automation-bypass'&&
+  (entry.revoked==null||entry.revoked===false)&&(entry.expiresAt==null||(Number.isFinite(entry.expiresAt)&&entry.expiresAt>at)));
+ if(entries.length===1&&headerValue(entries[0][0]))return entries[0][0];
+}
+
+export function protectedStageProbeRequest(stage:{id:string;url:string},provider:Provider,secret:string){
+ need(deploymentId.test(stage.id)&&deploymentHost.test(stage.url)&&stage.url!==provider.domain&&headerValue(secret),
+  'PRODUCTION_HOST_STAGE_PROBE_TARGET_INVALID');
+ const url='https://'+stage.url+'/api/health';
+ const options={method:'GET',headers:{'x-vercel-protection-bypass':secret},redirect:'manual',credentials:'omit',cache:'no-store'} as const;
+ return {url,options};
+}
+
 export function promotionIsTerminal(stdout:string,stderr:string,version:string,projectName:string,live:{id:string;url:string}){
  const prefix=(line:string)=>line.trim().replace(/^>\s*/,'');
  const banners=[`Vercel CLI ${version}`,`Checking promotion status of ${projectName}…`];

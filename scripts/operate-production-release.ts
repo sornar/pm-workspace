@@ -5,7 +5,7 @@ import {closeSync,existsSync,lstatSync,openSync,readFileSync,readdirSync,realpat
 import {hostname} from 'node:os';
 import {isAbsolute,join,relative,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {checkedPackaging,checkedRuntime,checkedStagedDeployment,deploymentHost,deploymentId,dispatchRecorded,isStage,matchingRuntimeObservation,need,promotionIsTerminal,readPermit,routeCommand,sha256,slotFor,stageCommand,stageProbeNeedsDispatch,utc,validateDatabaseWitness,validateOpenedDatabaseWitness,verdict,
+import {checkedPackaging,checkedRuntime,checkedStagedDeployment,deploymentHost,deploymentId,dispatchRecorded,isStage,matchingRuntimeObservation,need,promotionIsTerminal,protectedStageProbeRequest,readPermit,routeCommand,selectExistingProjectStageCredential,sha256,slotFor,stageCommand,stageProbeNeedsDispatch,utc,validateDatabaseWitness,validateOpenedDatabaseWitness,verdict,
  type Authority,type Binding,type EvidenceFile,type Immutable,type Journal,type Packaging,type Permit,type Provider,type Slot} from '../server/production-host.ts';
 
 const sourceRoot=fileURLToPath(new URL('../',import.meta.url));
@@ -15,7 +15,7 @@ const hex64=/^[a-f0-9]{64}$/;
 const hex40=/^[a-f0-9]{40}$/;
 const privateFile=/(?:^|\/)(?:\.env(?:\.[^/]*)?|\.npmrc|id_rsa|id_ed25519|credentials\.json)$|\.(?:pem|key|pfx|p12|dpapi)$/i;
 const routed=['ROUTE_VERIFIED','PRODUCTION_VERIFIED','ROLLBACK_VERIFIED'];
-export type Host={schema:string;provider:Provider;authorities:Authority[];stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string};
+export type Host={schema:string;provider:Provider;authorities:Authority[];stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
 type StagingJournal=Journal&{host?:string;binding?:Binding;probeAccepted?:boolean};
 export type Remote={autoAssignCustomDomains:boolean;alias:{alias:string;projectId:string;deploymentId?:string;deployment?:{id:string}};deployments:Array<{uid?:string;id?:string;projectId:string;createdAt?:number;created?:number;target?:string;readyState?:string;state?:string;meta?:Record<string,string>}>};
 type GateMode='stage-preflight'|'preflight'|'enforce';
@@ -48,7 +48,8 @@ export function hostConfig():Host{
   /^[a-z0-9][a-z0-9-]{0,99}$/.test(p.team)&&/^(?:[a-z0-9][a-z0-9-]*\.)+[a-z0-9]+$/.test(p.domain)&&
   /^[a-z]{3}[0-9]$/.test(p.region)&&/^[a-z0-9]{20}$/.test(p.databaseProject)&&/^aws-\d+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(p.databasePooler)&&hex64.test(p.scopeSha256)&&
   Array.isArray(settings.authorities)&&settings.authorities.length>0&&hex64.test(settings.vercelEntrySha256)&&hex64.test(settings.vercelPackageSha256)&&
-  /^\.github\/workflows\/[a-zA-Z0-9_-]+\.ya?ml$/.test(settings.packagingWorkflow),
+  /^\.github\/workflows\/[a-zA-Z0-9_-]+\.ya?ml$/.test(settings.packagingWorkflow)&&
+  (settings.useExistingProjectStageCredential===undefined||typeof settings.useExistingProjectStageCredential==='boolean'),
  'PRODUCTION_HOST_CONFIG_SCOPE_INVALID');
  return settings;
 }
@@ -66,10 +67,11 @@ export function cliFor(host:Host,candidate:string){
   sha256(readFileSync(packageFile))===host.vercelPackageSha256,'PRODUCTION_HOST_PINNED_VERCEL_CLI_REQUIRED');
  const {version}=json(packageFile) as {version:string};
  need(/^\d+\.\d+\.\d+$/.test(version),'PRODUCTION_HOST_PINNED_VERCEL_CLI_REQUIRED');
- const invoke=(args:string[],options:{cwd?:string;timeout?:number;input?:string;additionalEnv?:Record<string,string>}={})=>{
+ const invoke=(args:string[],options:{cwd?:string;timeout?:number;input?:string;maxBuffer?:number;additionalEnv?:Record<string,string>}={})=>{
   const inherited=Object.fromEntries(Object.entries(process.env).filter(([key])=>allowedEnv.test(key)||key.toUpperCase()==='VERCEL_TOKEN'));
   const result=spawnSync(process.execPath,[entry,...args,'--scope',host.provider.team],{encoding:'utf8',windowsHide:true,
-   cwd:options.cwd??external(host.stateDirectory,candidate),timeout:options.timeout??25_000,maxBuffer:3*1024*1024,input:options.input,
+   cwd:options.cwd??external(host.stateDirectory,candidate),timeout:options.timeout??25_000,
+   maxBuffer:Math.min(3*1024*1024,options.maxBuffer??3*1024*1024),input:options.input,
    env:{...inherited,VERCEL_TELEMETRY_DISABLED:'1',...options.additionalEnv}});
   need(result.status===0&&!result.error,'PRODUCTION_HOST_VERCEL_OPERATION_UNCONFIRMED');
   return {out:result.stdout,err:result.stderr};
@@ -312,9 +314,28 @@ function observations(value:unknown, depth=0):unknown[]{
  return row.event==='staged-runtime-binding'?[row]:Object.values(value).flatMap(entry=>observations(entry,depth+1));
 }
 
-async function requestScopedStageProbe(url:string,secret:string){
+async function readExistingStageCredential(cli:Cli,provider:Provider,managementToken?:string){
+ const query=new URLSearchParams({teamId:provider.teamId});
+ const path='/v9/projects/'+provider.project+'?'+query;
  try{
-  const probe=await publicFetch(url,{'x-vercel-protection-bypass':secret});
+  if(managementToken){
+   const response=await fetch('https://api.vercel.com'+path,{
+    method:'GET',headers:{Authorization:'Bearer '+managementToken,Accept:'application/json'},redirect:'error',
+    credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(10_000),
+   });
+   if(!response.ok){await response.body?.cancel();return;}
+   return selectExistingProjectStageCredential(await response.json(),provider);
+  }
+  // The authenticated CLI's private pipe is parsed here and never returned or logged.
+  return selectExistingProjectStageCredential(JSON.parse(cli(['api',path,'--method','GET','--raw'],
+   {timeout:15_000,maxBuffer:256*1024}).out),provider);
+ }catch{return;}
+}
+
+async function requestScopedStageProbe(stage:{id:string;url:string},provider:Provider,secret:string){
+ try{
+  const request=protectedStageProbeRequest(stage,provider,secret);
+  const probe=await fetch(request.url,{...request.options,signal:AbortSignal.timeout(10_000)});
   if(!probe.headers.get('content-type')?.includes('application/json')){await probe.body?.cancel();return false;}
   const reply=await probe.json() as {code?:string;ok?:boolean};
   return (probe.status===403&&reply.code==='ORIGIN')||(probe.status===200&&reply.ok===true);
@@ -339,12 +360,15 @@ async function reconcile(cli:Cli,host:Host,plan:Permit,directory:string,file:str
   need(anonymous.status===302&&sso.origin==='https://vercel.com'&&sso.pathname==='/sso-api','PRODUCTION_HOST_STAGE_PROTECTION_WRONG');
   need(utc(entry.expiresAt),'PRODUCTION_HOST_STAGE_CHALLENGE_WINDOW_INVALID');
   let observation=entry;
-  const bypass=process.env.SMARTKPI_STAGE_PROBE_BYPASS;
-  if(bypass&&stageProbeNeedsDispatch(plan,entry)){
+  const configuredBypass=process.env.SMARTKPI_STAGE_PROBE_BYPASS;
+  const useExistingCredential=host.useExistingProjectStageCredential===true;
+  if((configuredBypass||useExistingCredential)&&stageProbeNeedsDispatch(plan,entry)){
    assertActiveWindow(directory,plan);
    observation={...entry,deployment:id,host:url,probeAttemptedAt:new Date().toISOString()};
    journalSave(file,observation);
-   observation.probeAccepted=await requestScopedStageProbe(probeUrl,bypass);
+   const bypass=configuredBypass||(useExistingCredential&&await readExistingStageCredential(cli,plan.provider,process.env.VERCEL_TOKEN));
+   observation.probeAccepted=!!bypass&&Date.now()<Date.parse(entry.expiresAt!)&&Date.now()<Date.parse(plan.lease.expiresAt)&&
+    await requestScopedStageProbe({id,url},plan.provider,bypass);
    journalSave(file,observation);
   }
   const since=new Date(Math.max(Date.parse(entry.requestedAt),Date.now()-59*60_000)).toISOString();

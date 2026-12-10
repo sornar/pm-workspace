@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {verifyDeadLock} from '../scripts/recover-production-host-lock.ts';
-import {checkedPackaging,checkedRuntime,checkedStagedDeployment,dispatchRecorded,matchingRuntimeObservation,promotionIsTerminal,readPermit,routeCommand,sha256,stageCommand,stageProbeNeedsDispatch,stores,validateDatabaseWitness,validateOpenedDatabaseWitness,verdict,
+import {checkedPackaging,checkedRuntime,checkedStagedDeployment,dispatchRecorded,matchingRuntimeObservation,promotionIsTerminal,protectedStageProbeRequest,readPermit,routeCommand,selectExistingProjectStageCredential,sha256,stageCommand,stageProbeNeedsDispatch,stores,validateDatabaseWitness,validateOpenedDatabaseWitness,verdict,
  type Authority,type Binding,type Journal,type Operation,type Permit,type Provider,type Slot} from '../server/production-host.ts';
 
 const at=Date.parse('2026-06-09T16:00:00.000Z');
@@ -151,6 +151,25 @@ test('Stage may dispatch a single optional probe only in its original lease and 
  assert(!stageProbeNeedsDispatch(plan,journal,Date.parse(date(10))));
  assert(!stageProbeNeedsDispatch(plan,{...journal,expiresAt:date(30)},Date.parse(date(25))));
  assert(!stageProbeNeedsDispatch(plan,{...journal,requestedAt:date(1)},at));
+});
+
+test('only a unique current Automation Bypass entry on the pinned protected project may power the exact Stage GET',()=>{
+ const key='synthetic-existing-credential';
+ const active={scope:'automation-bypass'},safe={id:provider.project,name:provider.projectName,accountId:provider.teamId,
+  autoAssignCustomDomains:false,ssoProtection:{deploymentType:'all_except_custom_domains'},protectionBypass:{[key]:active,
+   expired:{...active,expiresAt:at-1},revoked:{...active,revoked:true},share:{scope:'shareable-link'}}};
+ assert.equal(selectExistingProjectStageCredential(safe,provider,at),key);
+ assert.equal(selectExistingProjectStageCredential({...safe,id:'prj_Other'},provider,at),undefined);
+ assert.equal(selectExistingProjectStageCredential({...safe,accountId:'team_Other'},provider,at),undefined);
+ assert.equal(selectExistingProjectStageCredential({...safe,autoAssignCustomDomains:true},provider,at),undefined);
+ assert.equal(selectExistingProjectStageCredential({...safe,protectionBypass:{...safe.protectionBypass,second:active}},provider,at),undefined);
+ assert.equal(selectExistingProjectStageCredential({...safe,protectionBypass:{'bad\r\nheader':active}},provider,at),undefined);
+ const stage={id:'dpl_ExactSynthetic',url:'exact-synthetic.vercel.app'};
+ const req=protectedStageProbeRequest(stage,provider,key);
+ assert.deepEqual(req,{url:'https://exact-synthetic.vercel.app/api/health',options:{method:'GET',
+  headers:{'x-vercel-protection-bypass':key},redirect:'manual',credentials:'omit',cache:'no-store'}});
+ assert.throws(()=>protectedStageProbeRequest({...stage,url:provider.domain},provider,key),/STAGE_PROBE_TARGET_INVALID/);
+ assert.throws(()=>protectedStageProbeRequest({...stage,url:'exact-synthetic.vercel.app.evil.example'},provider,key),/STAGE_PROBE_TARGET_INVALID/);
 });
 
 test('provider terminal status accepts only the exact idle or currently routed deployment formats',()=>{

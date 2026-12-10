@@ -16,6 +16,7 @@
 | `vercelPackageDirectory` | Absolute path ของ pinned Vercel npm package |
 | `vercelPackageSha256`, `vercelEntrySha256` | SHA-256 ของ `package.json` และ `dist/vc.js` ตามลำดับ |
 | `packagingWorkflow` | `.github/workflows/verify.yml` สำหรับ packaged releases ปัจจุบัน หรือ path ของ workflow แบบเดิมที่ host เคยตรวจแล้ว |
+| `useExistingProjectStageCredential` | Optional boolean เริ่มต้นปิด ตั้งเป็น `true` เมื่อมีสิทธิ์อ่าน Vercel Automation Bypass เดิมของ project นี้สำหรับ Stage GET เท่านั้น |
 
 ใช้บัญชี Vercel CLI ของ host ที่มีสิทธิ์กับ project นี้และ `GITHUB_TOKEN` ที่อ่าน Actions ของ repository ได้ โหลดเฉพาะ database URLs ของ stage slot ปัจจุบันจาก secret store ของ host เข้า process environment ได้แก่ `SUPABASE_DB_URL`, `SUPABASE_KPI_DB_URL` และ `SMARTKPI_KPI_CUTOVER_INGRESS_DB_URL` ตัวควบคุมส่งค่าเหล่านี้ให้ Vercel CLI child process ระหว่าง Stage เท่านั้น `SMARTKPI_STAGE_PROBE_BYPASS` เป็นทางเลือกสำหรับ credential ที่มีอยู่แล้วและได้รับอนุญาตให้ใช้กับ GET ของ deployment ที่กำลังตรวจ หรือใช้ Vercel Authentication เข้าถึง endpoint เดียวกันแล้วเรียก `reconcile`
 
@@ -81,7 +82,7 @@ node --experimental-strip-types scripts/operate-production-release.ts apply <abs
 node --experimental-strip-types scripts/operate-production-release.ts reconcile <absolute-promote-envelope>
 ```
 
-เมื่อได้ `READY_AWAITING_BINDING` ให้ใช้ `host`, `deployment` และ `expiresAt` จากผลล่าสุด เปิด `https://<host>/api/health` โดยพิมพ์ URL ของ generated deployment ตรงใน address bar ของเบราว์เซอร์ที่ผ่าน Vercel Authentication แล้ว SmartKPI อาจตอบ `403 ORIGIN` เพราะ generated host อยู่นอก canonical app origin เรียก `reconcile` ภายในช่วงดังกล่าวเพื่อเก็บผล TLS runtime จาก Vercel logs และตรวจ binding หากมี bypass credential ที่อนุมัติไว้แล้ว ตัวควบคุมจะลอง GET ได้หนึ่งครั้งภายใน lease และ challenge เดิม [Vercel Authentication](https://vercel.com/docs/deployment-protection/automated-agent-access), [Runtime Logs](https://vercel.com/docs/logs/runtime)
+เมื่อได้ `READY_AWAITING_BINDING` ให้ใช้ `host`, `deployment` และ `expiresAt` จากผลล่าสุด เปิด `https://<host>/api/health` โดยพิมพ์ URL ของ generated deployment ตรงใน address bar ของเบราว์เซอร์ที่ผ่าน Vercel Authentication แล้ว SmartKPI อาจตอบ `403 ORIGIN` เพราะ generated host อยู่นอก canonical app origin เรียก `reconcile` ภายในช่วงดังกล่าวเพื่อเก็บผล TLS runtime จาก Vercel logs และตรวจ binding หากมี bypass credential ที่อนุมัติไว้แล้ว ตัวควบคุมจะลอง GET ได้หนึ่งครั้งภายใน lease และ challenge เดิม เมื่อเปิด `useExistingProjectStageCredential` ตัวควบคุมค้นหา credential เดิมที่ active เพียงรายการเดียวจาก authenticated project GET ผ่าน management token ที่มีอยู่หรือ Vercel CLI session เดิม แล้วใช้เฉพาะใน request header ของ `/api/health` บน immutable host [Vercel Authentication](https://vercel.com/docs/deployment-protection/automated-agent-access), [Runtime Logs](https://vercel.com/docs/logs/runtime)
 เมื่อได้ `ROUTE_VERIFIED_AWAITING_NATIVE_REOPEN` ให้ DB operator เปิด generation ที่สอดคล้องกับ deployment ที่ canonical domain เสิร์ฟจริง เก็บหลักฐาน Production alias, build source, API readiness และ business smoke หลังเปิดใน signed final bundle ใช้ `verify` กับ envelope ใหม่ที่มี final bundle, readback ล่าสุดของ native generation และ lease ที่ยัง valid คำสั่งตรวจ epoch หลัง reopen, official evidence, canonical และ health ก่อนรายงาน `PRODUCTION_RELEASE_VERIFIED` จึงปิด lease และคืน auto-assignment ตาม release plan
 
 ```text
@@ -154,6 +155,6 @@ node --experimental-strip-types scripts/run-production-pipeline.ts primary <rele
 node --experimental-strip-types scripts/run-production-pipeline.ts fallback <release-id> <absolute-signed-input-directory> 1800
 ```
 
-ระหว่าง Stage ให้ secret store ตั้งตัวแปร runtime ทั้งสามด้วย prefix `SMARTKPI_PRIMARY_` หรือ `SMARTKPI_FALLBACK_` ตาม slot เช่น `SMARTKPI_PRIMARY_SUPABASE_DB_URL` ตัวรันส่งเฉพาะค่าของ slot นั้นไปยัง subprocess ที่อัปโหลด ส่วน native executor รับ `SMARTKPI_PRODUCTION_OPERATOR_DATABASE_URL` และ CA ของ Supabase จาก host custody เฉพาะในขั้น native
+ระหว่าง Stage ให้ secret store ตั้งตัวแปร runtime ทั้งสามด้วย prefix `SMARTKPI_PRIMARY_` หรือ `SMARTKPI_FALLBACK_` ตาม slot เช่น `SMARTKPI_PRIMARY_SUPABASE_DB_URL` ตัวรันส่งเฉพาะค่าของ slot นั้นไปยัง subprocess ที่อัปโหลด ขั้น native ใช้ Supabase SQL Editor ตามนโยบายของ PM ตัวรันคืนไฟล์ SQL ที่ตรวจ hash พร้อมคำสั่งอ่านยืนยัน ผลจาก observer ที่ลงนามและตรงกับ transaction จึงปลดล็อกขั้นถัดไป
 
 เมื่อ Primary ถูกสลับจริงและทั้ง provider กับ health ยืนยัน `ROUTED_UNHEALTHY` ตัวรันเลือกเส้นทาง fallback ที่มี signed authority ของตัวเอง หากขาด signed input หรือหลักฐานยังไม่ครบ ผลลัพธ์จะบอกชื่อขั้นที่ค้าง หลักฐานจาก release เดิมและ synthetic tests ใช้ทดสอบตัวควบคุมได้ การเปิด permit หรือสิทธิ์ DB สำหรับ release ใหม่ยังต้องอยู่ในขอบเขตที่ PM อนุมัติ
