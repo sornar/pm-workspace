@@ -1,3 +1,4 @@
+import {assertActiveWindow} from '../server/production-window.ts';
 import {spawnSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {closeSync,existsSync,lstatSync,openSync,readFileSync,readdirSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -406,6 +407,7 @@ async function main(args:string[]){
    return reconcile(cli,host,plan,directory,name,entry,false);
   }
   need(!existsSync(name),'PRODUCTION_HOST_EXISTING_INTENT_RECONCILE_FIRST');
+  assertActiveWindow(directory,plan);
   checkEarlierIntents(directory,plan);
   const bound={primary:readBound(directory,plan,'primary'),fallback:readBound(directory,plan,'fallback')};
   const reportSha256=releaseVerdict(plan,host,candidate,isStage(plan.operation)?'stage-preflight':'preflight');

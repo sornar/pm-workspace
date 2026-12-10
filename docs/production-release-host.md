@@ -105,3 +105,27 @@ node --experimental-strip-types scripts/operate-production-release.ts gate <stag
 
 - [Vercel CLI deploy](https://vercel.com/docs/cli/deploy)
 - [Vercel CLI promote](https://vercel.com/docs/cli/promote)
+
+## ช่วงสลับรุ่นบน Vercel
+
+Production packaging ทำงานต่อจาก Preview บน GitHub Actions สำหรับ release branch ที่ลงท้าย `-primary` หรือ `-fallback` โดยใช้ commit และ runtime เดียวกัน GitHub เก็บ artifact แยกตาม SHA และ run attempt เป็นเวลา 3 วัน สำหรับ workflow นี้ให้ระบุ `.github/workflows/verify.yml` ใน host config
+
+ก่อน Stage ให้เพิ่ม `assignment-window` ในขอบเขตของ signing authority ที่ PM อนุมัติ และระบุ `assignmentWindow: ["open", "abort"]` ใน signed Stage Fallback permit ส่วน final promote หรือ rollback permit ระบุ `assignmentWindow: ["restore"]` ตัวควบคุมตรวจ project, canonical, การตัด Git link, สถานะ promotion, inventory, native witness และ lease ก่อนเปลี่ยนการตั้งค่า
+
+```text
+node --experimental-strip-types scripts/operate-production-window.ts open <stage-fallback-envelope>
+node --experimental-strip-types scripts/operate-production-release.ts apply <stage-fallback-envelope>
+```
+
+เมื่อ `verify` ยืนยัน Primary หรือ Fallback ที่เปิดเขียนบนโดเมนจริงแล้ว ให้ส่ง final envelope พร้อม native witness สดเพื่อคืน Auto-assign
+
+```text
+node --experimental-strip-types scripts/operate-production-window.ts restore <final-envelope>
+```
+
+กรณีหยุดก่อน cutoff ใช้ `abort` พร้อม signed Stage Fallback permit และหลักฐานสดว่า deployment เดิมยังเปิดเขียนอยู่ หากผู้ให้บริการตอบไม่ครบให้รัน `reconcile` ก่อน ตัวควบคุมจะอ่านผลจาก Vercel และบันทึกผลใน release journal หากผลยังเป็น `REQUEST_NOT_APPLIED` ใช้ `retry` ภายใต้ lease ที่ยังมีผล เมื่อหมดเวลาต้องมีสิทธิ์ช่วงใหม่สำหรับการเปลี่ยนค่าครั้งถัดไป
+
+```text
+node --experimental-strip-types scripts/operate-production-window.ts reconcile <same-operation-envelope>
+node --experimental-strip-types scripts/operate-production-window.ts retry <fresh-operation-envelope>
+```

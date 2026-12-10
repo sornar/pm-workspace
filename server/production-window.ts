@@ -1,0 +1,96 @@
+import {randomBytes} from 'node:crypto';
+import {existsSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {need, type Immutable, type Permit} from './production-host.ts';
+
+export type WindowAction = 'open' | 'restore' | 'abort';
+export type WindowRecord = {
+  releaseId: string;
+  project: string;
+  pair: Permit['pair'];
+  leaseReference: string;
+  initial: Immutable;
+  target: Immutable;
+  action: WindowAction;
+  status: 'REQUESTED' | 'OPEN' | 'RESTORED';
+  requestedAt: string;
+  observedAt?: string;
+};
+
+export const sameDeployment = (a: Immutable, b: Immutable) =>
+  a?.candidate === b?.candidate && a?.deployment === b?.deployment;
+
+const windowFile = (directory: string) => join(directory, 'production-assignment-window.json');
+
+export function readWindow(directory: string): WindowRecord | undefined {
+  const path = windowFile(directory);
+  if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8')) as WindowRecord;
+}
+
+export function matchesWindow(record: WindowRecord, plan: Permit) {
+  return record.releaseId === plan.releaseId && record.project === plan.provider.project &&
+    record.leaseReference === plan.lease.reference && record.pair.primary === plan.pair.primary &&
+    record.pair.fallback === plan.pair.fallback;
+}
+
+export function assertActiveWindow(directory: string, plan: Permit) {
+  const current = readWindow(directory);
+  need(current?.status === 'OPEN' && matchesWindow(current, plan),
+    'PRODUCTION_HOST_ACTIVE_ASSIGNMENT_WINDOW_REQUIRED');
+}
+
+export function saveWindow(directory: string, record: WindowRecord) {
+  const path = windowFile(directory);
+  const temporary = path + '.' + randomBytes(8).toString('hex') + '.tmp';
+  writeFileSync(temporary, JSON.stringify(record, null, 2) + '\n', {flag:'wx', flush:true});
+  renameSync(temporary, path);
+}
+
+export function archiveWindow(directory: string, record: WindowRecord) {
+  need(record.status === 'RESTORED' && /^[a-f0-9]{8,32}$/.test(record.releaseId),
+    'PRODUCTION_HOST_PREVIOUS_WINDOW_NOT_RESTORED');
+  const archive = join(directory, 'production-assignment-window-' + record.releaseId + '.json');
+  const bytes = JSON.stringify(record, null, 2) + '\n';
+  if (existsSync(archive)) {
+    need(readFileSync(archive, 'utf8') === bytes, 'PRODUCTION_HOST_WINDOW_ARCHIVE_CONFLICT');
+  } else writeFileSync(archive, bytes, {flag:'wx', flush:true});
+}
+
+export function windowTarget(action: WindowAction, plan: Permit): Immutable {
+  if (action === 'restore') {
+    need((plan.operation === 'promote' || plan.operation === 'rollback') && plan.staged,
+      'PRODUCTION_HOST_FINAL_ROUTE_PERMIT_REQUIRED');
+    return plan.staged[plan.operation === 'promote' ? 'primary' : 'fallback'];
+  }
+  need(plan.operation === 'stage-fallback', 'PRODUCTION_HOST_INITIAL_STAGE_PERMIT_REQUIRED');
+  return plan.predecessor;
+}
+
+export function observeWindow(directory: string, record: WindowRecord, assignmentEnabled: boolean) {
+  const desired = record.action !== 'open';
+  if (assignmentEnabled !== desired) {
+    need(record.status === 'REQUESTED', 'PRODUCTION_HOST_ASSIGNMENT_CHANGED_AFTER_VERIFICATION');
+    return {...record, status:'REQUEST_NOT_APPLIED' as const};
+  }
+  const status = desired ? 'RESTORED' : 'OPEN';
+  if (record.status === status) {
+    if (status === 'RESTORED') archiveWindow(directory, record);
+    return record;
+  }
+  need(record.status === 'REQUESTED', 'PRODUCTION_HOST_INCONSISTENT_WINDOW_JOURNAL');
+  const verified: WindowRecord = {...record, status, observedAt:new Date().toISOString()};
+  saveWindow(directory, verified);
+  if (status === 'RESTORED') archiveWindow(directory, verified);
+  return verified;
+}
+
+export async function sendWindowChange(directory: string, request: WindowRecord, expiry: string,
+  changeSetting: (enabled: boolean) => void, observe: () => Promise<boolean>) {
+  need(request.status === 'REQUESTED' && Date.now() < Date.parse(expiry), 'PRODUCTION_HOST_LEASE_EXPIRED_BEFORE_ASSIGNMENT');
+  saveWindow(directory, request);
+  need(Date.now() < Date.parse(expiry), 'PRODUCTION_HOST_LEASE_EXPIRED_BEFORE_ASSIGNMENT');
+  try { changeSetting(request.action !== 'open'); } catch {
+    // The provider may have applied a setting before its response was lost.
+  }
+  return observeWindow(directory, request, await observe());
+}
