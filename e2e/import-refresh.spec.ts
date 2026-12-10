@@ -2,6 +2,7 @@ import {test,expect,type Page} from '@playwright/test';
 
 async function prepare(page:Page){
  await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await expect(page.getByTestId('desktop-sidebar')).toBeAttached();
  await page.getByRole('button',{name:'English',exact:true}).click();await page.goto('/tasks');
  await page.getByRole('button',{name:'Import',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'Import data'});

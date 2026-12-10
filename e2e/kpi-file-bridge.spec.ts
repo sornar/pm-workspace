@@ -3,6 +3,7 @@ import {test,expect} from '@playwright/test';
 for(const language of ['en','th'] as const)for(const mobile of [false,true]){
  test(`G3 UTF8 iframe error/retry ${language} ${mobile?'mobile':'desktop'}`,async({page})=>{
   await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+  await expect(page.getByTestId('desktop-sidebar')).toBeAttached();
   await page.getByRole('button',{name:language==='th'?'ภาษาไทย':'English',exact:true}).click();
   await page.setViewportSize(mobile?{width:390,height:844}:{width:1440,height:960});await page.goto('/kpi');
   const frame=page.frameLocator('iframe[title="Smart KPI"]');await expect(frame.locator('html')).toHaveAttribute('data-file-bridge','ready');
@@ -43,7 +44,9 @@ test('G3 UTF8 iframe retry rejects stale and foreign replies before accepting th
    }
   },true);
  });
- await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();await page.getByRole('button',{name:'English',exact:true}).click();await page.goto('/kpi');
+ await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await expect(page.getByTestId('desktop-sidebar')).toBeAttached();
+ await page.getByRole('button',{name:'English',exact:true}).click();await page.goto('/kpi');
  const frame=page.frameLocator('iframe[title="Smart KPI"]');await expect(frame.locator('html')).toHaveAttribute('data-file-bridge','ready');const input=frame.locator('#importFileInput');
  const writes:string[]=[];page.on('request',request=>{if(['POST','PUT','PATCH','DELETE'].includes(request.method())&&['/api/commands','/api/kpi/commands','/api/kpi/records','/api/kpi/delete'].includes(new URL(request.url()).pathname))writes.push(request.url());});
  await input.setInputFiles({name:'invalid.csv',mimeType:'text/csv',buffer:Buffer.from([0xc3,0x28])});
@@ -74,7 +77,9 @@ test('KPI file bridge recovers from parsing error and waits for a delayed correl
    }
   },true);
  });
- await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();await page.getByRole('button',{name:'English',exact:true}).click();await page.goto('/kpi');
+ await page.goto('/');await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await expect(page.getByTestId('desktop-sidebar')).toBeAttached();
+ await page.getByRole('button',{name:'English',exact:true}).click();await page.goto('/kpi');
  const frame=page.frameLocator('iframe[title="Smart KPI"]');await expect(frame.locator('#addKpiBtn')).toBeEnabled();await expect(frame.locator('html')).toHaveAttribute('data-file-bridge','ready');
  const input=frame.locator('#importFileInput');await expect(input).toBeEnabled();
  await input.setInputFiles({name:'broken.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('not a workbook')});
