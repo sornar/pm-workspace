@@ -3,6 +3,7 @@ import {test,expect,type Page} from '@playwright/test';
 async function login(page:Page,path='/tasks'){
  await page.goto(path);
  await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ await expect(page.getByTestId('desktop-sidebar')).toBeAttached();
  await page.getByRole('button',{name:'English',exact:true}).click();
 }
 
