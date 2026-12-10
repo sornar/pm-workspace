@@ -2,16 +2,16 @@
 
 ## 10 ธันวาคม 2026
 
-ผลอ่าน provider เวลา 13:35–13:37 ICT หลัง Hosted Verify และ Preview packaging ของ candidate `4e5e98ec4aa4eff3cc7ebfd07af629380563cee9` เสร็จแล้ว ค่าใช้จ่ายเพิ่มที่ตรวจพบรวม **USD 0**. ขอบเขตล่าสุดของผู้ใช้คือทำงานบนเครื่อง หลักฐาน G6 ของรอบนี้ใช้ได้ถึง **21:37:13 ICT** ของวันเดียวกัน. [Hosted CI run](https://github.com/sornar/pm-workspace/actions/runs/48483862108) · [Release status](RELEASE_STATUS.md)
+ผลอ่าน provider เวลา 13:35–13:37 ICT หลัง Hosted Verify และ Preview packaging ของ candidate `4e5e98ec4aa4eff3cc7ebfd07af629380563cee9` เสร็จแล้ว ค่าใช้จ่ายเพิ่มที่ตรวจพบรวม **USD 0**. หลักฐาน G6 จาก snapshot นี้ใช้ได้ถึง **21:37:13 ICT** ของวันเดียวกัน. [Hosted CI run](https://github.com/sornar/pm-workspace/actions/runs/48483862108) · [Release status](RELEASE_STATUS.md)
 
 | Provider | ผลอ่านตามรอบ | Headroom และผลต่อ release |
 | --- | --- | --- |
 | GitHub Free | รอบ 1–31 ธ.ค. Actions gross USD 1.72 และส่วนลด USD 1.72 จาก included compute allowance USD 12. ใช้ Linux 287 นาที. Dashboard สรุป storage usage 0 GB จาก 0.5 GB และแสดง usage สะสม 2.84 GB-hours ค่าที่เรียกเก็บ compute/storage รวม USD 0 | Gross เทียบ included compute allowance อยู่ที่ 14.3% ตามมูลค่าที่ dashboard แสดง Verify จำกัด 35 นาทีและ Preview Package 15 นาทีต่อ run. [GitHub Actions usage](https://github.com/settings/billing/usage?group=2&period=3&query=product%3Aactions) · [Included usage](https://docs.github.com/en/billing/reference/product-usage-included) |
 | Vercel Hobby | รอบเลื่อน 30 วัน Active CPU 515 วินาทีจาก 4 ชั่วโมง, provisioned memory 0.3 จาก 360 GB-hours, invocations ประมาณ 3,000 จาก 1,000,000 และ Fast Data Transfer 162.79 MB จาก 100 GB. Build CPU 108 นาที | Active CPU 3.6% และตัวชี้วัดอื่นที่มี quota ในผลอ่านต่ำกว่า 1%. ผู้ใช้ยืนยัน personal/non-commercial. Production packaging เตรียม prebuilt archives ไว้. [Vercel Usage](https://vercel.com/sornar-s-projects/~/usage) · [Hobby limits](https://vercel.com/docs/plans/hobby) |
-| Supabase Free | รอบ 21 พ.ย.–21 ธ.ค. quota dashboard แสดง database 0.066 จาก 0.5 GB, uncached egress 0.013 จาก 5 GB และ Auth 13 จาก 50,000 MAU | Database 13.2%, egress 0.26% และ Auth 0.026%. Readback ของ e23 หลังซ้อมยืนยัน fixture databases ปิดและไม่มี temporary logins/sessions. [Supabase Usage](https://supabase.com/dashboard/org/rgflxjgzqoeiyawcmjex/usage) |
+| Supabase Free | รอบ 21 พ.ย.–21 ธ.ค. quota dashboard แสดง database 0.066 จาก 0.5 GB, uncached egress 0.013 จาก 5 GB และ Auth 13 จาก 50,000 MAU | Database 13.2%, egress 0.26% และ Auth 0.026% ณ เวลาอ่าน quota. ผลคืนสิทธิ์ e23 R3 ยืนยัน fixture databases ปิด 3 ฐานและเหลือ temporary logins/sessions 0 รายการ. [Supabase Usage](https://supabase.com/dashboard/org/rgflxjgzqoeiyawcmjex/usage) |
 | ARSA API | Candidate requests 0, USD 0 จาก ARSA API | ยอดเครดิตที่ใช้ได้จริงและ model eligibility สำหรับ candidate ยังรอยืนยัน งานรอบนี้ใช้ Codex และเครื่องมือ deterministic |
 
-ตัวชี้วัดที่มี quota และตรวจได้อยู่ในระดับ GREEN ณ เวลาที่อ่าน ผลอ่านเป็นของช่วงก่อน e23 R2 เสร็จสิ้น เก็บ headroom สำหรับ mandatory acceptance, live verification และ compatible rollback และอ่าน provider budget ใหม่ก่อนงาน hosted รอบถัดไปหลังหลักฐานหมดอายุ. หลักฐานอยู่ใน `.data/smartkpi-cicd-20261209/candidate-resource-observation-4e5e98e-post-ci-20261210.json`.
+ตัวชี้วัดที่มี quota และตรวจได้อยู่ในระดับ GREEN ณ เวลาที่อ่าน Snapshot นี้อยู่ก่อน R3. เก็บ headroom สำหรับ mandatory acceptance, live verification และ compatible rollback พร้อมอ่าน provider budget ใหม่เมื่อหลักฐานหมดอายุ. หลักฐานอยู่ใน `.data/smartkpi-cicd-20261209/candidate-resource-observation-4e5e98e-post-ci-20261210.json`.
 
 ## 9 ธันวาคม 2026
 
