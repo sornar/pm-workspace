@@ -6,15 +6,17 @@
 
 ใช้ [Hosted CI provenance](hosted-ci-provenance.md) เพื่อตรวจ repository ID, workflow ID, hash ของ workflow และ receipt writer จาก trusted policy รวมถึง run/attempt, ชุดทดสอบ และ digest ของ artifact การแก้ workflow ต้องอัปเดต hash ที่ host pin หลัง review
 
-## ตรวจสองช่วงด้วย release verifier
+## ตรวจความพร้อมตามช่วงด้วย release verifier
 
 เรียกจาก verifier checkout ที่ review แล้ว พร้อม manifest และ clean candidate checkout
 
 ```text
+npm run release:verify -- manifest.json candidate-repo --evidence stage-bundle.json --hosted-ci locator.json --stage-preflight
 npm run release:verify -- manifest.json candidate-repo --evidence preflight-bundle.json --hosted-ci locator.json --preflight
 npm run release:verify -- manifest.json candidate-repo --evidence complete-bundle.json --hosted-ci locator.json
 ```
 
+- **Stage preflight** ส่งผล `stageEvidenceReady=true` และ exit 0 เมื่อ exact Git, Hosted CI, Protected Preview และหลักฐาน G1–G4/G6 ผ่าน Release host ยังต้องตรวจ Stage permit, exclusive lease และ target ก่อนสร้าง staged deployments หลักฐาน build root, Production DB, rollback และ exact promotion approval เข้าสู่ preflight รอบถัดไป
 - **Preflight** ส่งผล `readyToPromote=true` และ exit 0 เมื่อ G1–G6 ที่ใช้ก่อน promote ผ่านครบ รวม Protected Preview, build identity, DB compatibility, rollback และ authorization ที่ครอบคลุม candidate โดยตรง
 - **Production verification** ต้องมี preflight evidence ที่ยังใช้ได้และ observations เพิ่มจาก canonical alias, live candidate source และ Production smoke เมื่อครบจึงได้ `releaseReady=true` และ exit 0
 - **Audit** ใช้ `--audit` เพื่ออ่าน raw-Git provenance ผล exit 0 ยืนยันได้เฉพาะ provenance ทั้งสอง readiness flags เป็น false

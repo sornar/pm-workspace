@@ -26,6 +26,23 @@ test('the immutable registry enforces G1-G6 and separates preflight from live ev
  assert.equal(policy.PREFLIGHT_RELEASE_EVIDENCE.filter(row=>row.gate==='G6').length,5);
  assert.ok(Object.isFrozen(registry)&&registry.every(Object.isFrozen));
 });
+test('the stage gate retains the preview and all other preflight gates while awaiting exact Production observations',()=>{
+ const staging=policy.STAGE_PREFLIGHT_RELEASE_EVIDENCE;
+ assert.ok(Object.isFrozen(staging));
+ assert.deepEqual(policy.PREFLIGHT_RELEASE_EVIDENCE.filter(row=>!staging.includes(row)).map(row=>row.check),
+  ['BUILD_ROOT','DB_COMPATIBILITY','ROLLBACK_SMOKE','EXACT_APPROVAL']);
+ const stageRows:policy.ReleaseEvidenceRow[]=staging.map(({stage,check})=>({
+  stage,check,candidateSha:SHA,status:'PASS',verified:true,evidenceReference:'fixture:'+check,
+ }));
+ assert.equal(policy.evaluateReleaseEvidenceMatrix(SHA,stageRows,staging).pass,true);
+ assert.equal(policy.evaluateReleaseEvidenceMatrix(SHA,stageRows,policy.PREFLIGHT_RELEASE_EVIDENCE).pass,false);
+ for(const name of ['PROVENANCE','VERIFY','PROTECTED_PREVIEW','ZERO_ADDITIONAL_COST']){
+  const missing=stageRows.filter(row=>row.check!==name);
+  const mismatched=stageRows.map(row=>row.check===name?{...row,candidateSha:'b'.repeat(40)}:row);
+  assert.equal(policy.evaluateReleaseEvidenceMatrix(SHA,missing,staging).pass,false,name);
+  assert.equal(policy.evaluateReleaseEvidenceMatrix(SHA,mismatched,staging).pass,false,name);
+ }
+});
 const keys=generateKeyPairSync('ed25519');
 const publicKeyPem=keys.publicKey.export({format:'pem',type:'spki'}).toString();
 const root=(checks:string[])=>({
@@ -143,6 +160,16 @@ test('CD-04 enforced CLI exits nonzero for valid provenance with incomplete rele
   const enforced=run([]);assert.equal(enforced.status,1,enforced.stderr);
   const output=JSON.parse(enforced.stdout);assert.equal(output.provenance.pass,true);
   assert.equal(output.releaseReady,false);assert.equal(output.mode,'enforce');
+  const staging=run(['--stage-preflight']);assert.equal(staging.status,1,staging.stderr);
+  const stage=JSON.parse(staging.stdout);
+  assert.equal(stage.mode,'stage-preflight');
+  assert.equal(stage.stageEvidenceReady,false);
+  assert.equal(stage.readyToPromote,false);
+  assert.equal(stage.releaseReady,false);
+  assert.ok(stage.evidenceMatrix.reasons.includes('MISSING_EVIDENCE:PRODUCTION/PROTECTED_PREVIEW'));
+  assert.ok(stage.evidenceMatrix.reasons.includes('MISSING_EVIDENCE:RESOURCE/ZERO_ADDITIONAL_COST'));
+  assert.ok(stage.evidenceMatrix.reasons.includes('MISSING_EVIDENCE:HOSTED_CI/VERIFY'));
+  assert.ok(!stage.evidenceMatrix.rows.some((row:{check:string})=>row.check==='BUILD_ROOT'));
   const preflight=run(['--preflight']);assert.equal(preflight.status,1,preflight.stderr);
   const before=JSON.parse(preflight.stdout);
   assert.equal(before.readyToPromote,false);assert.equal(before.releaseReady,false);
