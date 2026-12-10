@@ -9,7 +9,7 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -21,13 +21,32 @@ jobs:
           node-version: '24'
       - name: Package and verify Linux Preview output
         run: node scripts/package-preview.mjs
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - id: preview
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: smartkpi-preview-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/smartkpi-preview-artifact/smartkpi-preview-prebuilt.tgz
             ${{ runner.temp }}/smartkpi-preview-artifact/preview-package.receipt.json
             ${{ runner.temp }}/smartkpi-preview-artifact/preview-build-inventory.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Package verified Production output for a release slot
+        id: production
+        if: endsWith(github.ref, '-primary') || endsWith(github.ref, '-fallback')
+        env:
+          SMARTKPI_PREVIEW_ARTIFACT_ID: ${{ steps.preview.outputs.artifact-id }}
+          SMARTKPI_PREVIEW_ARTIFACT_SHA256: ${{ steps.preview.outputs.artifact-digest }}
+        run: |
+          node scripts/package-preview.mjs --production
+          echo "slot=${GITHUB_REF##*-}" >> "$GITHUB_OUTPUT"
+      - name: Upload verified Production archive and provenance
+        if: steps.production.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: smartkpi-prebuilt-production-${{ steps.production.outputs.slot }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/smartkpi-production-artifact/
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
