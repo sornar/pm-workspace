@@ -40,6 +40,8 @@ Checkpoint ก่อน R3 เวลา 13:57 ICT บันทึกว่าร
 
 หากต้อง rollback ให้ปิด native epoch ที่ใช้งาน ตรวจผลของ cutoff และรายการค้าง ย้าย canonical ไป compatible Fallback ที่ตรวจไว้ ยืนยัน alias แล้วเปิด epoch ถัดไปด้วย writer ของ Fallback เท่านั้น แผนนี้เก็บ compatibility migrations ไว้และใช้ Fallback ของ `6e7565704f3650470888e347bc3589adbe2437fd`. [Release verifier](docs/release-verification.md)
 
+Canonical smoke เวลา 22:48:38 ICT เปิด `/project-review` ได้ HTTP 200 และการเรียก `/api/project-review` แบบไม่ลงชื่อเข้าใช้ได้ HTTP 401 `UNAUTHENTICATED` ตามนโยบายสิทธิ์ หลักฐานอยู่ใน `production-cutover-operation/project-review-canonical-smoke-c9da2510.json`.
+
 Vercel logs ของ immutable Primary พบ 0 รายการตามตัวกรอง `level:(error OR fatal)` ช่วง 22:04:29–22:26:02 ICT และของ legacy ก่อน cutoff พบ 0 รายการช่วง 21:35:00–21:46:30 ICT หลักฐานอยู่ใน `production-cutover-operation/post-release-runtime-levels-c9da2510.json`.
 
 GitHub `main` fast-forward จาก `70419ec` ถึง exact Primary `4e5e98e` แล้ว Main Verify รอบหลัง fast-forward มี E2E ผ่าน 206 รายการและไม่ผ่าน 1 รายการใน CSV import การซ้อมบน Native Next ตรง SHA ยืนยันว่า test เริ่ม concurrent update ก่อนจบ preview ได้ เมื่อรอ preview พร้อม ระบบปฏิเสธ import ด้วย HTTP 409 และคงข้อมูลใหม่ไว้ ชุดทดสอบ CSV และ import recovery หลังแก้ลำดับผ่านในเครื่อง 16/16. [Main Verify](https://github.com/sornar/pm-workspace/actions/runs/48576261943)
