@@ -17,6 +17,8 @@ export type WindowRecord = {
   observedAt?: string;
 };
 
+type WindowScope = Pick<Permit, 'releaseId' | 'provider' | 'pair' | 'lease'>;
+
 export const sameDeployment = (a: Immutable, b: Immutable) =>
   a?.candidate === b?.candidate && a?.deployment === b?.deployment;
 
@@ -27,13 +29,13 @@ export function readWindow(directory: string): WindowRecord | undefined {
   if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8')) as WindowRecord;
 }
 
-export function matchesWindow(record: WindowRecord, plan: Permit) {
+export function matchesWindow(record: WindowRecord, plan: WindowScope) {
   return record.releaseId === plan.releaseId && record.project === plan.provider.project &&
     record.leaseReference === plan.lease.reference && record.pair.primary === plan.pair.primary &&
     record.pair.fallback === plan.pair.fallback;
 }
 
-export function assertActiveWindow(directory: string, plan: Permit) {
+export function assertActiveWindow(directory: string, plan: WindowScope) {
   const current = readWindow(directory);
   need(current?.status === 'OPEN' && matchesWindow(current, plan),
     'PRODUCTION_HOST_ACTIVE_ASSIGNMENT_WINDOW_REQUIRED');
