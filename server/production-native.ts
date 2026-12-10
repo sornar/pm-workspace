@@ -45,21 +45,27 @@ export function expectedNativeCanonical(plan:NativePermit):Immutable{
  return isClose(plan.operation)?plan.existingFence?.canonical??nativeIncumbent(plan):plan.staged[nativeSlot(plan.operation)];
 }
 
-export function requireNativeReopenRoute(plan:NativePermit,input:unknown,at=Date.now()){
+export function requireNativeReopenRoute(plan:NativePermit,input:unknown,
+ live:{observedAt:string;canonical:Immutable;healthy:boolean},at=Date.now()){
  const journal=input as Journal;
  const slot=nativeSlot(plan.operation);
  const operation=slot==='primary'?'promote':'rollback';
+ const target=plan.staged[slot];
  const allowedPredecessors=[nativeIncumbent(plan)];
  if(slot==='fallback'&&plan.fenceEpoch===plan.baseEpoch)allowedPredecessors.push(plan.staged.primary);
+ currentLease(plan,at);
  need(!isClose(plan.operation)&&journal?.status==='ROUTE_VERIFIED'&&journal.releaseId===plan.releaseId&&
   journal.operation===operation&&journal.project===plan.provider.project&&hash64.test(journal.permitSha256)&&
   journal.leaseReference===plan.lease.reference&&journal.leaseExpiresAt===plan.lease.expiresAt&&
   journal.pair?.primary===plan.pair.primary&&journal.pair.fallback===plan.pair.fallback&&
-  journal.deployment===plan.staged[slot].deployment&&journal.databaseEpoch===plan.fenceEpoch&&
+  journal.deployment===target.deployment&&journal.databaseEpoch===plan.fenceEpoch&&
   allowedPredecessors.some(item=>item.deployment===journal.predecessor?.deployment&&item.candidate===journal.predecessor?.candidate)&&
   utc(journal.requestedAt)&&utc(journal.verifiedAt)&&Date.parse(journal.requestedAt)>=Date.parse(plan.lease.startsAt)&&
-  Date.parse(journal.verifiedAt!)>=Date.parse(journal.requestedAt)&&Date.parse(journal.verifiedAt!)<Date.parse(plan.lease.expiresAt)&&
-  Date.parse(journal.verifiedAt!)<=at&&at-Date.parse(journal.verifiedAt!)<=5*60_000,'PRODUCTION_NATIVE_VERIFIED_CANONICAL_ROUTE_REQUIRED');
+  Date.parse(journal.verifiedAt!)>=Date.parse(journal.requestedAt)&&Date.parse(journal.verifiedAt!)<Date.parse(plan.lease.expiresAt),
+ 'PRODUCTION_NATIVE_VERIFIED_CANONICAL_ROUTE_REQUIRED');
+ need(live.healthy&&live.canonical.deployment===target.deployment&&live.canonical.candidate===target.candidate&&
+  utc(live.observedAt)&&Date.parse(live.observedAt)>=Date.parse(journal.verifiedAt!)&&Date.parse(live.observedAt)<=at&&
+  at-Date.parse(live.observedAt)<=5*60_000,'PRODUCTION_NATIVE_FRESH_CANONICAL_READBACK_REQUIRED');
 }
 
 function sameCutoff(a:Cutoff|null,b:Cutoff|null){

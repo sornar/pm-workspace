@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,randomBytes,sign} from 'node:crypto';
+import {mkdtempSync,readFileSync,rmSync,rmdirSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import test from 'node:test';
 import {Client} from 'pg';
+import {captureNativeEditorPacket} from '../scripts/operate-production-native.ts';
 import {applyNativeRelease,readNativePermit,reconcileNativeRelease,requireNativeReopenRoute,type NativeIntent,type NativePermit} from '../server/production-native.ts';
 import {prepareEditorHandoff,verifyEditorReadback} from '../server/production-native-editor.ts';
 import {sha256,stores,type Store} from '../server/production-host.ts';
@@ -9,6 +13,35 @@ import {postgresFixture} from './support/postgres-fixture.ts';
 
 const lanes=['auth','automation','bau','classic','google_groups','limiter','period','scim','team','workspace'];
 const rolesByStore={workspace:'pm_workspace_writer',kpi:'pm_kpi_server',ingress:'pm_cutover_ingress'} as const;
+
+test('an interrupted SQL Editor retry can resume until the new handoff is committed',()=>{
+ const directory=mkdtempSync(join(tmpdir(),'smartkpi-native-retry-'));
+ const intent=join(directory,'native-intent.json');
+ const backup=intent+'.before-retry';
+ const previous=Buffer.from('{"challenge":"previous"}\n');
+ const packet=(character:string)=>({handoff:{schema:'smartkpi.native-sql-editor-handoff.v1' as const,releaseId:'a'.repeat(8),
+  operation:'native-reopen-primary' as const,project:'prj_Fixture',databaseProject:'p'.repeat(20),permitSha256:'a'.repeat(64),
+  permitKeyId:'fixture',challenge:character.repeat(64),createdAt:'2026-12-10T10:00:00.000Z',expiresAt:'2026-12-10T10:05:00.000Z',
+  sqlSha256:sha256('guarded test bytes'),readbackSqlSha256:sha256('read-only test bytes')},
+ sql:'guarded test bytes',readbackSql:'read-only test bytes'});
+ try{
+  writeFileSync(intent,previous);
+  writeFileSync(backup,previous); // The old intent was archived, but the process died before replacing it.
+  const expected=packet('b');
+  const report=captureNativeEditorPacket(directory,'fixture-reopen',intent,expected,true);
+  assert.equal(report.status,'AWAITING_SQL_EDITOR');
+  assert.deepEqual(JSON.parse(readFileSync(intent,'utf8')),expected.handoff);
+  assert.deepEqual(readFileSync(backup),previous);
+  assert.throws(()=>captureNativeEditorPacket(directory,'fixture-reopen',intent,packet('c'),true),/RECOVERY_ATTEMPT_ALREADY_USED/);
+ }finally{
+  for(const character of ['b','c']){
+   const prefix=join(directory,'fixture-reopen-'+character.repeat(24));
+   for(const ending of ['.sql','-readback.sql'])rmSync(prefix+ending,{force:true});
+  }
+  for(const file of [intent,backup])rmSync(file,{force:true});
+  rmdirSync(directory);
+ }
+});
 
 test('a signed subsequent release and SQL Editor handoffs fence, reopen and fall back with exact PostgreSQL writers',async()=>{
  const fixture=await postgresFixture();
@@ -88,11 +121,21 @@ test('a signed subsequent release and SQL Editor handoffs fence, reopen and fall
    predecessor,deployment:staged.primary.deployment,databaseEpoch:1,permitSha256:'3'.repeat(64),
    requestedAt:new Date().toISOString(),verifiedAt:new Date().toISOString(),leaseReference:plan.lease.reference,
    leaseExpiresAt:plan.lease.expiresAt};
-  requireNativeReopenRoute(reopening,journal);
+  const liveRoute={observedAt:new Date().toISOString(),canonical:staged.primary,healthy:true};
+  requireNativeReopenRoute(reopening,journal,liveRoute);
   for(const altered of [{leaseReference:'different-lease'},{databaseEpoch:2},{status:'ROUTED_UNHEALTHY'},
    {predecessor:{...predecessor,candidate:'4'.repeat(40)}}]){
-   assert.throws(()=>requireNativeReopenRoute(reopening,{...journal,...altered}),/VERIFIED_CANONICAL_ROUTE_REQUIRED/);
+   assert.throws(()=>requireNativeReopenRoute(reopening,{...journal,...altered},liveRoute),/VERIFIED_CANONICAL_ROUTE_REQUIRED/);
   }
+  const now=Date.now();
+  const minutesAgo=(minutes:number)=>new Date(now-minutes*60_000).toISOString();
+  const resumed={...reopening,lease:{...plan.lease,startsAt:minutesAgo(10)}};
+  const earlierJournal={...journal,requestedAt:minutesAgo(8),verifiedAt:minutesAgo(7)};
+  requireNativeReopenRoute(resumed,earlierJournal,liveRoute,now);
+  for(const altered of [{observedAt:minutesAgo(6)},{canonical:staged.fallback},{healthy:false}]){
+   assert.throws(()=>requireNativeReopenRoute(resumed,earlierJournal,{...liveRoute,...altered},now),/FRESH_CANONICAL_READBACK_REQUIRED/);
+  }
+  assert.throws(()=>requireNativeReopenRoute(resumed,earlierJournal,liveRoute,Date.parse(resumed.lease.expiresAt)),/LEASE_NOT_CURRENT/);
   await fixture.admin.query('BEGIN');
   try{
    await fixture.admin.query("select pg_advisory_xact_lock(hashtextextended('smartkpi:production-native-release:'||$1,0))",[provider.scopeSha256]);
@@ -218,6 +261,7 @@ test('a signed subsequent release and SQL Editor handoffs fence, reopen and fall
   assert.ok(editorClose);
   assert.equal(editorClose.phase,'closed');
   assert.ok(editorClose.cutoff);
+  assert.equal(await runEditor('native-reopen-primary',4,{lease:pastLease},true),null);
   const editorOpen=await runEditor('native-reopen-primary',4);
   assert.ok(editorOpen);
   assert.equal(editorOpen.activeDeployment,editorPair.primary.deployment);

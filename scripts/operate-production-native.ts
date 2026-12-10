@@ -20,9 +20,9 @@ function verifyStageBindings(plan:NativePermit,bindings:Partial<Record<Slot,Bind
  }
 }
 
-function verifyApprovedRoute(directory:string,plan:NativePermit){
+function verifyApprovedRoute(directory:string,plan:NativePermit,live:Awaited<ReturnType<typeof snapshotProductionRoute>>){
  const operation=nativeSlot(plan.operation)==='primary'?'promote':'rollback';
- requireNativeReopenRoute(plan,json(join(directory,plan.releaseId+'-'+operation+'.json')));
+ requireNativeReopenRoute(plan,json(join(directory,plan.releaseId+'-'+operation+'.json')),live);
 }
 
 function publishWitness(directory:string,stem:string,witness:NativeWitness){
@@ -45,17 +45,23 @@ function packetReport(files:ReturnType<typeof editorPaths>,handoff:EditorHandoff
   challenge:handoff.challenge,expiresAt:handoff.expiresAt};
 }
 
-function capturePacket(directory:string,stem:string,intentPath:string,packet:ReturnType<typeof prepareEditorHandoff>,retry:boolean){
+export function captureNativeEditorPacket(directory:string,stem:string,intentPath:string,packet:ReturnType<typeof prepareEditorHandoff>,retry:boolean){
  const files=editorPaths(directory,stem,packet.handoff);
  const backup=intentPath+'.before-retry';
- if(retry)need(!existsSync(backup),'PRODUCTION_NATIVE_RECOVERY_ATTEMPT_ALREADY_USED');
+ const previous=retry?readFileSync(intentPath):undefined;
+ const hasBackup=retry&&existsSync(backup);
+ if(hasBackup)need(previous&&readFileSync(backup).equals(previous),'PRODUCTION_NATIVE_RECOVERY_ATTEMPT_ALREADY_USED');
  writeFileSync(files.sql,packet.sql,{flag:'wx',flush:true});
  writeFileSync(files.readbackSql,packet.readbackSql,{flag:'wx',flush:true});
  const bytes=JSON.stringify(packet.handoff)+'\n';
- if(retry){
-  writeFileSync(backup,readFileSync(intentPath),{flag:'wx',flush:true});
+ if(previous){
   const temporary=intentPath+'.'+randomBytes(8).toString('hex')+'.tmp';
   writeFileSync(temporary,bytes,{flag:'wx',flush:true});
+  if(!hasBackup){
+   const archived=backup+'.'+randomBytes(8).toString('hex')+'.tmp';
+   writeFileSync(archived,previous,{flag:'wx',flush:true});
+   renameSync(archived,backup);
+  }
   renameSync(temporary,intentPath);
  }else writeFileSync(intentPath,bytes,{flag:'wx',flush:true});
  return packetReport(files,packet.handoff);
@@ -92,12 +98,12 @@ async function run([mode,permitPath,...extra]:string[]){
   }
   assertActiveWindow(directory,plan);
   releaseVerdict(plan,host,candidate,'preflight');
-  if(plan.operation.startsWith('native-reopen-'))verifyApprovedRoute(directory,plan);
   const route=await snapshotProductionRoute(host,plan,expectedNativeCanonical(plan),plan.staged,plan.operation==='native-close-fallback');
   verifyStageBindings(plan,route.bindings);
+  if(plan.operation.startsWith('native-reopen-'))verifyApprovedRoute(directory,plan,route);
   assertActiveWindow(directory,plan);
   const packet=prepareEditorHandoff(authorization,envelope.keyId,randomBytes(32).toString('hex'));
-  return capturePacket(directory,stem,intentPath,packet,mode==='retry');
+  return captureNativeEditorPacket(directory,stem,intentPath,packet,mode==='retry');
  });
 }
 
