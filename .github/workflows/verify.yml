@@ -58,6 +58,16 @@ jobs:
       - id: e2e
         name: Verify E2E
         run: npm run test:e2e
+      - name: Upload failed E2E diagnostics
+        if: failure() && steps.e2e.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-failure-diagnostics-attempt-${{ github.run_attempt }}
+          path: |
+            test-results/**/error-context.md
+            test-results/**/test-failed-*.png
+          if-no-files-found: warn
+          retention-days: 3
       - name: Audit locked runtime dependencies
         run: npm audit --omit=dev --audit-level=high
       - name: Record CI receipt
