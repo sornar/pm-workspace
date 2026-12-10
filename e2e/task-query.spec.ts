@@ -131,5 +131,5 @@ test('mobile advanced filters, saved view and import preview survive disclosure,
  await expect(page).toHaveURL(/\/tasks\?priority=HIGH/);
  await expect(page.getByLabel('Active filters')).toContainText('High');
  const commands=await page.request.get('/api/data');expect(commands.ok()).toBe(true);
- const body=await commands.json();expect(body.data.tasks.some((task:any)=>task.title==='Mobile pending preview')).toBe(false);
+ const body=await commands.json();expect(body.data.tasks.some((task:{title:string})=>task.title==='Mobile pending preview')).toBe(false);
 });
