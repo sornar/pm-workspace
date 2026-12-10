@@ -77,6 +77,7 @@ test('real KPI iframe reads every authorized page beyond 500 hidden-Team rows',a
     await expect(frame.locator('#searchInput')).toBeEnabled();
     await frame.locator('#searchInput').fill(prefix+' VISIBLE 1000');
     await expect(frame.locator('#kpiTableBody')).toContainText(prefix+' VISIBLE 1000');
+    await expect.poll(()=>offsets.slice()).toEqual(expect.arrayContaining([0,500]));
     const returned=(await Promise.all(reads)).flat();
     expect(returned.filter(row=>String(row.name).startsWith(prefix+' VISIBLE '))).toHaveLength(501);
     expect(returned.some(row=>String(row.name).includes(prefix+' HIDDEN '))).toBe(false);

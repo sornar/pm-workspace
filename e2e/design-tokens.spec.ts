@@ -24,8 +24,7 @@ test('Workspace and Smart KPI use one Thai/English font family and progress does
  await page.goto('/kpi');
  const frame=page.frameLocator('iframe[title="Smart KPI"]');
  await expect(frame.locator('#addKpiBtn')).toBeEnabled();
- const kpiFont=await frame.locator('body').evaluate(el=>getComputedStyle(el).fontFamily);
- expect(kpiFont).toBe(workspaceFont);
+ await expect(frame.locator('body')).toHaveCSS('font-family',workspaceFont);
  expect(await frame.locator('body').evaluate(async()=>{await document.fonts.ready;return document.fonts.check('14px "Noto Sans Thai"');})).toBe(true);
 });
 
