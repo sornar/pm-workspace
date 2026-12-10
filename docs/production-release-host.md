@@ -35,7 +35,13 @@ psql -X -qAt --set=release_id=<release-id> --set=operation=<operation> --set=dat
 
 Native operator ใช้ `pm_cutover.register_writer` ผูก cohort หลังมี Stage binding, `pm_cutover.close_generation` เพื่อหยุด admission ของ incumbent, และ `pm_cutover.reopen` หลังยืนยัน canonical route แล้ว ค่า `scope` และ deployment IDs ต้องมาจาก plan ที่ได้รับอนุมัติ การ reopen เพิ่ม epoch หนึ่งขั้นและเปิด writer ของ target ที่ตรงกัน ตรวจ readback หลังแต่ละ transition และหยุดหากผลจาก DB หรือ routing ยังไม่ชัดเจน
 
-เรียก fingerprint ด้วย SHA ที่จะส่งขึ้นจริง ทั้งสองค่าต้องตรงกับ artifact ที่ตรวจ provenance ไว้
+ดาวน์โหลด ZIP ตาม GitHub artifact ID ผ่าน `GET /repos/sornar/pm-workspace/actions/artifacts/<artifact-id>/zip` แบบรักษา binary bytes แล้วใช้ตัวตรวจและ materializer ที่อยู่ใน repository ไฟล์ binding ของ packaging runs แบบเดิมต้องเพิ่ม `toolingRef` ที่อ่านยืนยันจาก GitHub ส่วน workflow Verify ใช้ candidate ref เดียวกัน
+
+```text
+python scripts/materialize-production-artifact.py <verified-provider-zip> <packaging-binding-json> --output <fresh-absolute-directory>
+```
+
+คำสั่งตรวจ archive, inventory, compiled SHA และ bytes หลัง materialize ก่อนคืน `inputSha256` ใช้ผล fingerprint ต่อไปนี้ตรวจค่าเดียวกันกับไฟล์ที่เตรียมส่งจริง
 
 ```text
 node --experimental-strip-types scripts/operate-production-release.ts fingerprint <absolute-output-directory> <exact-sha>
