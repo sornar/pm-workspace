@@ -1,11 +1,11 @@
 # SmartKPI Backlog
 
-อัปเดต 10 ธันวาคม 2026 หลัง Production compatibility migrations ครบ 7 รายการ. ค่า effort เป็นประมาณการสำหรับจัดลำดับ. [Release status](RELEASE_STATUS.md)
+อัปเดต 10 ธันวาคม 2026 หลังตรวจ Production staged pair, credential continuity และ G6 รอบล่าสุด ค่า effort เป็นประมาณการสำหรับจัดลำดับ. [Release status](RELEASE_STATUS.md)
 
 | ลำดับ | งาน | Business value และผลกระทบ | Effort / confidence / risk | Dependency และ acceptance | ทรัพยากร / รุ่นเป้าหมาย |
 | --- | --- | --- | --- | --- | --- |
 | Done | ปิดหลักฐาน acceptance และ security | ยืนยันว่า Admin และ Member ทำงานได้ในขอบเขตทีมก่อนปล่อย release | M / สูง / สูง | Hosted preflight v5 ตรวจ signed G1/G3 evidence ของ `4e5e98e` ผ่านตามขอบเขต observed R3 | ใช้ Preview project เดิมและ Supabase Free / 2.1.0 |
-| P0 | ยืนยัน staged pair และปิด G5 | ลดความเสี่ยงข้อมูลซ้ำหรือคำสั่งสูญหายระหว่าง cutover | M / สูง / สูง | Production อยู่ `compatibility/0`, legacy hold ปิด และ auto-assignment ปิดชั่วคราวใน lease `c9da2510`. เก็บ exact staged runtime bindings และ signed Production evidence ให้ `readyToPromote=true` ก่อน write hold หรือย้าย canonical. Hosted retained-write denial ยังเป็นช่องว่างของขอบเขต R3 | ใช้ provider เดิมและ exact artifacts / 2.1.0 |
+| P0 | ทำ cutover ภายใต้หน้าต่างต่อเนื่อง | ลดความเสี่ยงข้อมูลซ้ำหรือคำสั่งสูญหายระหว่าง cutover | M / สูง / สูง | Exact staged pair และ startup ทั้งหกผ่าน Official preflight รอบต่อเนื่องได้ `readyToPromote=true` ภายใต้สิทธิ์ถึง 23:00 ICT รอ first fence, native reconciliation และ canonical smoke | ใช้ provider เดิมและ exact artifacts / 2.1.0 |
 | P1 | คิวงานจาก Weekly Project Review | ลดขั้นตอนการเปิด Task list และตั้ง filter ซ้ำระหว่างประชุม | S / สูง / ต่ำ | Implemented ใน 2.1.0 candidate เปิด Blocked, Overdue และ In review ด้วย project/team เดิม ผล hosted และ Windows browser ผ่าน รอ release gates | เส้นทาง Task เดิม / 2.1.0 |
 | P1 | เก็บหลักฐาน provider และ smoke อัตโนมัติ | ลดเวลารวบรวมหลักฐาน G5/G6 และลดความคลาดเคลื่อนระหว่าง release | M / กลาง / กลาง | มีช่องทาง read-only ที่ตรวจแผน โควตา alias และ health ได้ จัดเก็บหลักฐานที่ผูกกับ SHA และ deployment โดยคงสิทธิ์ระดับต่ำสุด | ใช้ API/runner เดิม / release ถัดไป |
 | P2 | วัดเวลาเปิด Weekly Project Review และ Task queue | ระบุจุดที่ PM รอนานก่อนเลือกงาน performance | S / กลาง / ต่ำ | วัด response time บนข้อมูลสังเคราะห์ representative และกำหนดเป้าหมายจาก baseline ที่วัดได้ | Local fixture / release ถัดไป |
