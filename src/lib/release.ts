@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['เลือกผู้รับผิดชอบใน Weekly Project Review เพื่อดูยอดและเปิดคิวงานติดปัญหา เกินกำหนด หรือรอตรวจของคนนั้นในโปรเจกต์และทีมที่เลือก'],
+ en:['Filter Weekly Project Review by assignee to see their blocked, overdue, and in-review totals and open the matching task queues.'],
+};
+
+const weeklyQueues:ReleaseNote={
+ version:'2.1.0',
+ date:'2026-12-10',
  th:['เปิดคิวงานติดปัญหา เกินกำหนด และรอตรวจจาก Weekly Project Review โดยใช้โปรเจกต์และทีมที่เลือก'],
  en:['Open blocked, overdue, and in-review task queues directly from the selected project and team in Weekly Project Review'],
 };
@@ -62,5 +69,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,operationalHotfix,platform,...history]
+ releases:[current,weeklyQueues,operationalHotfix,platform,...history]
 };

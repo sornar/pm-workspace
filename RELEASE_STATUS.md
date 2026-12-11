@@ -1,5 +1,11 @@
 # SmartKPI Release Status
 
+## Candidate 2.2.0 · 11 ธันวาคม 2026
+
+ฟีเจอร์ที่เลือกคือกรอง Weekly Project Review ตามผู้รับผิดชอบ โดยใช้ตัวกรอง owner ของ Task list และสิทธิ์ project/team เดิม. รุ่น Production ที่ใช้งานระหว่างเตรียม candidate คือ 2.1.0.
+
+PM ให้ทดสอบรุ่นนี้ในเครื่องและ GitHub CI และให้เตรียม Preview ก่อนรออนุมัติ Production. รอบ 2.2.0 ต้องมีหลักฐานของ candidate และ approval ของตนเอง. ผลการทดสอบของ 2.1.0 ด้านล่างเป็นประวัติของรุ่นนั้น. [Backlog](BACKLOG.md) · [Release gates](docs/release-verification.md)
+
 ## 10 ธันวาคม 2026
 
 **PRODUCTION_VERIFIED · SmartKPI 2.1.0** วันที่ 10 ธันวาคม 2026 Canonical ให้บริการ `4e5e98ec4aa4eff3cc7ebfd07af629380563cee9` จาก `dpl_E8cstXQSXsvfojB7tsWieNtg7vkW` Official live verifier ให้ `releaseReady=true` หลังตรวจหลักฐานที่ลงนาม 34 รายการและ raw Git 638 paths. [Production](https://smartkpi.vercel.app/) · [Candidate commit](https://github.com/sornar/pm-workspace/commit/4e5e98ec4aa4eff3cc7ebfd07af629380563cee9)

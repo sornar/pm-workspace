@@ -14,16 +14,17 @@ async function harness(unsupported=false,brokenKpi=false,hiddenProject=false){
  state.fte.actualEntries=[{id:'actual1',memberId:'alice',taskId:'task1',workDate:'2026-09-14',workType:'PROJECT',entryMode:'DURATION',startTime:'',endTime:'',elapsedHours:null,actualHours:1,note:'PRIVATE actual note',version:1,createdBy:'alice',createdAt:NOW,updatedAt:NOW}];
  state.outcomeLinks=[{id:'link1',targetKind:'project',targetId:'project1',kpiId:1,version:1,createdBy:'pm',createdAt:NOW,updatedAt:NOW}];
  if(hiddenProject)state.access={workspaceRoles:[],teamMemberships:[{id:'membership1',memberId:'alice',teamId:'MASTER_ORDER_ALLOCATION',role:'TEAM_MEMBER',active:true,version:1,createdAt:NOW,updatedAt:NOW,source:'MANUAL'}],projectTeams:[{id:'hidden-scope',projectId:'project1',teamId:'TEAM_B',version:1,createdAt:NOW}],cutover:{mode:'ENFORCED',version:1,updatedAt:NOW,updatedBy:'pm'}};
- let writes=0,aggregateReads=0;
+ let writes=0,aggregateReads=0,kpiReads=0;
  const store=new MemoryStore(state);store.save=async()=>{writes++;};
  const unsupportedStore:StateStore={load:async()=>{aggregateReads++;throw Error('Aggregate fallback forbidden');},save:async()=>{writes++;},bootstrapPage:async memberId=>({actor:state.members.find(row=>row.id===memberId)!,access:{workspaceRoles:[],teamMemberships:[],projectTeams:[]},workstreams:[]})};
  const repo=new Repository(unsupported?unsupportedStore:store),logs:Record<string,unknown>[]=[];
- const kpis=new DemoKpiStore();if(brokenKpi)kpis.get=async()=>{throw Error('password=PRIVATE KPI source');};
+ const kpis=new DemoKpiStore(),readKpis=kpis.get.bind(kpis);
+ kpis.get=async ids=>{kpiReads++;if(brokenKpi)throw Error('password=PRIVATE KPI source');return readKpis(ids);};
  const cfg={mode:'google' as const,origin:'http://127.0.0.1',secret:'test-secret-longer-than-thirty-two-characters',googleClientId:'test'};
  const handler=createApiHandler(cfg,repo,undefined,kpis,undefined,{log:entry=>logs.push(entry)});
  const server=createServer((req,res)=>void handler(req,res));await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));cfg.origin=`http://127.0.0.1:${(server.address() as AddressInfo).port}`;
  const session=issueSession(state.members[hiddenProject?1:0],cfg.secret);
- return {repo,state,logs,counts:()=>({writes,aggregateReads}),get:(path:string,authorized=true)=>fetch(cfg.origin+path,{headers:authorized?{Cookie:'pm_session='+session.token}:{}}),close:()=>new Promise<void>(resolve=>{server.closeAllConnections();server.close(()=>resolve());})};
+ return {repo,state,logs,counts:()=>({writes,aggregateReads,kpiReads}),get:(path:string,authorized=true)=>fetch(cfg.origin+path,{headers:authorized?{Cookie:'pm_session='+session.token}:{}}),close:()=>new Promise<void>(resolve=>{server.closeAllConnections();server.close(()=>resolve());})};
 }
 const path='/api/project-review?project=project1&weekStart=2026-09-14';
 
@@ -41,6 +42,25 @@ test('project review API rejects unauthenticated, invalid/duplicate queries and 
   for(const query of ['project=project1&weekStart=2026-09-15','project=project1&weekStart=2026-09-14&private=SECRET','project=project1&project=project2&weekStart=2026-09-14'])assert.equal((await h.get('/api/project-review?'+query)).status,400);
   const missing=await h.get('/api/project-review?project=HIDDEN_ID&weekStart=2026-09-14');assert.equal(missing.status,404);assert.ok(!(await missing.text()).includes('HIDDEN_ID'));
   assert.equal(h.counts().writes,0);assert.ok(!JSON.stringify(h.logs).includes('SECRET'));
+ }finally{await h.close();}
+});
+
+test('project review API accepts the Task list owner key and declines unavailable assignees before optional reads',async()=>{
+ const h=await harness();try{
+  const selected=await h.get(path+'&owner=alice');assert.equal(selected.status,200);
+  const page=await selected.json();
+  assert.deepEqual(page.query,{projectId:'project1',weekStart:'2026-09-14',ownerId:'alice'});
+  assert.deepEqual(page.ownerOptions,[{id:'alice',name:'alice'}]);
+  assert.equal(page.facts.blocked,1);assert.equal(page.weeklyHours.actualHours,1);
+  assert.equal(h.counts().kpiReads,1);
+  for(const suffix of ['&owner=%20alice','&owner=alice&owner=bob'])assert.equal((await h.get(path+suffix)).status,400);
+  let unavailable:unknown;
+  for(const id of ['bob','UnknownAssignee']){
+   const response=await h.get(path+'&owner='+id);assert.equal(response.status,403);
+   const failure=await response.json();assert.equal(failure.error.code,'FORBIDDEN');assert.ok(!JSON.stringify(failure).includes(id));
+   if(unavailable)assert.deepEqual(failure,unavailable);else unavailable=failure;
+  }
+  assert.deepEqual(h.counts(),{writes:0,aggregateReads:0,kpiReads:1});
  }finally{await h.close();}
 });
 

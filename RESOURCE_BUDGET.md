@@ -1,5 +1,11 @@
 # SmartKPI Resource Budget
 
+## Candidate 2.2.0 · 11 ธันวาคม 2026
+
+ใช้ GitHub Actions บน standard Linux runner สำหรับ Primary และ compatible Fallback. ฟีเจอร์ใช้ Task read path และฟิลด์เจ้าของงานเดิม. การทดสอบข้อมูลสังเคราะห์ใช้เครื่อง Windows และ CI ตามขอบเขตของ PM.
+
+เครื่องมือ OpenAI ยืนยัน benefit ที่ผูกไว้ USD 100 ต่อเดือน ถึง 26 ธ.ค. 2026 เวลา 22:45 ICT. ค่านี้เป็นวงเงินสิทธิ์ ส่วนยอดเครดิตคงเหลือและ model eligibility สำหรับงานรอบนี้ยังไม่ยืนยัน จึงใช้ Codex และเครื่องมือ deterministic โดยไม่เรียก ARSA API. หลักฐาน G6 สำหรับการ promote จะต้องอ่านจาก provider อีกครั้งภายในหน้าต่าง release.
+
 ## 10 ธันวาคม 2026
 
 ผลอ่าน dashboards เวลา 21:27–21:30 ICT หลัง stage ทั้งสอง Vercel deployments ของ candidate `4e5e98ec4aa4eff3cc7ebfd07af629380563cee9` ค่าใช้จ่ายเพิ่มที่ตรวจพบรวม **USD 0** หลักฐาน G6 นี้ใช้ได้ถึง **23:00 ICT** วันที่ 10 ธันวาคม 2026. [Hosted CI run](https://github.com/sornar/pm-workspace/actions/runs/48483862108) · [Release status](RELEASE_STATUS.md)

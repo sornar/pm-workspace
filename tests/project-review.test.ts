@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {actorScope} from '../src/domain/access.ts';
 import {projectReview,normalizeProjectReviewQuery} from '../src/domain/project-review.ts';
 import {projectReviewExportRows} from '../src/domain/project-review-export.ts';
+import {normalizeTaskQuery,queryTasks} from '../src/domain/task-query.ts';
+import {getWorkstreams} from '../src/domain/workstreams.ts';
+import {DomainError} from '../src/domain/validation.ts';
 import type {State} from '../src/domain/model.ts';
 import type {GovernanceRecord} from '../src/domain/governance.ts';
-import {fixture,task,NOW} from './fixtures.ts';
+import {fixture,member,task,NOW} from './fixtures.ts';
 
 const checked=new Date('2026-10-04T17:30:00.000Z'),week='2026-09-14';
 function reviewFixture():State {
@@ -62,6 +65,47 @@ test('cross-Team Member projection hides unreadable Task/member IDs and cannot d
  assert.equal(projectReview(state,scope(state,'alice'),{projectId:'project1',weekStart:week},checked).items.find(i=>i.sourceKind==='GOVERNANCE')?.canAct,false,'cross-Team project management remains restricted');
 });
 
+test('task facts, queues and exports use the selected assignee without changing project context',()=>{
+ const state=scopedFixture(),actor=state.members.find(member=>member.id==='alice')!,actorScope=scope(state,actor.id);
+ const historical={...member('charlie'),active:false,name:actor.name};
+ state.members.push(historical);
+ state.access!.teamMemberships.push({...state.access!.teamMemberships[0],id:'charlie-team',memberId:historical.id});
+ state.tasks.push(task('other-review',historical.id,{projectId:'project1',workstream:'ws-teamA',status:'IN_REVIEW'}),
+  task('other-done',historical.id,{projectId:'project1',workstream:'ws-teamA',status:'DONE'}));
+ const selection={projectId:'project1',teamId:'teamA',weekStart:week};
+ const all=projectReview(state,actorScope,selection,checked);
+ assert.deepEqual(all.ownerOptions,[{id:'alice',name:'alice'},{id:'charlie',name:'alice'}]);
+ assert.equal(all.facts.total,4);
+ for(const ownerId of ['alice',historical.id]){
+  const page=projectReview(state,actorScope,{...selection,ownerId},checked);
+  assert.deepEqual(page.ownerOptions,all.ownerOptions);
+  assert.deepEqual(page.weeklyHours,all.weeklyHours);
+  assert.equal(page.weekStart,week);
+  assert.deepEqual(page.items.filter(row=>row.sourceKind==='GOVERNANCE'),all.items.filter(row=>row.sourceKind==='GOVERNANCE'));
+  assert.equal(page.facts.total,2);
+  assert.equal(page.facts.done,ownerId===historical.id?1:0);
+  assert.deepEqual(page.items.filter(row=>row.sourceKind==='TASK').map(row=>row.sourceId),[ownerId==='alice'?'blocked':'other-review']);
+  for(const [metric,filter] of [['blocked','status=BLOCKED'],['overdue','queue=overdue'],['review','status=IN_REVIEW']] as const){
+   const params=new URLSearchParams(filter);
+   params.set('project',selection.projectId);params.set('team',selection.teamId);params.set('owner',ownerId);
+   assert.equal(page.facts[metric],queryTasks(state,getWorkstreams(state),actor,normalizeTaskQuery(params),checked,actorScope).total);
+  }
+  const summary=projectReviewExportRows(page,'en')[0];
+  assert.equal(summary.owner,'alice');assert.equal(summary.taskTotal,2);
+ }
+});
+
+test('assignee choices never reveal an unreadable owner even on a readable task',()=>{
+ const state=scopedFixture(),selection={projectId:'project1',teamId:'teamA',weekStart:week};
+ const actor=scope(state,'alice');
+ state.tasks.push(task('owner-redacted','bob',{projectId:'project1',workstream:'ws-teamA',status:'BLOCKED'}));
+ const page=projectReview(state,actor,selection,checked);
+ assert.deepEqual(page.ownerOptions,[{id:'alice',name:'alice'}]);
+ assert.equal(page.items.find(row=>row.sourceId==='owner-redacted')?.ownerId,undefined);
+ for(const ownerId of ['bob','unknown'])assert.throws(()=>projectReview(state,actor,{...selection,ownerId},checked),
+  {status:403,message:'FORBIDDEN: Assignee unavailable for this review.'});
+});
+
 test('submitted ProjectPlan is separate from FTE allocation request and respects planning visibility',()=>{
  const state=scopedFixture();
  state.current!.push({id:'planning1',kind:'planning',entityId:'plan1',body:{document:{kind:'plan',id:'plan1',projectId:'project1',teamId:'teamA',workstream:'ws-teamA',title:'Submitted project plan',status:'SUBMITTED',createdBy:'pm',ownerId:'alice',createdAt:NOW,updatedAt:NOW,version:1}}});
@@ -90,9 +134,13 @@ test('query requires a real Monday and readable project/Team without leaking hid
  assert.throws(()=>normalizeProjectReviewQuery(new URLSearchParams('project=project1&weekStart=2026-02-30')),/VALIDATION/);
  assert.throws(()=>normalizeProjectReviewQuery(new URLSearchParams('project=project1&weekStart=2026-09-14&private=secret')),/VALIDATION/);
  assert.throws(()=>normalizeProjectReviewQuery(new URLSearchParams('project=project1&project=project2&weekStart=2026-09-14')),/VALIDATION/);
+ assert.throws(()=>normalizeProjectReviewQuery(new URLSearchParams('project=project1&weekStart=2026-09-14&owner=alice&owner=bob')),/VALIDATION/);
+ assert.throws(()=>normalizeProjectReviewQuery(new URLSearchParams('project=project1&weekStart=2026-09-14&owner=%20alice')),/VALIDATION/);
+ assert.deepEqual(normalizeProjectReviewQuery(new URLSearchParams('project=project1&weekStart=2026-09-14&team=teamA&owner=alice')),
+  {projectId:'project1',weekStart:week,teamId:'teamA',ownerId:'alice'});
  const state=scopedFixture();state.access!.projectTeams=state.access!.projectTeams.filter(r=>r.teamId==='teamB');
- assert.throws(()=>projectReview(state,scope(state,'alice'),{projectId:'project1',weekStart:week},checked),(error:any)=>error.status===404&&!error.message.includes('project1'));
- assert.throws(()=>projectReview(state,scope(state,'alice'),{projectId:'project1',weekStart:week,teamId:'teamB'},checked),(error:any)=>[403,404].includes(error.status)&&!error.message.includes('teamB'));
+ assert.throws(()=>projectReview(state,scope(state,'alice'),{projectId:'project1',weekStart:week},checked),error=>error instanceof DomainError&&error.status===404&&!error.message.includes('project1'));
+ assert.throws(()=>projectReview(state,scope(state,'alice'),{projectId:'project1',weekStart:week,teamId:'teamB'},checked),error=>error instanceof DomainError&&[403,404].includes(error.status)&&!error.message.includes('teamB'));
 });
 
 test('archived/no-task projects and year-boundary weeks preserve facts without inventing capacity',()=>{
@@ -104,8 +152,9 @@ test('archived/no-task projects and year-boundary weeks preserve facts without i
 
 test('download rows whitelist permitted facts and use distinct latest-state/FTE windows in both languages',()=>{
  const state=scopedFixture(),page=projectReview(state,scope(state,'alice'),{projectId:'project1',weekStart:week},checked);
+ const withPrivateNotes={...page,privateNotes:'PRIVATE injected'};
  for(const language of ['th','en'] as const){
-  const rows=projectReviewExportRows({...page,privateNotes:'PRIVATE injected'} as any,language),serialized=JSON.stringify(rows);
+  const rows=projectReviewExportRows(withPrivateNotes,language),serialized=JSON.stringify(rows);
   assert.ok(serialized.includes(week));assert.ok(serialized.includes(checked.toISOString()));assert.ok(!serialized.includes('PRIVATE'));assert.ok(!serialized.includes('HIDDEN_TASK_ID'));assert.ok(!serialized.includes('bob'));
   assert.ok(serialized.includes(language==='th'?'ข้อมูลล่าสุด':'Latest state'));
  }

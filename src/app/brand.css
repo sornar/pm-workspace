@@ -171,8 +171,9 @@ html.dark{--bg:#091725;--surface:#112638;--surface-soft:#183247;--text:#e9f3f8;-
 
 /* Latest-state project review, with a distinct selected FTE week. */
 .project-review-workspace,.project-review-report{display:grid;gap:20px;min-width:0}
-.project-review-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding:20px}
+.project-review-controls{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding:20px}
 .project-review-controls select,.project-review-controls input{min-width:0;width:100%}
+.project-review-owner-select{min-height:44px}
 .project-review-actions{grid-column:1/-1;display:flex;gap:10px;flex-wrap:wrap}
 .project-review-summary,.project-review-hours,.project-review-outcomes{padding:24px;min-width:0}
 .project-review-summary h2,.project-review-item h4{margin:0 0 12px;overflow-wrap:anywhere}
@@ -188,6 +189,7 @@ html.dark{--bg:#091725;--surface:#112638;--surface-soft:#183247;--text:#e9f3f8;-
 .project-review-item>div{min-width:0}.project-review-item ul{padding-left:20px}.project-review-item dl{display:flex;gap:12px 24px;flex-wrap:wrap}
 .project-review-item footer{display:flex;gap:10px;align-items:center;flex-wrap:wrap;flex-shrink:0}
 .project-review-entry{justify-self:start}
+@media(max-width:1050px){.project-review-controls{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:767px){.project-review-controls{grid-template-columns:1fr;padding:16px}.project-review-windows,.project-review-sources>dl{grid-template-columns:1fr}.project-review-summary,.project-review-hours,.project-review-outcomes,.project-review-sources{padding:18px}.project-review-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}.project-review-item{flex-direction:column;padding:18px}.project-review-actions .button{min-height:44px;flex:1;white-space:normal}.project-review-item footer{flex-shrink:1}.project-review-summary h2{font-size:20px}}
 @media(max-width:767px){.project-review-metrics dt,.project-review-metric-link{min-height:44px}}
 @media print{

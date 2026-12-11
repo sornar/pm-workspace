@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {chromium,expect as baseExpect,type Page,type Browser} from '@playwright/test';
+import {chromium,expect as baseExpect,type Page} from '@playwright/test';
 import {postgresBrowserHarness} from './support/postgres-browser-harness.ts';
 import type {ProjectReviewPage} from '../src/domain/project-review.ts';
+import type {TaskQueryPage} from '../src/domain/task-query.ts';
 
 const expect=baseExpect.configure({timeout:15000});
 const A='MASTER_ORDER_ALLOCATION',B='DEMAND_SUPPLY';
@@ -25,12 +26,14 @@ function csvRows(text:string){
 test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sessions only',{timeout:360000},async t=>{
  await mkdir(artifacts,{recursive:true});
  const harness=await postgresBrowserHarness(),startedAt=Date.now();
- let browser:Browser|undefined;
- t.after(async()=>{try{await browser?.close();}finally{await harness.close();}});
- browser=await chromium.launch({headless:true,executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE});
+ const browser=await chromium.launch({headless:true,executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE}).catch(async (error:unknown)=>{
+  await harness.close();
+  throw error;
+ });
+ t.after(async()=>{try{await browser.close();}finally{await harness.close();}});
  const pageErrors:string[]=[],externalHosts=new Set<string>(),checks:string[]=[],pages:Page[]=[];
  async function actor(id:string){
- const context=await browser!.newContext({viewport:{width:1440,height:1000},acceptDownloads:true});
+ const context=await browser.newContext({viewport:{width:1440,height:1000},acceptDownloads:true});
  await context.addInitScript(()=>localStorage.setItem('pm-language','en'));
  await context.route('**/*',async route=>{
   const url=new URL(route.request().url());
@@ -106,6 +109,58 @@ test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sess
    await select(admin,'Team','');
    checks.push('Team filter; prior week and empty week; latest task facts retained');
   });
+  await t.test('Owner choices and task queues preserve the actual Team A and Team B boundaries',async()=>{
+   const scenarios=[{page:alice,team:A,owner:'alice',other:'bob',count:5},
+    {page:await actor('bob'),team:B,owner:'bob',other:'alice',count:1}];
+   for(const scenario of scenarios){
+    const {page,team,owner,other,count}=scenario;
+    const unfiltered=await select(page,'Team',team);
+    assert.deepEqual(unfiltered.ownerOptions.map(option=>option.id),[owner]);
+    const choice=page.getByRole('combobox',{name:'Owner',exact:true});
+    await expect(choice.locator(`option[value="${other}"]`)).toHaveCount(0);
+    await choice.selectOption(owner);
+    await expect(page).toHaveURL(url=>url.searchParams.get('owner')===owner);
+    const filtered=await dto(page);
+    assert.equal(filtered.query.ownerId,owner);
+    assert.equal(filtered.facts.total,count);
+    assert.deepEqual(filtered.weeklyHours,unfiltered.weeklyHours);
+    for(const [label,key,value,total] of [
+     ['Blocked tasks','status','BLOCKED',filtered.facts.blocked],
+     ['Overdue tasks','queue','overdue',filtered.facts.overdue],
+     ['Tasks in review','status','IN_REVIEW',filtered.facts.review],
+    ] as const){
+     const filters=new URLSearchParams({project:'cross',team,owner,[key]:value});
+     const link=page.getByRole('link',{name:label,exact:true});
+     if(total){
+      await expect(link).toBeVisible();
+      assert.deepEqual(Object.fromEntries(new URL((await link.getAttribute('href'))!,page.url()).searchParams),Object.fromEntries(filters));
+     }else await expect(link).toHaveCount(0);
+     const response=await page.request.get(harness.origin+'/api/tasks?'+filters);
+     assert.equal(response.status(),200);
+     const queue=await response.json() as TaskQueryPage;
+     assert.equal(queue.total,total);
+     assert.ok(queue.items.every(task=>task.ownerId===owner));
+    }
+    await choice.selectOption('');
+    await expect(page).toHaveURL(url=>!url.searchParams.has('owner'));
+    assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams),{project:'cross',team,weekStart:'2026-09-14'});
+    assert.deepEqual((await dto(page)).facts,unfiltered.facts);
+   }
+   const deniedUrl=harness.origin+'/project-review?'+new URLSearchParams({project:'cross',team:A,weekStart:'2026-09-14',owner:'bob'});
+   await alice.goto(deniedUrl);
+   const denied=await alice.request.get(deniedUrl.replace('/project-review?','/api/project-review?'));
+   assert.equal(denied.status(),403);
+   assert.doesNotMatch(await denied.text(),/bob|HIDDEN|ownerOptions/);
+   await expect(alice.getByRole('alert')).toBeVisible();
+   await expect(alice.getByRole('button',{name:'Download review CSV',exact:true})).toBeDisabled();
+   const deniedChoice=alice.getByRole('combobox',{name:'Owner',exact:true});
+   await expect(deniedChoice.getByRole('option',{name:'Owner unavailable in this scope',exact:true})).toHaveCount(1);
+   await deniedChoice.selectOption('');
+   await expect(alice).toHaveURL(url=>!url.searchParams.has('owner'));
+   assert.equal((await dto(alice)).facts.total,5);
+   await alice.goto(harness.origin+'/project-review?project=cross&weekStart=2026-09-14');await dto(alice);
+   checks.push('Owner-scoped queue totals and exact links for both teams; hidden owner denied and clear retains scope');
+  });
   await t.test('Empty and archived projects remain readable; archived actions are read only',async()=>{
    let data=await select(admin,'Project','empty');assert.equal(data.facts.total,0);assert.equal(data.items.length,0);
    await expect(admin.getByText('No items need attention',{exact:true})).toBeVisible();
@@ -177,7 +232,7 @@ test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sess
   assert.ok(harness.metrics.reviewPmQueries>0);assert.ok(harness.metrics.reviewFteQueries>0);assert.ok(harness.metrics.kpiReads>0);
   assert.equal(harness.metrics.aggregateRequests,0,'Weekly Review must not fetch /api/data');
   assert.equal(harness.metrics.browserMutations,0,'No business mutations from browser/CSV/print');
-  harness.assertEnvironmentIsolated();assert.deepEqual(pageErrors,[]);assert.equal(checks.length,7,'Every browser subtest must pass before evidence is marked complete');
+  harness.assertEnvironmentIsolated();assert.deepEqual(pageErrors,[]);assert.equal(checks.length,8,'Every browser subtest must pass before evidence is marked complete');
   await writeFile(join(artifacts,'evidence.json'),JSON.stringify({checkedAt:new Date().toISOString(),database:'Actual isolated local PostgreSQL',identity:'Signed simulated sessions; synthetic fixtures only; no Google login',frontend:'Existing production Next build served from env-free test runtime',checks,metrics:harness.metrics,pageErrors,externalRequestsBlocked:[...externalHosts],productionRequests:0,connectorEnvironmentAbsent:true},null,2));
   console.log(JSON.stringify({browserArtifacts:artifacts,checks:checks.length,metrics:harness.metrics}));
  }catch(error){
