@@ -1,6 +1,6 @@
 # SmartKPI Changelog
 
-## 2.3.0 — Candidate
+## 2.3.0 — 11 ธันวาคม 2026
 
 [ขอบเขตและการตรวจ](docs/releases/2.3.0.md)
 

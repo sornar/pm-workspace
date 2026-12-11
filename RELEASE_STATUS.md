@@ -1,8 +1,10 @@
 # SmartKPI Release Status
 
-## 11 ธันวาคม 2026 · Candidate 2.3.0
+## 11 ธันวาคม 2026 · Production verified 2.3.0
 
-Weekly Project Review เปิดคิวงานที่ยังไม่มีกำหนดส่งตามโปรเจกต์ ทีม และผู้รับผิดชอบที่เลือก Task list ใช้เงื่อนไขเดียวกันกับยอดในรายงาน Production ตรวจที่ 2.2.0 และจะสลับเมื่อ G1–G6 พร้อมกับสิทธิ์สำหรับรอบ 2.3.0 [ขอบเขตและการตรวจ](docs/releases/2.3.0.md)
+โดเมนหลักให้บริการ `dd0b65b775cdc3f70dcbaa03b5186bf02cbf0da9` จาก `dpl_Eae1mZ8t19vaGGKjuSwM9TEwFGBP` ที่ Singapore Weekly Project Review เปิดคิวงานที่ยังไม่มีกำหนดส่งด้วย project, team และ owner เดียวกับ Task list [Production](https://smartkpi.vercel.app/) · [รายละเอียด release](docs/releases/2.3.0.md)
+
+Official preflight ผ่าน 33/33 และ release host ยืนยัน `PRODUCTION_RELEASE_VERIFIED` SQL readback เวลา 22:39:44 น. ยืนยัน `open/3` และ Primary writer สามบัญชี Vercel ยืนยันคืน Auto-assign เป็น ON เวลา 22:47:02 น. ICT Fallback 2.2.0 เก็บ 14 วันตามที่ PM อนุมัติ Official enforce ตรวจซ้ำได้ 36/36 ฟีเจอร์ลำดับถัดไปคือเพิ่มยอดคิวนี้ใน Weekly Project Review CSV [Backlog](BACKLOG.md) [Main CI](https://github.com/sornar/pm-workspace/actions/runs/48817892796)
 
 ## 11 ธันวาคม 2026 · Production verified 2.2.0
 
