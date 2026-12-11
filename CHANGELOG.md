@@ -1,5 +1,12 @@
 # SmartKPI Changelog
 
+## 2.2.0 — 11 ธันวาคม 2026
+
+[ผลตรวจ Production และ rollback](docs/releases/2.2.0.md)
+
+- ใน Weekly Project Review เลือกผู้รับผิดชอบเพื่อดูยอด Blocked, Overdue และ In review ของคนนั้น และเปิด Task list ด้วยตัวกรองเดียวกัน
+- ล้างตัวกรองผู้รับผิดชอบเพื่อกลับไปดูทั้งโปรเจกต์หรือทีม โดยคงสัปดาห์ FTE ที่เลือกไว้
+
 ## 2.1.0 — 10 ธันวาคม 2026
 
 - Weekly Project Review เปิดคิว Blocked, Overdue และ In review ของโปรเจกต์และทีมที่กำลังทบทวนได้จากตัวเลขสรุป รองรับ TH/EN และ keyboard

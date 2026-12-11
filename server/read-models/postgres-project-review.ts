@@ -2,7 +2,7 @@ import type {ActorScope,AccessState} from '../../src/domain/access.ts';
 import {actorScope as freshScope} from '../../src/domain/access.ts';
 import type {CurrentRecord,Member,Project,State,Task} from '../../src/domain/model.ts';
 import {emptyFteState,type FteState} from '../../src/domain/fte-model.ts';
-import {normalizeProjectReviewQuery,projectReview,type ProjectReviewPage,type ProjectReviewQuery} from '../../src/domain/project-review.ts';
+import {normalizeProjectReviewSelection,projectReview,projectReviewSelection,type ProjectReviewPage,type ProjectReviewQuery} from '../../src/domain/project-review.ts';
 import {fail} from '../../src/domain/validation.ts';
 import type {ProjectReviewReadRepository,ProjectReviewSourceReaders} from './types.ts';
 
@@ -142,14 +142,14 @@ export class PostgresProjectReviewReadRepository implements ProjectReviewReadRep
  private db:ProjectReviewQueryConnection;private workspaceScope:string;private now:Date;private readers:ProjectReviewSourceReaders;
  constructor(db:ProjectReviewQueryConnection,workspaceScope:string,now=new Date(),readers:ProjectReviewSourceReaders={}){this.db=db;this.workspaceScope=workspaceScope;this.now=now;this.readers=readers;}
  async queryProjectReview(scope:ActorScope,query:ProjectReviewQuery):Promise<ProjectReviewPage>{
-  const normalized=normalizeProjectReviewQuery(new URLSearchParams({project:query.projectId,weekStart:query.weekStart,...(query.teamId?{team:query.teamId}:{})}));
+  const normalized=normalizeProjectReviewSelection(query);
   const result=await this.db.query(PM_SQL,[this.workspaceScope,scope.memberId,normalized.projectId,normalized.teamId??'']);
   const projection=result.rows[0]?.projection as Projection|undefined;if(!projection)fail('STATE_DATA','Project review projection is unavailable.',503);
   const state=stateFromProjection(projection),actor=state.members.find(member=>member.id===scope.memberId&&member.active);
   if(!actor)fail('FORBIDDEN','Member access is not active.',403);
   const current=freshScope(state.access,actor);
-  // Validate project AND requested Team before reading either optional source.
-  projectReview(state,current,normalized,this.now,{fteAvailable:false});
+  // Validate the requested project, Team and assignee before reading either optional source.
+  projectReviewSelection(state,current,normalized);
   let fteAvailable=this.readers.fteAvailable!==false;
   if(fteAvailable)try{
    const result=await (this.db.optionalQuery?.bind(this.db)??this.db.query.bind(this.db))(FTE_SQL,[this.workspaceScope,state.tasks.map(task=>task.id),normalized.weekStart,[...current.visibleTeamIds],current.memberId,projection.mode==='ENFORCED',current.workspaceRole==='WORKSPACE_ADMIN']);

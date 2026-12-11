@@ -1,5 +1,26 @@
 # SmartKPI Resource Budget
 
+## 11 ธันวาคม 2026 · หลังยืนยัน Production 2.2.0
+
+อ่านยอดระดับบัญชีเวลา 18:31 น. เวลาไทย หลังคืน Auto-assign เปรียบเทียบกับยอดหลัง Stage เวลา 17:44 น. ไม่มีการเปลี่ยนแผนหรือเปิดบริการที่มีค่าใช้จ่ายในรอบนี้ [Release 2.2.0](docs/releases/2.2.0.md)
+
+| ผู้ให้บริการ | หลัง Stage | หลัง release | โควตาและค่าใช้จ่ายที่ตรวจได้ |
+| --- | --- | --- | --- |
+| GitHub Free | 697 Linux นาที, storage 5.38 GB-hours | 697 นาที, 5.50 GB-hours | Actions compute USD 4.18 ก่อนหักสิทธิ์ USD 12 ยอดเรียกเก็บ compute และ storage เป็น USD 0 วันที่ 11 ยังเป็นยอดระหว่างวัน [GitHub Actions usage](https://github.com/settings/billing/usage?group=2&period=3&query=product%3Aactions) |
+| Vercel Hobby | Active CPU 590 วินาที, Fast Data Transfer 174.58 MB | 593 วินาที, 175.01 MB | CPU รวม 14,400 วินาที, memory 0.34/360 GB-hours, ประมาณ 3,300/1,000,000 invocations หน้า usage เป็นยอดย้อนหลัง 30 วัน แสดงเฉพาะการใช้งาน [Vercel Usage](https://vercel.com/sornar-s-projects/~/usage) |
+| Supabase Free | Database 0.066 GB, uncached egress 0.015 GB, 13 MAU | ค่าเดียวกับหลัง Stage | ฐานข้อมูล 0.5 GB, egress 5 GB, Auth 50,000 MAU ทุกค่าที่ตรวจอยู่ภายในโควตา แผน Free ปิดการเรียกเก็บ overage สรุปอาจช้าถึง 1 ชั่วโมง และ MAU 24 ชั่วโมง [Supabase Usage](https://supabase.com/dashboard/org/rgflxjgzqoeiyawcmjex/usage) |
+| ARSA API | 1 คำขอ, 336 tokens | รวม 1 คำขอ, 336 tokens | ค่า API ประเมิน USD 0.0001172 จากเครดิตโปรโมชั่น ยอดก่อนรัน USD 89.78 หมดอายุ 26 ธ.ค. 2026 เวลา 22:45 น. |
+
+ตัวชี้วัดที่ตรวจได้อยู่ในระดับ GREEN การทดสอบฟีเจอร์ใช้ Windows และ GitHub CI การ promote ใช้แพ็กเกจที่สร้างไว้แล้วทั้งสองรุ่น
+
+## ประวัติก่อน release 2.2.0 · 11 ธันวาคม 2026
+
+ใช้ GitHub Actions บน standard Linux runner สำหรับ Primary และ compatible Fallback. ฟีเจอร์ใช้ Task read path และฟิลด์เจ้าของงานเดิม. การทดสอบข้อมูลสังเคราะห์ใช้เครื่อง Windows และ CI ตามขอบเขตของ PM.
+
+เครื่องมือ OpenAI ยืนยัน benefit ที่ผูกไว้ USD 100 ต่อเดือน ถึง 26 ธ.ค. 2026 เวลา 22:45 ICT. หน้า Credit Grants เวลา 12:54 ICT แสดงเครดิตโปรโมชั่นคงเหลือ USD 89.78. การตรวจข้อกำหนดด้วย ARSA API ใช้ GPT-6 Luna ผ่าน Responses API ขององค์กรที่ได้รับเครดิต 1 คำขอ ใช้ input 127 และ output 209 tokens มูลค่าประมาณ USD 0.0001172 จากเครดิตโปรโมชั่น. หลักฐาน G6 สำหรับการ promote จะต้องอ่านจาก provider อีกครั้งภายในหน้าต่าง release.
+
+เวลา 12:54 ICT GitHub Free แสดง Actions Linux 430 นาที ยอด gross USD 2.58 จาก USD 12 ที่รวมไว้ เรียกเก็บ USD 0. Vercel Hobby ใช้ Active CPU 9 นาที 41 วินาที และประมาณ 3,300 invocations. Supabase Free ใช้ฐานข้อมูล 0.066/0.5 GB, egress 0.015/5 GB และ Auth 13/50,000 MAU.
+
 ## 10 ธันวาคม 2026
 
 ผลอ่าน dashboards เวลา 21:27–21:30 ICT หลัง stage ทั้งสอง Vercel deployments ของ candidate `4e5e98ec4aa4eff3cc7ebfd07af629380563cee9` ค่าใช้จ่ายเพิ่มที่ตรวจพบรวม **USD 0** หลักฐาน G6 นี้ใช้ได้ถึง **23:00 ICT** วันที่ 10 ธันวาคม 2026. [Hosted CI run](https://github.com/sornar/pm-workspace/actions/runs/48483862108) · [Release status](RELEASE_STATUS.md)
