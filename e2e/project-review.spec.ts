@@ -1,9 +1,17 @@
-import {test,expect,type Page} from '@playwright/test';
+import {test,expect,type Locator,type Page} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import {readFile} from 'node:fs/promises';
 import type {ProjectReviewPage} from '../src/domain/project-review';
 
 const week='2026-09-14';
+
+async function expectTouchTarget(control:Locator) {
+ await expect.poll(()=>control.evaluateAll(elements=>{
+  if(elements.length!==1)return 0;
+  const element=elements[0];
+  return getComputedStyle(element).visibility==='visible'?element.getBoundingClientRect().height:0;
+ }),{timeout:5_000}).toBeGreaterThanOrEqual(44);
+}
 function reviewPage(id='fixture-project',partial=false):ProjectReviewPage {
  const checkedAt='2026-10-04T10:00:00.000Z';
  return {query:{projectId:id,weekStart:week},project:{id,title:'Fixture project '+id,archived:false,ownerId:'demo_pm',ownerName:'Pakkad · Demo PM'},weekStart:week,latestStateCheckedAt:checkedAt,
@@ -45,7 +53,7 @@ test('weekly review opens task queues with the review project and team filters',
  await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
  const overdue=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์'}).getByRole('link',{name:'เกินกำหนด',exact:true});
  await expect(overdue).toBeVisible();
- expect((await overdue.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+ await expectTouchTarget(overdue);
  await overdue.focus();
  const filteredRead=page.waitForRequest(request=>{
   const url=new URL(request.url());
@@ -94,7 +102,7 @@ test('owner scope follows all three queues and can be cleared with a Thai keyboa
  const thai=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์',exact:true});
  const thaiOwner=thai.getByRole('combobox',{name:'ผู้รับผิดชอบ',exact:true});
  await expect(thaiOwner.getByRole('option',{name:'ผู้รับผิดชอบทั้งหมด',exact:true})).toHaveCount(1);
- expect((await thaiOwner.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+ await expectTouchTarget(thaiOwner);
  const accessibility=await new AxeBuilder({page}).include('.project-review-owner-select').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
  expect(accessibility.violations).toEqual([]);
  await thaiOwner.focus();
