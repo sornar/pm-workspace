@@ -53,9 +53,9 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
   try{const page=await context.newPage();await page.goto(harness.origin+'/__test/session/alice');await page.goto(harness.origin+'/');await page.getByRole('button',{name:'3D workspace',exact:true}).click();
    const map=page.locator('.workmap');await expect(map.getByRole('button',{name:'2D list',exact:true})).toHaveAttribute('aria-pressed','true');await expect(map.locator('canvas')).toHaveCount(0);
    await map.getByRole('button',{name:'3D',exact:true}).click();const canvas=map.locator('canvas');await expect(canvas).toBeVisible();await expect(map.getByRole('button',{name:'Play animation',exact:true})).toBeVisible();
-   await page.waitForTimeout(300);const still=await canvas.screenshot();await page.waitForTimeout(300);assert.deepEqual(await canvas.screenshot(),still);
+   await page.waitForTimeout(300);const still=await canvas.screenshot();await page.waitForTimeout(300);assert.ok((await canvas.screenshot()).equals(still),'reduced motion holds the canvas frame');
    const axe=await new AxeBuilder({page}).include('.workmap').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();assert.deepEqual(axe.violations.map(x=>x.id),[]);
-   await map.getByRole('button',{name:'Play animation',exact:true}).click();await page.waitForTimeout(300);assert.notDeepEqual(await canvas.screenshot(),still);
+   await map.getByRole('button',{name:'Play animation',exact:true}).click();await page.waitForTimeout(300);assert.ok(!(await canvas.screenshot()).equals(still),'explicit play changes the canvas frame');
   }finally{await context.close();}
  });
  await t.test('unavailable WebGL keeps authorized work accessible in 2D',async()=>{
