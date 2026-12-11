@@ -120,6 +120,8 @@ Production packaging ทำงานต่อจาก Preview บน GitHub Act
 
 ก่อน Stage ให้เพิ่ม `assignment-window` ในขอบเขตของ signing authority ที่ PM อนุมัติ และระบุ `assignmentWindow: ["open", "abort"]` ใน signed Stage Fallback permit ส่วน final promote หรือ rollback permit ระบุ `assignmentWindow: ["restore"]` ตัวควบคุมตรวจ project, canonical, การตัด Git link, สถานะ promotion, inventory, native witness และ lease ก่อนเปลี่ยนการตั้งค่า
 
+ตัวควบคุมแยก `BLOCKED` ที่เกิดก่อน lease ออกจากงานที่ยังค้างเฉพาะรายการที่ Vercel ยืนยันตัวตนตรงกันและปฏิเสธการเริ่ม build ด้วยสิทธิ์ทีมของผู้เขียนหรือข้อมูลผู้เขียน commit ที่ขาด รายการต้องเคยข้าม build, ไม่มี build หรือคิว และไม่มี domain ถูก assign ตัวควบคุมอ่าน inventory และเส้นทาง canonical อีกครั้งก่อนใช้ผล รายการที่ผ่านการตรวจต้องยังอยู่ใน inventory ด้วยสถานะและตัวตนเดิม ส่วน deployment ที่เกิดใน lease ยังใช้การตรวจตามเดิม สิทธิ์ที่ Vercel ปฏิเสธยังมีผล
+
 ```text
 node --experimental-strip-types scripts/operate-production-window.ts open <stage-fallback-envelope>
 node --experimental-strip-types scripts/operate-production-release.ts apply <stage-fallback-envelope>

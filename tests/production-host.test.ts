@@ -4,6 +4,7 @@ import {existsSync,mkdtempSync,readFileSync,rmSync,rmdirSync,writeFileSync} from
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {ensureExclusiveInventory,inspectRoute,type Host,type Remote} from '../scripts/operate-production-release.ts';
 import {verifyDeadLock} from '../scripts/recover-production-host-lock.ts';
 import {checkedPackaging,checkedRuntime,checkedStagedDeployment,dispatchRecorded,matchingRuntimeObservation,promotionIsTerminal,protectedStageProbeRequest,readPermit,routeCommand,selectExistingProjectStageCredential,sha256,stageCommand,stageProbeNeedsDispatch,stores,validateDatabaseWitness,validateOpenedDatabaseWitness,verdict,
  type Authority,type Binding,type Journal,type Operation,type Permit,type Provider,type Slot} from '../server/production-host.ts';
@@ -180,6 +181,142 @@ test('provider terminal status accepts only the exact idle or currently routed d
  assert(!promotionIsTerminal(`> Success! smartkpi was promoted to ${live.url} (dpl_Other)`,banner,version,project,live));
  assert(!promotionIsTerminal('pending: No deployment promotion in progress',banner,version,project,live));
  assert(!promotionIsTerminal('No deployment promotion in progress\nUnexpected provider result',banner,version,project,live));
+});
+
+type ListedDeployment=Remote['deployments'][number];
+const incumbentId='dpl_Legacy';
+const preLeaseAt=at-60*60_000;
+const preLeaseBlocked=(uid:string):ListedDeployment=>({uid,projectId:provider.project,created:preLeaseAt,target:'production',readyState:'BLOCKED'});
+const listedIncumbent:ListedDeployment={...preLeaseBlocked(incumbentId),readyState:'READY'};
+const refused=(row:ListedDeployment)=>({id:row.uid,projectId:provider.project,createdAt:row.created,target:'production',readyState:'BLOCKED',source:'cli',
+ alwaysRefuseToBuild:true,buildSkipped:true,isInConcurrentBuildsQueue:false,isInSystemBuildsQueue:false,aliasAssigned:false,alias:[provider.domain],builds:[],
+ seatBlock:{blockCode:'TEAM_ACCESS_REQUIRED',isVerified:false}});
+const idlePromotion=`> No deployment promotion in progress for ${provider.projectName}.`;
+
+function providerReadback(listed:ListedDeployment[],details:Record<string,unknown>,options:{
+ inventoryAfter?:ListedDeployment[];aliases?:string[];promotions?:string[];productionTargets?:string[];
+}={}){
+ const calls:string[]=[];
+ let listingReads=0,aliasReads=0,promotionReads=0,projectReads=0;
+ const host:Host={schema:'smartkpi.production-host.v1',provider,authorities:[],stateDirectory:'/operator/state',
+  vercelPackageDirectory:'/operator/vercel',vercelEntrySha256:'',vercelPackageSha256:'',releaseTrustFile:'/operator/trust.json',
+  packagingWorkflow:'.github/workflows/verify.yml'};
+ const cli=Object.assign((args:string[])=>{
+  if(args[0]==='promote'){
+   assert.equal(args[1],'status');
+   calls.push('promotion-status');
+   return {out:options.promotions?.[promotionReads++]??idlePromotion,err:`Vercel CLI 66.0.0\n> Checking promotion status of ${provider.projectName}…`};
+  }
+  assert.equal(args[0],'api');
+  assert.equal(args[2],'--raw');
+  const path=new URL(args[1],'https://api.vercel.com');
+  assert.equal(path.searchParams.get('teamId'),provider.teamId);
+  calls.push(path.pathname);
+  let response:unknown;
+  if(path.pathname===`/v9/projects/${provider.project}`){
+   response={id:provider.project,name:provider.projectName,accountId:provider.teamId,link:null,autoAssignCustomDomains:false,
+    ssoProtection:{deploymentType:'all_except_custom_domains'},targets:{production:{id:options.productionTargets?.[projectReads++]??incumbentId}}};
+  }else if(path.pathname===`/v4/aliases/${provider.domain}`){
+   response={alias:provider.domain,projectId:provider.project,deploymentId:options.aliases?.[aliasReads++]??incumbentId};
+  }else if(path.pathname===`/v13/deployments/${incumbentId}`){
+   response={...listedIncumbent,id:incumbentId,url:'incumbent-synthetic.vercel.app'};
+  }else if(path.pathname==='/v6/deployments'){
+   assert.equal(path.searchParams.get('projectId'),provider.project);
+   response={deployments:listingReads++===0?listed:options.inventoryAfter??listed,pagination:{next:null}};
+  }else{
+   const id=path.pathname.slice('/v13/deployments/'.length);
+   assert.equal(path.pathname,`/v13/deployments/${id}`);
+   assert(Object.hasOwn(details,id),`Unexpected detail read for ${id}`);
+   response=details[id];
+  }
+  return {out:JSON.stringify(response),err:''};
+ },{version:'66.0.0'});
+ return {host,cli,calls};
+}
+
+test('known pre-lease author refusals are checked by exact ID and the current-window inventory is refreshed',()=>{
+ const plan=permit(),noTeam=preLeaseBlocked('dpl_NoTeam'),noAuthor={...preLeaseBlocked('dpl_NoAuthor'),target:null};
+ const noAuthorWithoutListedTarget={...preLeaseBlocked('dpl_NoTarget'),target:undefined};
+ const current={...preLeaseBlocked('dpl_Current'),created:Date.parse(plan.lease.startsAt)};
+ const listed=[listedIncumbent,noTeam,noAuthor,noAuthorWithoutListedTarget];
+ const gitRefusal=(row:ListedDeployment)=>({...refused(row),source:'git',target:null,seatBlock:{blockCode:'COMMIT_AUTHOR_REQUIRED'}});
+ const fake=providerReadback(listed,{dpl_NoTeam:refused(noTeam),dpl_NoAuthor:gitRefusal(noAuthor),
+  dpl_NoTarget:gitRefusal(noAuthorWithoutListedTarget)},{inventoryAfter:[...listed,current]});
+ const observation=inspectRoute(fake.cli,fake.host,plan);
+ assert.deepEqual(observation.deployments,[current]);
+ assert.deepEqual(fake.calls.filter(call=>call.startsWith('/v13/')),
+  ['/v13/deployments/dpl_Legacy','/v13/deployments/dpl_NoTeam','/v13/deployments/dpl_NoAuthor','/v13/deployments/dpl_NoTarget']);
+ assert.equal(fake.calls.filter(call=>call==='/v6/deployments').length,2);
+ assert.equal(fake.calls.filter(call=>call==='promotion-status').length,2);
+ const state=mkdtempSync(join(tmpdir(),'smartkpi-refusal-'));
+ try{
+  assert.throws(()=>ensureExclusiveInventory(observation,state,plan),/OTHER_DEPLOYMENT_IN_ACTIVE_WINDOW/);
+ }finally{rmdirSync(state);}
+});
+
+test('historical refusal fails closed when a provider identity, denial, queue, build or assignment observation differs',()=>{
+ const plan=permit(),row=preLeaseBlocked('dpl_Refused'),valid=refused(row);
+ const variants:Record<string,unknown>={
+  'wrong detail ID':{...valid,id:'dpl_Other'},
+  'wrong detail project':{...valid,projectId:'prj_Other'},
+  'different provider creation time':{...valid,createdAt:preLeaseAt+1},
+  'missing provider creation time':{...valid,createdAt:undefined},
+  'non-Production detail':{...valid,target:'preview'},
+  'progressing detail':{...valid,readyState:'QUEUED'},
+  'conflicting detail states':{...valid,state:'READY'},
+  'deny code outside allowlist':{...valid,seatBlock:{blockCode:'BUILD_DISABLED',isVerified:false}},
+  'verified author':{...valid,seatBlock:{...valid.seatBlock,isVerified:true}},
+  'unknown author verification':{...valid,seatBlock:{...valid.seatBlock,isVerified:null}},
+  'missing verification on CLI':{...valid,seatBlock:{blockCode:'COMMIT_AUTHOR_REQUIRED'}},
+  'missing verification on team access denial':{...valid,source:'git',seatBlock:{blockCode:'TEAM_ACCESS_REQUIRED'}},
+  'may build':{...valid,alwaysRefuseToBuild:false},
+  'build skip unknown':{...valid,buildSkipped:undefined},
+  'in concurrent queue':{...valid,isInConcurrentBuildsQueue:true},
+  'system queue unknown':{...valid,isInSystemBuildsQueue:undefined},
+  'alias assigned':{...valid,aliasAssigned:true},
+  'alias assignment unknown':{...valid,aliasAssigned:undefined},
+  'build exists':{...valid,builds:[{}]},
+  'missing build records':{...valid,builds:undefined},
+ };
+ for(const [name,detail] of Object.entries(variants)){
+  const fake=providerReadback([listedIncumbent,row],{dpl_Refused:detail});
+  assert.throws(()=>inspectRoute(fake.cli,fake.host,plan),/PREEXISTING_PROVIDER_WORK_UNRESOLVED/,name);
+ }
+ const gitRow={...row,target:null};
+ const gitRefusal={...valid,source:'git',target:null,seatBlock:{blockCode:'COMMIT_AUTHOR_REQUIRED'}};
+ for(const detail of [
+  {...gitRefusal,target:'production'},
+  {...gitRefusal,seatBlock:{blockCode:'TEAM_ACCESS_REQUIRED'}},
+  {...gitRefusal,seatBlock:{blockCode:'COMMIT_AUTHOR_REQUIRED',isVerified:null}},
+  {...gitRefusal,seatBlock:{blockCode:'COMMIT_AUTHOR_REQUIRED',isVerified:true}},
+ ]){
+  const fake=providerReadback([listedIncumbent,gitRow],{dpl_Refused:detail});
+  assert.throws(()=>inspectRoute(fake.cli,fake.host,plan),/PREEXISTING_PROVIDER_WORK_UNRESOLVED/);
+ }
+ const queued={...row,readyState:'QUEUED'};
+ const fake=providerReadback([listedIncumbent,queued],{});
+ assert.throws(()=>inspectRoute(fake.cli,fake.host,plan),/PREEXISTING_PROVIDER_WORK_UNRESOLVED/);
+ assert(!fake.calls.includes('/v13/deployments/dpl_Refused'));
+});
+
+test('a new unresolved historical row or changed routing during refusal checks still blocks the operation',()=>{
+ const plan=permit(),row=preLeaseBlocked('dpl_Refusal'),listed=[listedIncumbent,row],details={dpl_Refusal:refused(row)};
+ const cases=[
+  {options:{aliases:[incumbentId,'dpl_NewCanonical']},failure:/CANONICAL_ALIAS_CHANGED_DURING_REFUSAL_CHECK/},
+  {options:{promotions:[idlePromotion,'Promotion is still running.']},failure:/PENDING_OR_UNKNOWN_PROMOTION/},
+  {options:{productionTargets:[incumbentId,'dpl_Refusal']},failure:/PROJECT_CHANGED_DURING_REFUSAL_CHECK/},
+  {options:{productionTargets:[incumbentId,'dpl_DifferentProductionTarget']},failure:/PROJECT_CHANGED_DURING_REFUSAL_CHECK/},
+  {options:{inventoryAfter:[listedIncumbent,{...row,target:null}]},failure:/PREEXISTING_PROVIDER_WORK_UNRESOLVED/},
+  {options:{inventoryAfter:[listedIncumbent]},failure:/PREEXISTING_PROVIDER_WORK_UNRESOLVED/},
+  {options:{inventoryAfter:[listedIncumbent,{...row,readyState:'READY'}]},failure:/PREEXISTING_PROVIDER_WORK_UNRESOLVED/},
+  {options:{inventoryAfter:[listedIncumbent,{...row,readyState:'ERROR'}]},failure:/PREEXISTING_PROVIDER_WORK_UNRESOLVED/},
+  {options:{inventoryAfter:[listedIncumbent,{...row,created:Date.parse(plan.lease.startsAt)}]},failure:/PREEXISTING_PROVIDER_WORK_UNRESOLVED/},
+  {options:{inventoryAfter:[...listed,preLeaseBlocked('dpl_NewHistorical')]},failure:/PREEXISTING_PROVIDER_WORK_UNRESOLVED/},
+ ];
+ for(const {options,failure} of cases){
+  const fake=providerReadback(listed,details,options);
+  assert.throws(()=>inspectRoute(fake.cli,fake.host,plan),failure);
+ }
 });
 
 test('write ahead of dispatch, retain an unknown result, and never dispatch again for the same intent',()=>{

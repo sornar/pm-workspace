@@ -17,7 +17,10 @@ const privateFile=/(?:^|\/)(?:\.env(?:\.[^/]*)?|\.npmrc|id_rsa|id_ed25519|creden
 const routed=['ROUTE_VERIFIED','PRODUCTION_VERIFIED','ROLLBACK_VERIFIED'];
 export type Host={schema:string;provider:Provider;authorities:Authority[];stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
 type StagingJournal=Journal&{host?:string;binding?:Binding;probeAccepted?:boolean};
-export type Remote={autoAssignCustomDomains:boolean;alias:{alias:string;projectId:string;deploymentId?:string;deployment?:{id:string}};deployments:Array<{uid?:string;id?:string;projectId:string;createdAt?:number;created?:number;target?:string;readyState?:string;state?:string;meta?:Record<string,string>}>};
+export type Remote={autoAssignCustomDomains:boolean;alias:{alias:string;projectId:string;deploymentId?:string;deployment?:{id:string}};deployments:Array<{uid?:string;id?:string;projectId:string;createdAt?:number;created?:number;target?:string|null;readyState?:string;state?:string;meta?:Record<string,string>}>};
+type ListedDeployment=Remote['deployments'][number];
+type RefusalReadback={id?:string;projectId?:string;createdAt?:number;target?:string|null;readyState?:string;state?:string;source?:string;alwaysRefuseToBuild?:boolean;buildSkipped?:boolean;
+ isInConcurrentBuildsQueue?:boolean;isInSystemBuildsQueue?:boolean;aliasAssigned?:boolean;builds?:unknown[];seatBlock?:{blockCode?:string;isVerified?:boolean}};
 type GateMode='stage-preflight'|'preflight'|'enforce';
 export type RouteScope=Pick<Permit,'releaseId'|'provider'|'lease'|'pair'|'verification'>;
 
@@ -108,32 +111,89 @@ async function confirmPackaging(proof:Packaging,slot:Slot,host:Host){
 
 export function inspectRoute(cli:Cli,host:Host,plan:RouteScope,desiredAssignment:boolean|null=false):Remote{
  const provider=host.provider;
- const project=api(cli,'/v9/projects/'+provider.project,host);
- const disconnected=project.link==null||(typeof project.link==='object'&&!Array.isArray(project.link)&&Object.keys(project.link).length===0);
- need(project.id===provider.project&&project.name===provider.projectName&&project.accountId===provider.teamId&&disconnected&&
-  typeof project.autoAssignCustomDomains==='boolean'&&(desiredAssignment===null||project.autoAssignCustomDomains===desiredAssignment)&&
-  (project.rootDirectory==null||project.rootDirectory===''||project.rootDirectory==='.')&&
-  project.ssoProtection?.deploymentType==='all_except_custom_domains','PRODUCTION_HOST_SAFE_PROJECT_WINDOW_REQUIRED');
- const alias=api(cli,'/v4/aliases/'+provider.domain,host) as Remote['alias'];
- const aliasId=alias.deploymentId??alias.deployment?.id;
- need(alias.alias===provider.domain&&alias.projectId===provider.project&&aliasId&&deploymentId.test(aliasId),
- 'PRODUCTION_HOST_CANONICAL_ALIAS_NOT_CONFIRMED');
+ function readProject(){
+  const project=api(cli,'/v9/projects/'+provider.project,host);
+  const disconnected=project.link==null||(typeof project.link==='object'&&!Array.isArray(project.link)&&Object.keys(project.link).length===0);
+  need(project.id===provider.project&&project.name===provider.projectName&&project.accountId===provider.teamId&&disconnected&&
+   typeof project.autoAssignCustomDomains==='boolean'&&(desiredAssignment===null||project.autoAssignCustomDomains===desiredAssignment)&&
+   (project.rootDirectory==null||project.rootDirectory===''||project.rootDirectory==='.')&&
+   project.ssoProtection?.deploymentType==='all_except_custom_domains','PRODUCTION_HOST_SAFE_PROJECT_WINDOW_REQUIRED');
+  return project;
+ }
+ const project=readProject();
+ function readCanonical(){
+  const alias=api(cli,'/v4/aliases/'+provider.domain,host) as Remote['alias'];
+  const id=alias.deploymentId??alias.deployment?.id;
+  need(alias.alias===provider.domain&&alias.projectId===provider.project&&id&&deploymentId.test(id),
+   'PRODUCTION_HOST_CANONICAL_ALIAS_NOT_CONFIRMED');
+  return {alias,id};
+ }
+ const {alias,id:aliasId}=readCanonical();
  const current=api(cli,'/v13/deployments/'+aliasId,host);
  need(current.id===aliasId&&current.projectId===provider.project&&current.target==='production'&&current.readyState==='READY'&&
   deploymentHost.test(current.url),'PRODUCTION_HOST_CANONICAL_DEPLOYMENT_NOT_CONFIRMED');
- const status=cli(['promote','status',provider.projectName,'--timeout=20s','--non-interactive']);
- need(promotionIsTerminal(status.out,status.err,cli.version,provider.projectName,current),'PRODUCTION_HOST_PENDING_OR_UNKNOWN_PROMOTION');
- const inventory=api(cli,'/v6/deployments',host,{projectId:provider.project,limit:'100'});
- need(Array.isArray(inventory.deployments)&&inventory.deployments.length>0&&inventory.pagination&&!inventory.pagination.next,
-  'PRODUCTION_HOST_DEPLOYMENT_INVENTORY_INCOMPLETE');
- const deployments=inventory.deployments as Remote['deployments'];
- need(deployments.every(row=>row.projectId===provider.project&&deploymentId.test(row.uid??row.id??'')&&
-  Number.isFinite(row.createdAt??row.created))&&new Set(deployments.map(row=>row.uid??row.id)).size===deployments.length,
-  'PRODUCTION_HOST_PROVIDER_INVENTORY_IDENTITY_INVALID');
+ function requireTerminalPromotion(){
+  const status=cli(['promote','status',provider.projectName,'--timeout=20s','--non-interactive']);
+  need(promotionIsTerminal(status.out,status.err,cli.version,provider.projectName,current),'PRODUCTION_HOST_PENDING_OR_UNKNOWN_PROMOTION');
+ }
+ requireTerminalPromotion();
+ function readInventory(){
+  const inventory=api(cli,'/v6/deployments',host,{projectId:provider.project,limit:'100'});
+  need(Array.isArray(inventory.deployments)&&inventory.deployments.length>0&&inventory.pagination&&!inventory.pagination.next,
+   'PRODUCTION_HOST_DEPLOYMENT_INVENTORY_INCOMPLETE');
+  const deployments=inventory.deployments as Remote['deployments'];
+  need(deployments.every(row=>row.projectId===provider.project&&deploymentId.test(row.uid??row.id??'')&&
+   Number.isFinite(row.createdAt??row.created))&&new Set(deployments.map(row=>row.uid??row.id)).size===deployments.length,
+   'PRODUCTION_HOST_PROVIDER_INVENTORY_IDENTITY_INVALID');
+  return deployments;
+ }
+ need(utc(plan.lease.startsAt),'PRODUCTION_HOST_INVENTORY_LEASE_START_INVALID');
  const start=Date.parse(plan.lease.startsAt);
- need(deployments.every(row=>(row.createdAt??row.created??0)>=start||['READY','ERROR','CANCELED'].includes(row.readyState??row.state??'')),
-  'PRODUCTION_HOST_PREEXISTING_PROVIDER_WORK_UNRESOLVED');
- return {alias,autoAssignCustomDomains:project.autoAssignCustomDomains,deployments:deployments.filter(row=>(row.createdAt??row.created??0)>=start)};
+ const withinWindow=(row:ListedDeployment)=>(row.createdAt??row.created??0)>=start;
+ const terminal=(row:ListedDeployment)=>['READY','ERROR','CANCELED'].includes(row.readyState??row.state??'');
+ const historicalBlock=(row:ListedDeployment)=>(row.readyState??row.state)==='BLOCKED'&&(row.target==null||row.target==='production')&&
+  (row.readyState===undefined||row.state===undefined||row.readyState===row.state)&&
+  (row.createdAt===undefined||row.created===undefined||row.createdAt===row.created)&&
+  (row.uid===undefined||row.id===undefined||row.uid===row.id);
+ const refusals=new Map<string,{createdAt:number;target:'production'|null}>();
+ let deployments=readInventory();
+ for(const row of deployments){
+  if(withinWindow(row)||terminal(row))continue;
+  const id=(row.uid??row.id)!;
+  const createdAt=(row.createdAt??row.created)!;
+  // Only the provider's exact denial evidence can explain a pre-lease BLOCKED row.
+  need(historicalBlock(row)&&Number.isSafeInteger(createdAt)&&createdAt>0&&id!==aliasId&&id!==project.targets?.production?.id,
+   'PRODUCTION_HOST_PREEXISTING_PROVIDER_WORK_UNRESOLVED');
+  const detail=api(cli,'/v13/deployments/'+id,host) as RefusalReadback|null;
+  const reason=detail?.seatBlock?.blockCode;
+  const cliRefusal=detail?.source==='cli'&&detail.target==='production'&&detail.seatBlock?.isVerified===false&&
+   (reason==='TEAM_ACCESS_REQUIRED'||reason==='COMMIT_AUTHOR_REQUIRED');
+  const unassignedGitRefusal=detail?.source==='git'&&detail.target===null&&detail.seatBlock?.isVerified===undefined&&reason==='COMMIT_AUTHOR_REQUIRED';
+  need(detail?.id===id&&detail.projectId===provider.project&&detail.createdAt===createdAt&&detail.readyState==='BLOCKED'&&
+   (detail.state===undefined||detail.state==='BLOCKED')&&(row.target===undefined||row.target===detail.target)&&
+   (cliRefusal||unassignedGitRefusal)&&detail.alwaysRefuseToBuild===true&&detail.buildSkipped===true&&
+   detail.isInConcurrentBuildsQueue===false&&detail.isInSystemBuildsQueue===false&&detail.aliasAssigned===false&&
+   Array.isArray(detail.builds)&&detail.builds.length===0,'PRODUCTION_HOST_PREEXISTING_PROVIDER_WORK_UNRESOLVED');
+  refusals.set(id,{createdAt,target:cliRefusal?'production':null});
+ }
+ if(refusals.size){
+  // Detail reads can take time. Keep the inventory and routing observations current for the caller.
+  const checkedProject=readProject();
+  need(checkedProject.autoAssignCustomDomains===project.autoAssignCustomDomains&&
+   checkedProject.targets?.production?.id===project.targets?.production?.id&&
+   !refusals.has(checkedProject.targets?.production?.id),'PRODUCTION_HOST_PROJECT_CHANGED_DURING_REFUSAL_CHECK');
+  deployments=readInventory();
+  const refreshed=new Map(deployments.map(row=>[(row.uid??row.id)!,row]));
+  need([...refusals].every(([id,confirmed])=>{
+   const row=refreshed.get(id);
+   return row&&historicalBlock(row)&&confirmed.createdAt===(row.createdAt??row.created)&&
+    (row.target===undefined||row.target===confirmed.target);
+  })&&deployments.every(row=>refusals.has((row.uid??row.id)!)||withinWindow(row)||terminal(row)),
+   'PRODUCTION_HOST_PREEXISTING_PROVIDER_WORK_UNRESOLVED');
+  need(readCanonical().id===aliasId,'PRODUCTION_HOST_CANONICAL_ALIAS_CHANGED_DURING_REFUSAL_CHECK');
+  requireTerminalPromotion();
+ }
+ return {alias,autoAssignCustomDomains:project.autoAssignCustomDomains,deployments:deployments.filter(withinWindow)};
 }
 
 export function verifyServing(cli:Cli,host:Host,remote:Remote,expected:{deployment:string;candidate:string}){
