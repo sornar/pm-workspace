@@ -28,7 +28,7 @@ export function ProjectReview({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstr
  if(teamId)reviewParams.set('team',teamId);
  if(ownerId)reviewParams.set('owner',ownerId);
  const query=reviewParams.toString(),identity=actorKey+'|'+query;
- const [result,setResult]=useState<{identity:string;ownerScope:string;page:ProjectReviewPage}|null>(null),[loading,setLoading]=useState(true),[failure,setFailure]=useState<{identity:string;message:string}|null>(null),[exportError,setExportError]=useState('');
+ const [result,setResult]=useState<{identity:string;ownerScope:string;page:ProjectReviewPage}|null>(null),[loading,setLoading]=useState(true),[failure,setFailure]=useState<{identity:string;status?:number;message:string}|null>(null),[exportError,setExportError]=useState('');
  const active=useRef<AbortController|null>(null),generation=useRef(0),resultRef=useRef(result);resultRef.current=result;
  const [catalog,setCatalog]=useState<{actorKey:string;value:TaskContext}|null>(null),[catalogError,setCatalogError]=useState(''),[catalogRetry,setCatalogRetry]=useState(0);
  useEffect(()=>{
@@ -45,13 +45,17 @@ export function ProjectReview({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstr
   try{const page=await api<ProjectReviewPage>('/api/project-review?'+query,{signal:abort.signal});if(!abort.signal.aborted&&id===generation.current)setResult({identity,ownerScope,page});}
   catch(reason){
    if(abort.signal.aborted||id!==generation.current)return;
-   if(reason instanceof ApiError&&[401,403,404].includes(reason.status))setResult(null);
-   setFailure({identity,message:reason instanceof Error?reason.message:'Review unavailable'});
+   const status=reason instanceof ApiError?reason.status:undefined;
+   if(status===401||status===403||status===404)setResult(null);
+   setFailure({identity,status,message:reason instanceof Error?reason.message:'Review unavailable'});
   }
   finally{if(!abort.signal.aborted&&id===generation.current)setLoading(false);}
  },[identity,ownerScope,projectId,query]);
  useEffect(()=>{void load();return()=>active.current?.abort();},[load,refreshKey]);
- const page=result?.identity===identity?result.page:null,error=failure?.identity===identity?failure.message:'',projects=catalog?.actorKey===actorKey?catalog.value.projects:[];
+ const page=result?.identity===identity?result.page:null,projects=catalog?.actorKey===actorKey?catalog.value.projects:[];
+ const error=failure?.identity===identity?(ownerId&&failure.status===403
+  ?t('คุณไม่มีสิทธิ์ดูรายงานนี้ตามตัวกรองที่เลือก','You cannot view this review with the selected filters.')
+  :failure.message):'';
  const scopedProjects=teamId?projects.filter(project=>catalog?.value.access?.projectTeams.some(row=>row.projectId===project.id&&row.teamId===teamId)):projects;
  const owners=result?.ownerScope===ownerScope?result.page.ownerOptions??[]:[];
  const selectedOwner=owners.find(owner=>owner.id===ownerId);

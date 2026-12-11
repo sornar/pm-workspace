@@ -151,7 +151,7 @@ test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sess
    const denied=await alice.request.get(deniedUrl.replace('/project-review?','/api/project-review?'));
    assert.equal(denied.status(),403);
    assert.doesNotMatch(await denied.text(),/bob|HIDDEN|ownerOptions/);
-   await expect(alice.getByRole('alert')).toBeVisible();
+   await expect(alice.getByRole('alert').getByText('You cannot view this review with the selected filters.',{exact:true})).toBeVisible();
    await expect(alice.getByRole('button',{name:'Download review CSV',exact:true})).toBeDisabled();
    const deniedChoice=alice.getByRole('combobox',{name:'Owner',exact:true});
    await expect(deniedChoice.getByRole('option',{name:'Owner unavailable in this scope',exact:true})).toHaveCount(1);

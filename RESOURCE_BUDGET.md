@@ -4,7 +4,9 @@
 
 ใช้ GitHub Actions บน standard Linux runner สำหรับ Primary และ compatible Fallback. ฟีเจอร์ใช้ Task read path และฟิลด์เจ้าของงานเดิม. การทดสอบข้อมูลสังเคราะห์ใช้เครื่อง Windows และ CI ตามขอบเขตของ PM.
 
-เครื่องมือ OpenAI ยืนยัน benefit ที่ผูกไว้ USD 100 ต่อเดือน ถึง 26 ธ.ค. 2026 เวลา 22:45 ICT. ค่านี้เป็นวงเงินสิทธิ์ ส่วนยอดเครดิตคงเหลือและ model eligibility สำหรับงานรอบนี้ยังไม่ยืนยัน จึงใช้ Codex และเครื่องมือ deterministic โดยไม่เรียก ARSA API. หลักฐาน G6 สำหรับการ promote จะต้องอ่านจาก provider อีกครั้งภายในหน้าต่าง release.
+เครื่องมือ OpenAI ยืนยัน benefit ที่ผูกไว้ USD 100 ต่อเดือน ถึง 26 ธ.ค. 2026 เวลา 22:45 ICT. หน้า Credit Grants เวลา 12:54 ICT แสดงเครดิตโปรโมชั่นคงเหลือ USD 89.78. การเรียก ARSA API ต้องใช้โมเดลที่ได้รับสิทธิ์ผ่าน organization ที่ผูกไว้. หลักฐาน G6 สำหรับการ promote จะต้องอ่านจาก provider อีกครั้งภายในหน้าต่าง release.
+
+เวลา 12:54 ICT GitHub Free แสดง Actions Linux 430 นาที ยอด gross USD 2.58 จาก USD 12 ที่รวมไว้ เรียกเก็บ USD 0. Vercel Hobby ใช้ Active CPU 9 นาที 41 วินาที และประมาณ 3,300 invocations. Supabase Free ใช้ฐานข้อมูล 0.066/0.5 GB, egress 0.015/5 GB และ Auth 13/50,000 MAU.
 
 ## 10 ธันวาคม 2026
 

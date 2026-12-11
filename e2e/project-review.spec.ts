@@ -177,16 +177,23 @@ test('an access denial removes the prior owner name and report without dropping 
  await expect(owner.getByRole('option',{name:'Mali · Demo',exact:true})).toHaveCount(1);
  denyOwner=true;
  await region.getByRole('button',{name:'Retry FTE',exact:true}).click();
- await expect(region.getByRole('alert')).toHaveText(/Review scope is unavailable/);
+ const denied=region.getByRole('alert');
+ await expect(denied.getByText('You cannot view this review with the selected filters.',{exact:true})).toBeVisible();
+ await expect(denied).not.toContainText('Review scope is unavailable');
  await expect(owner.getByRole('option',{name:'Mali · Demo',exact:true})).toHaveCount(0);
  await expect(region.getByText('Current blocked task',{exact:true})).toHaveCount(0);
  await expect(region.getByRole('button',{name:'Print review',exact:true})).toBeDisabled();
  await expect(owner).toHaveValue(ownerId);
  await expect(owner.getByRole('option',{name:'Owner unavailable in this scope',exact:true})).toHaveCount(1);
- await owner.selectOption('');
+ await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ const thai=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์',exact:true});
+ await expect(thai.getByRole('alert').getByText('คุณไม่มีสิทธิ์ดูรายงานนี้ตามตัวกรองที่เลือก',{exact:true})).toBeVisible();
+ const thaiOwner=thai.getByRole('combobox',{name:'ผู้รับผิดชอบ',exact:true});
+ await expect(thaiOwner.getByRole('option',{name:'ไม่มีผู้รับผิดชอบในขอบเขตนี้',exact:true})).toHaveCount(1);
+ await thaiOwner.selectOption('');
  await expect(page).toHaveURL(url=>!url.searchParams.has('owner'));
  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({project:snapshot.project.id,team,weekStart:week});
- await expect(region.getByRole('button',{name:'Print review',exact:true})).toBeEnabled();
+ await expect(thai.getByRole('button',{name:'พิมพ์รายงาน',exact:true})).toBeEnabled();
 });
 
 test('all-failed reads offer Retry and empty review is shown only after a successful response',async({page})=>{
