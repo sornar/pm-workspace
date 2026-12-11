@@ -1,6 +1,14 @@
 # SmartKPI Release Status
 
-## Candidate 2.2.0 · 11 ธันวาคม 2026
+## 11 ธันวาคม 2026 · Production verified 2.2.0
+
+โดเมนหลักใช้ Primary `b041757149696ed294588b7843a47af3ec47c0f6` บน `dpl_AbTW1NR4vZCVopEdb4b46dRPeNAX` ที่สิงคโปร์ ผู้ใช้เลือกผู้รับผิดชอบใน Weekly Project Review แล้วเปิดคิวงานด้วยตัวกรองเดิมได้ [Production](https://smartkpi.vercel.app/) · [รายละเอียด release](docs/releases/2.2.0.md)
+
+Preflight ผ่าน 33/33 และ official live enforce ผ่าน 36/36 ฐานเปิด epoch 2 ให้ Primary สามบัญชี เวลา 18:30 น. คืน Auto-assign เป็น ON ยืนยันอีกครั้งเวลา 18:31 น. ว่า canonical ยังชี้ Primary และ health/readiness ผ่าน ติดตาม 10 นาทีหลังเปิดเขียน พบ error/fatal 0 รายการ
+
+Fallback 2.1.0 `38675ca` บน `dpl_64wHrDjQa6rB89AmuF6XJ9JXwiAk` เก็บถึง 25 ธันวาคม เวลา 18:30 น. เขตเวลาไทย ฟีเจอร์ลำดับถัดไปคือคิวงานที่ยังไม่มีกำหนดส่ง [Backlog](BACKLOG.md)
+
+## ประวัติก่อน release 2.2.0 · 11 ธันวาคม 2026
 
 ฟีเจอร์ที่เลือกคือกรอง Weekly Project Review ตามผู้รับผิดชอบ โดยใช้ตัวกรอง owner ของ Task list และสิทธิ์ project/team เดิม. รุ่น Production ที่ใช้งานระหว่างเตรียม candidate คือ 2.1.0.
 

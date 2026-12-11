@@ -6,7 +6,7 @@ import {
   type Journal, type Permit,
 } from '../server/production-host.ts';
 import {
-  archiveWindow, assertActiveWindow, matchesWindow, readWindow, sameDeployment, observeWindow, sendWindowChange, windowRetryOf, windowTarget,
+  archiveWindow, assertActiveWindow, assertStageResumeHistory, matchesWindow, readWindow, sameDeployment, observeWindow, sendWindowChange, windowRetryOf, windowTarget,
   type WindowAction, type WindowRecord,
 } from '../server/production-window.ts';
 import {
@@ -14,7 +14,7 @@ import {
   probeHealth, readBound, releaseVerdict, verifyServing, withProductionHostLock,
 } from './operate-production-release.ts';
 
-type Command = WindowAction | 'reconcile' | 'retry';
+type Command = Exclude<WindowAction, 'resume' | 'cleanup'> | 'reconcile' | 'retry';
 
 export async function operateWindow(command: Command, envelope: string) {
   need(['open', 'restore', 'abort', 'reconcile', 'retry'].includes(command), 'PRODUCTION_HOST_WINDOW_COMMAND_INVALID');
@@ -35,6 +35,8 @@ export async function operateWindow(command: Command, envelope: string) {
     const continuing = command === 'retry' || command === 'reconcile';
     if (continuing) need(previous && matchesWindow(previous, plan), 'PRODUCTION_HOST_MATCHING_WINDOW_REQUIRED');
     const action = continuing ? previous!.action : command as WindowAction;
+    need(action === 'open' || action === 'abort' || action === 'restore', 'PRODUCTION_HOST_SIGNED_RESUME_COMMAND_REQUIRED');
+    if (continuing && previous!.resumedFrom) assertStageResumeHistory(directory, plan.releaseId, previous!.resumedFrom);
     need(allowed.includes(action), 'PRODUCTION_HOST_ASSIGNMENT_ACTION_OUTSIDE_PERMIT');
     const target = windowTarget(action, plan);
     const desired = action !== 'open';
@@ -67,29 +69,32 @@ export async function operateWindow(command: Command, envelope: string) {
     need(before !== desired, 'PRODUCTION_HOST_INITIAL_ASSIGNMENT_SETTING_CHANGED');
 
     const witness = json(checkedFile(plan.databaseWitness, candidate));
-    if (action === 'restore') {
-      const journal = json(join(directory, plan.releaseId + '-' + plan.operation + '.json')) as Journal;
-      const expected = plan.operation === 'promote' ? 'PRODUCTION_VERIFIED' : 'ROLLBACK_VERIFIED';
-      need(journal.status === expected && journal.releaseId === plan.releaseId && journal.project === host.provider.project &&
-        journal.operation === plan.operation && journal.deployment === target.deployment &&
-        journal.pair.primary === plan.pair.primary && journal.pair.fallback === plan.pair.fallback,
-        'PRODUCTION_HOST_VERIFIED_CANONICAL_JOURNAL_REQUIRED');
-      validateOpenedDatabaseWitness(plan, witness, {
-        primary:readBound(directory, plan, 'primary'), fallback:readBound(directory, plan, 'fallback'),
-      }, journal);
-    } else {
-      validateDatabaseWitness(plan, witness, {});
-      if (action === 'open') releaseVerdict(plan, host, candidate, 'stage-preflight');
-      else need(sameDeployment(previous!.initial, target) && !['promote','rollback'].some(operation =>
-        existsSync(join(directory, plan.releaseId + '-' + operation + '.json'))), 'PRODUCTION_HOST_ABORT_AFTER_ROUTING_FORBIDDEN');
+    function requireFreshWitness() {
+      if (action === 'restore') {
+        const journal = json(join(directory, plan.releaseId + '-' + plan.operation + '.json')) as Journal;
+        const expected = plan.operation === 'promote' ? 'PRODUCTION_VERIFIED' : 'ROLLBACK_VERIFIED';
+        need(journal.status === expected && journal.releaseId === plan.releaseId && journal.project === host.provider.project &&
+          journal.operation === plan.operation && journal.deployment === target.deployment &&
+          journal.pair.primary === plan.pair.primary && journal.pair.fallback === plan.pair.fallback,
+          'PRODUCTION_HOST_VERIFIED_CANONICAL_JOURNAL_REQUIRED');
+        validateOpenedDatabaseWitness(plan, witness, {
+          primary:readBound(directory, plan, 'primary'), fallback:readBound(directory, plan, 'fallback'),
+        }, journal);
+      } else validateDatabaseWitness(plan, witness, {});
     }
+    requireFreshWitness();
+    if (action === 'open') releaseVerdict(plan, host, candidate, 'stage-preflight');
+    if (action === 'abort') need(sameDeployment(previous!.initial, target) && !['promote','rollback'].some(operation =>
+      existsSync(join(directory, plan.releaseId + '-' + operation + '.json'))), 'PRODUCTION_HOST_ABORT_AFTER_ROUTING_FORBIDDEN');
     need(await observe() === before && Date.now() < Date.parse(plan.lease.expiresAt),
       'PRODUCTION_HOST_WINDOW_CHANGED_OR_EXPIRED');
+    requireFreshWitness();
     const request: WindowRecord = {
       releaseId:plan.releaseId, project:host.provider.project, pair:plan.pair, leaseReference:plan.lease.reference,
       initial:action === 'open' ? target : previous!.initial, target, action, status:'REQUESTED',
       requestedAt:new Date().toISOString(),
       ...(command==='retry' && {retryOf:windowRetryOf(previous!)}),
+      ...(action!=='open' && previous?.resumedFrom && {resumedFrom:previous.resumedFrom}),
     };
     const path = '/v9/projects/' + host.provider.project + '?' + new URLSearchParams({teamId:host.provider.teamId});
     return sendWindowChange(directory, request, plan.lease.expiresAt, enabled => {

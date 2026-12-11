@@ -15,9 +15,12 @@ const hex64=/^[a-f0-9]{64}$/;
 const hex40=/^[a-f0-9]{40}$/;
 const privateFile=/(?:^|\/)(?:\.env(?:\.[^/]*)?|\.npmrc|id_rsa|id_ed25519|credentials\.json)$|\.(?:pem|key|pfx|p12|dpapi)$/i;
 const routed=['ROUTE_VERIFIED','PRODUCTION_VERIFIED','ROLLBACK_VERIFIED'];
-export type Host={schema:string;provider:Provider;authorities:Authority[];stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
+export type Host={schema:string;provider:Provider;authorities:Authority[];stageHistoryAuthorities?:Authority[];stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
 type StagingJournal=Journal&{host?:string;binding?:Binding;probeAccepted?:boolean};
-export type Remote={autoAssignCustomDomains:boolean;alias:{alias:string;projectId:string;deploymentId?:string;deployment?:{id:string}};deployments:Array<{uid?:string;id?:string;projectId:string;createdAt?:number;created?:number;target?:string;readyState?:string;state?:string;meta?:Record<string,string>}>};
+export type Remote={autoAssignCustomDomains:boolean;alias:{alias:string;projectId:string;deploymentId?:string;deployment?:{id:string}};deployments:Array<{uid?:string;id?:string;projectId:string;createdAt?:number;created?:number;target?:string|null;readyState?:string;state?:string;meta?:Record<string,string>}>};
+type ListedDeployment=Remote['deployments'][number];
+type RefusalReadback={id?:string;projectId?:string;createdAt?:number;target?:string|null;readyState?:string;state?:string;source?:string;alwaysRefuseToBuild?:boolean;buildSkipped?:boolean;
+ isInConcurrentBuildsQueue?:boolean;isInSystemBuildsQueue?:boolean;aliasAssigned?:boolean;builds?:unknown[];seatBlock?:{blockCode?:string;isVerified?:boolean}};
 type GateMode='stage-preflight'|'preflight'|'enforce';
 export type RouteScope=Pick<Permit,'releaseId'|'provider'|'lease'|'pair'|'verification'>;
 
@@ -106,34 +109,97 @@ async function confirmPackaging(proof:Packaging,slot:Slot,host:Host){
  'PRODUCTION_HOST_PACKAGING_PROVIDER_IDENTITY_MISMATCH');
 }
 
-export function inspectRoute(cli:Cli,host:Host,plan:RouteScope,desiredAssignment:boolean|null=false):Remote{
+export function inspectRoute(cli:Cli,host:Host,plan:RouteScope,desiredAssignment:boolean|null=false,
+ expectedStages:readonly {deployment:string;nonce:string}[]=[]):Remote{
  const provider=host.provider;
- const project=api(cli,'/v9/projects/'+provider.project,host);
- const disconnected=project.link==null||(typeof project.link==='object'&&!Array.isArray(project.link)&&Object.keys(project.link).length===0);
- need(project.id===provider.project&&project.name===provider.projectName&&project.accountId===provider.teamId&&disconnected&&
-  typeof project.autoAssignCustomDomains==='boolean'&&(desiredAssignment===null||project.autoAssignCustomDomains===desiredAssignment)&&
-  (project.rootDirectory==null||project.rootDirectory===''||project.rootDirectory==='.')&&
-  project.ssoProtection?.deploymentType==='all_except_custom_domains','PRODUCTION_HOST_SAFE_PROJECT_WINDOW_REQUIRED');
- const alias=api(cli,'/v4/aliases/'+provider.domain,host) as Remote['alias'];
- const aliasId=alias.deploymentId??alias.deployment?.id;
- need(alias.alias===provider.domain&&alias.projectId===provider.project&&aliasId&&deploymentId.test(aliasId),
- 'PRODUCTION_HOST_CANONICAL_ALIAS_NOT_CONFIRMED');
+ function readProject(){
+  const project=api(cli,'/v9/projects/'+provider.project,host);
+  const disconnected=project.link==null||(typeof project.link==='object'&&!Array.isArray(project.link)&&Object.keys(project.link).length===0);
+  need(project.id===provider.project&&project.name===provider.projectName&&project.accountId===provider.teamId&&disconnected&&
+   typeof project.autoAssignCustomDomains==='boolean'&&(desiredAssignment===null||project.autoAssignCustomDomains===desiredAssignment)&&
+   (project.rootDirectory==null||project.rootDirectory===''||project.rootDirectory==='.')&&
+   project.ssoProtection?.deploymentType==='all_except_custom_domains','PRODUCTION_HOST_SAFE_PROJECT_WINDOW_REQUIRED');
+  return project;
+ }
+ const project=readProject();
+ function readCanonical(){
+  const alias=api(cli,'/v4/aliases/'+provider.domain,host) as Remote['alias'];
+  const id=alias.deploymentId??alias.deployment?.id;
+  need(alias.alias===provider.domain&&alias.projectId===provider.project&&id&&deploymentId.test(id),
+   'PRODUCTION_HOST_CANONICAL_ALIAS_NOT_CONFIRMED');
+  return {alias,id};
+ }
+ const {alias,id:aliasId}=readCanonical();
  const current=api(cli,'/v13/deployments/'+aliasId,host);
  need(current.id===aliasId&&current.projectId===provider.project&&current.target==='production'&&current.readyState==='READY'&&
   deploymentHost.test(current.url),'PRODUCTION_HOST_CANONICAL_DEPLOYMENT_NOT_CONFIRMED');
- const status=cli(['promote','status',provider.projectName,'--timeout=20s','--non-interactive']);
- need(promotionIsTerminal(status.out,status.err,cli.version,provider.projectName,current),'PRODUCTION_HOST_PENDING_OR_UNKNOWN_PROMOTION');
- const inventory=api(cli,'/v6/deployments',host,{projectId:provider.project,limit:'100'});
- need(Array.isArray(inventory.deployments)&&inventory.deployments.length>0&&inventory.pagination&&!inventory.pagination.next,
-  'PRODUCTION_HOST_DEPLOYMENT_INVENTORY_INCOMPLETE');
- const deployments=inventory.deployments as Remote['deployments'];
- need(deployments.every(row=>row.projectId===provider.project&&deploymentId.test(row.uid??row.id??'')&&
-  Number.isFinite(row.createdAt??row.created))&&new Set(deployments.map(row=>row.uid??row.id)).size===deployments.length,
-  'PRODUCTION_HOST_PROVIDER_INVENTORY_IDENTITY_INVALID');
+ function requireTerminalPromotion(){
+  const status=cli(['promote','status',provider.projectName,'--timeout=20s','--non-interactive']);
+  need(promotionIsTerminal(status.out,status.err,cli.version,provider.projectName,current),'PRODUCTION_HOST_PENDING_OR_UNKNOWN_PROMOTION');
+ }
+ requireTerminalPromotion();
+ function readInventory(){
+  const inventory=api(cli,'/v6/deployments',host,{projectId:provider.project,limit:'100'});
+  need(Array.isArray(inventory.deployments)&&inventory.deployments.length>0&&inventory.pagination&&!inventory.pagination.next,
+   'PRODUCTION_HOST_DEPLOYMENT_INVENTORY_INCOMPLETE');
+  const deployments=inventory.deployments as Remote['deployments'];
+  need(deployments.every(row=>row.projectId===provider.project&&deploymentId.test(row.uid??row.id??'')&&
+   Number.isFinite(row.createdAt??row.created))&&new Set(deployments.map(row=>row.uid??row.id)).size===deployments.length,
+   'PRODUCTION_HOST_PROVIDER_INVENTORY_IDENTITY_INVALID');
+  return deployments;
+ }
+ need(utc(plan.lease.startsAt),'PRODUCTION_HOST_INVENTORY_LEASE_START_INVALID');
  const start=Date.parse(plan.lease.startsAt);
- need(deployments.every(row=>(row.createdAt??row.created??0)>=start||['READY','ERROR','CANCELED'].includes(row.readyState??row.state??'')),
-  'PRODUCTION_HOST_PREEXISTING_PROVIDER_WORK_UNRESOLVED');
- return {alias,autoAssignCustomDomains:project.autoAssignCustomDomains,deployments:deployments.filter(row=>(row.createdAt??row.created??0)>=start)};
+ const withinWindow=(row:ListedDeployment)=>(row.createdAt??row.created??0)>=start;
+ const terminal=(row:ListedDeployment)=>['READY','ERROR','CANCELED'].includes(row.readyState??row.state??'');
+ const historicalBlock=(row:ListedDeployment)=>(row.readyState??row.state)==='BLOCKED'&&(row.target==null||row.target==='production')&&
+  (row.readyState===undefined||row.state===undefined||row.readyState===row.state)&&
+  (row.createdAt===undefined||row.created===undefined||row.createdAt===row.created)&&
+  (row.uid===undefined||row.id===undefined||row.uid===row.id);
+ const refusals=new Map<string,{createdAt:number;target:'production'|null}>();
+ let deployments=readInventory();
+ for(const row of deployments){
+  if(withinWindow(row)||terminal(row))continue;
+  const id=(row.uid??row.id)!;
+  const createdAt=(row.createdAt??row.created)!;
+  // Only the provider's exact denial evidence can explain a pre-lease BLOCKED row.
+  need(historicalBlock(row)&&Number.isSafeInteger(createdAt)&&createdAt>0&&id!==aliasId&&id!==project.targets?.production?.id,
+   'PRODUCTION_HOST_PREEXISTING_PROVIDER_WORK_UNRESOLVED');
+  const detail=api(cli,'/v13/deployments/'+id,host) as RefusalReadback|null;
+  const reason=detail?.seatBlock?.blockCode;
+  const cliRefusal=detail?.source==='cli'&&detail.target==='production'&&detail.seatBlock?.isVerified===false&&
+   (reason==='TEAM_ACCESS_REQUIRED'||reason==='COMMIT_AUTHOR_REQUIRED');
+  const unassignedGitRefusal=detail?.source==='git'&&detail.target===null&&detail.seatBlock?.isVerified===undefined&&reason==='COMMIT_AUTHOR_REQUIRED';
+  need(detail?.id===id&&detail.projectId===provider.project&&detail.createdAt===createdAt&&detail.readyState==='BLOCKED'&&
+   (detail.state===undefined||detail.state==='BLOCKED')&&(row.target===undefined||row.target===detail.target)&&
+   (cliRefusal||unassignedGitRefusal)&&detail.alwaysRefuseToBuild===true&&detail.buildSkipped===true&&
+   detail.isInConcurrentBuildsQueue===false&&detail.isInSystemBuildsQueue===false&&detail.aliasAssigned===false&&
+   Array.isArray(detail.builds)&&detail.builds.length===0,'PRODUCTION_HOST_PREEXISTING_PROVIDER_WORK_UNRESOLVED');
+  refusals.set(id,{createdAt,target:cliRefusal?'production':null});
+ }
+ if(refusals.size){
+  // Detail reads can take time. Keep the inventory and routing observations current for the caller.
+  const checkedProject=readProject();
+  need(checkedProject.autoAssignCustomDomains===project.autoAssignCustomDomains&&
+   checkedProject.targets?.production?.id===project.targets?.production?.id&&
+   !refusals.has(checkedProject.targets?.production?.id),'PRODUCTION_HOST_PROJECT_CHANGED_DURING_REFUSAL_CHECK');
+  deployments=readInventory();
+  const refreshed=new Map(deployments.map(row=>[(row.uid??row.id)!,row]));
+  need([...refusals].every(([id,confirmed])=>{
+   const row=refreshed.get(id);
+   return row&&historicalBlock(row)&&confirmed.createdAt===(row.createdAt??row.created)&&
+    (row.target===undefined||row.target===confirmed.target);
+  })&&deployments.every(row=>refusals.has((row.uid??row.id)!)||withinWindow(row)||terminal(row)),
+   'PRODUCTION_HOST_PREEXISTING_PROVIDER_WORK_UNRESOLVED');
+  need(readCanonical().id===aliasId,'PRODUCTION_HOST_CANONICAL_ALIAS_CHANGED_DURING_REFUSAL_CHECK');
+  requireTerminalPromotion();
+ }
+ for(const {deployment,nonce} of expectedStages){
+  const stages=deployments.filter(row=>row.meta?.smartkpiObservation===nonce);
+  need(stages.length===1&&(stages[0].uid??stages[0].id)===deployment,
+   'PRODUCTION_HOST_STAGE_RESUME_PROVIDER_STAGE_INVENTORY_MISMATCH');
+ }
+ return {alias,autoAssignCustomDomains:project.autoAssignCustomDomains,deployments:deployments.filter(withinWindow)};
 }
 
 export function verifyServing(cli:Cli,host:Host,remote:Remote,expected:{deployment:string;candidate:string}){
@@ -268,21 +334,21 @@ function verifyExistingStage(cli:Cli,host:Host,plan:RouteScope,slot:Slot,stage:B
   row.meta?.smartkpiArchiveSha256===stage.archiveSha256&&row.meta?.smartkpiPairSlot===slot,'PRODUCTION_HOST_CURRENT_STAGED_PAIR_CHANGED');
 }
 
-export async function snapshotProductionRoute(host:Host,plan:RouteScope,expected:Immutable,staged:Record<Slot,Immutable>,allowUnhealthy=false){
+export async function snapshotProductionRoute(host:Host,plan:RouteScope,expected:Immutable,staged:Record<Slot,Immutable>,allowUnhealthy=false,assignmentEnabled=false){
  need(Object.entries(host.provider).every(([field,value])=>plan.provider[field as keyof Provider]===value)&&
   staged.primary.candidate===plan.pair.primary&&staged.fallback.candidate===plan.pair.fallback,
   'PRODUCTION_HOST_PROJECT_SCOPE_MISMATCH');
  const candidate=realpathSync(plan.verification.candidateRepo);
  const directory=external(host.stateDirectory,candidate);
  const cli=cliFor(host,candidate);
- const before=inspectRoute(cli,host,plan);
+ const before=inspectRoute(cli,host,plan,assignmentEnabled);
  ensureExclusiveInventory(before,directory,plan);
  verifyServing(cli,host,before,expected);
  const bindings={primary:readBound(directory,plan,'primary'),fallback:readBound(directory,plan,'fallback')};
  for(const slot of ['primary','fallback'] as const)verifyExistingStage(cli,host,plan,slot,bindings[slot],staged[slot].deployment);
  const healthy=await probeHealth(host);
  need(healthy||allowUnhealthy,'PRODUCTION_HOST_CANONICAL_SMOKE_FAILED');
- const after=inspectRoute(cli,host,plan);
+ const after=inspectRoute(cli,host,plan,assignmentEnabled);
  ensureExclusiveInventory(after,directory,plan);
  verifyServing(cli,host,after,expected);
  return {observedAt:new Date().toISOString(),canonical:expected,healthy,bindings};
@@ -342,6 +408,17 @@ async function requestScopedStageProbe(stage:{id:string;url:string},provider:Pro
  }catch{return false;}
 }
 
+export async function verifyProtectedStage(cli:Cli,host:Host,plan:Permit,journal:Journal,candidateId:string|undefined,expectedHost?:string){
+ need(candidateId&&deploymentId.test(candidateId),'PRODUCTION_HOST_PROVIDER_STAGE_IDENTITY_INVALID');
+ const {id,url}=checkedStagedDeployment(api(cli,'/v13/deployments/'+candidateId,host),plan,journal);
+ need(id===candidateId&&(!expectedHost||url===expectedHost),'PRODUCTION_HOST_PROVIDER_STAGE_IDENTITY_INVALID');
+ const anonymous=await publicFetch('https://'+url+'/api/health');
+ const sso=new URL(anonymous.headers.get('location')??'/','https://'+url);
+ await anonymous.body?.cancel();
+ need(anonymous.status===302&&sso.origin==='https://vercel.com'&&sso.pathname==='/sso-api','PRODUCTION_HOST_STAGE_PROTECTION_WRONG');
+ return {id,url};
+}
+
 async function reconcile(cli:Cli,host:Host,plan:Permit,directory:string,file:string,entry:StagingJournal){
  const remote=inspectRoute(cli,host,plan);
  ensureExclusiveInventory(remote,directory,plan);
@@ -350,14 +427,7 @@ async function reconcile(cli:Cli,host:Host,plan:Permit,directory:string,file:str
   const assigned=remote.deployments.filter(row=>row.meta?.smartkpiObservation===entry.nonce);
   need(assigned.length<=1,'PRODUCTION_HOST_DUPLICATE_STAGE_PROVIDER_TARGET');
   if(!assigned.length||(assigned[0].readyState??assigned[0].state)!=='READY')return {status:'STAGE_OUTCOME_UNCONFIRMED'};
-  const candidateId=assigned[0].uid??assigned[0].id;
-  const {id,url}=checkedStagedDeployment(api(cli,'/v13/deployments/'+candidateId,host),plan,entry);
-  need(id===candidateId,'PRODUCTION_HOST_PROVIDER_STAGE_IDENTITY_INVALID');
-  const probeUrl='https://'+url+'/api/health';
-  const anonymous=await publicFetch(probeUrl);
-  const sso=new URL(anonymous.headers.get('location')??'/','https://'+url);
-  await anonymous.body?.cancel();
-  need(anonymous.status===302&&sso.origin==='https://vercel.com'&&sso.pathname==='/sso-api','PRODUCTION_HOST_STAGE_PROTECTION_WRONG');
+  const {id,url}=await verifyProtectedStage(cli,host,plan,entry,assigned[0].uid??assigned[0].id);
   need(utc(entry.expiresAt),'PRODUCTION_HOST_STAGE_CHALLENGE_WINDOW_INVALID');
   let observation=entry;
   const configuredBypass=process.env.SMARTKPI_STAGE_PROBE_BYPASS;
