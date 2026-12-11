@@ -140,6 +140,52 @@ node --experimental-strip-types scripts/operate-production-window.ts reconcile <
 node --experimental-strip-types scripts/operate-production-window.ts retry <fresh-operation-envelope>
 ```
 
+### ใช้ staged pair เดิมใน lease ใหม่
+
+รอบที่ทำ Stage ทั้งสอง slot แล้วคืน Auto-assign ด้วย `abort` สามารถใช้ release ID เดิมกับ lease ใหม่ที่ PM อนุมัติ หลังปิด window เดิม ให้เก็บ archive `production-assignment-window-<release-id>.json`, stage journals สองไฟล์, signed Stage permits เดิม และหลักฐานที่ permits อ้างถึง รวมผลอ่าน PostgreSQL และ packaging proofs
+
+ตั้ง `stageHistoryAuthorities` ใน host config ให้มี public keys ที่ได้รับอนุมัติสำหรับตรวจ Stage เดิม พร้อม operations `stage-fallback` และ `stage-primary` ตาม scope เดิม Lease ใหม่ใช้ operational authority ใน `authorities` สำหรับการลงนามคำขอใหม่
+
+ผู้ลงนามที่มี scope `resume-stage-window` ใช้ schema `smartkpi.production-stage-window-resume.v1` และระบุ `operation: "resume-stage-window"`, `approvalReference`, `releaseId`, `provider`, `pair`, `predecessor`, `lease`, `verification`, `databaseWitness`, `baseEpoch` และ `staged: {primary, fallback}` พร้อม exact deployment และ candidate ของแต่ละ slot ใส่ SHA-256 ของ original archive ใน `originalWindowSha256` และระบุ `originalStages: {primary, fallback}` โดยแต่ละรายการมี `permit` เป็น evidence `{file, sha256}` ของซองเดิม และ `journalSha256` ของ journal เดิม
+
+ใช้ official `--preflight` ฉบับปัจจุบันที่อนุมัติให้ promote สอง immutable IDs ภายใต้ lease ใหม่ SQL witness แบบอ่านอย่างเดียวใช้ `operation: "stage-fallback"` และต้องยืนยัน incumbent ที่ `baseEpoch` ยัง open พร้อม OIDs และ writer fingerprints เดิมทั้งหกยัง eligible และยังไม่ activated ตัวควบคุมยืนยันลายเซ็นและ digest ของ Stage เดิมทั้งสอง ตรวจ Vercel ว่าสอง deployment ยัง READY และมี SSO และยืนยัน canonical ของ incumbent ก่อนเปิด window รอบใหม่ เมื่อมี route หรือ native intent ของรอบนี้ให้ตรวจผลของ intent นั้นก่อนดำเนินงานอื่น
+
+```text
+node --experimental-strip-types scripts/operate-production-stage-resume.ts apply <signed-resume-envelope>
+node --experimental-strip-types scripts/operate-production-stage-resume.ts reconcile <same-signed-resume-envelope>
+```
+
+เมื่อ `apply` ส่งคำขอแล้ว ตัวควบคุมบันทึก `REQUESTED` และยืนยัน `OPEN` จาก readback เดิม `reconcile` ใช้ซองเดิมเพื่ออ่านผล หากได้ `REQUEST_NOT_APPLIED` ใช้ `retry` ได้หนึ่งครั้งเมื่อ lease และ witness ในซองยังมีผล หลังได้ `OPEN` ทำ native close, promote, reopen, verify และ restore ด้วย permits ของ lease ใหม่ ถ้าจบก่อน cutover ใช้ signed `abort` ตามขั้นตอน assignment window หลักฐานเดิมคงอยู่ใน archive เดิม โดยการคืน window ครั้งนี้จะบันทึกที่ `production-assignment-window-<release-id>-resumed.json`
+
+### คืน Auto-assign เมื่อ resumed window ค้างก่อน cutover
+
+หาก lease ของ resumed window หมดอายุขณะ Auto-assign ยัง OFF หรือบัญชี standby ถูกปิดจน `abort` ปกติใช้ไม่ได้ ให้ใช้สิทธิ์ `cleanup-stage-resume` ที่ PM อนุมัติแยก เริ่ม lease ใหม่ไม่เกิน 30 นาที ผูกกับ `releaseId`, `provider`, `pair`, `predecessor`, `baseEpoch`, `verification`, `databaseWitness` และ `approvalReference` ใน schema `smartkpi.production-stage-resume-cleanup.v1` ใส่ `previousResumeLease` และ `previousResumePermitSha256` จาก `resumedFrom` และคำนวณ `previousWindowSha256` จากไบต์ของ window journal ปัจจุบัน การขอ cleanup ใช้ได้ก่อนมี route หรือ native intent ของรอบนี้เท่านั้น
+
+อ่าน witness จาก Supabase SQL Editor ของ Production project ที่ได้รับอนุมัติ แทน `<release-id>` และ `<project-ref>` ด้วยค่าจากขอบเขต PM เก็บ JSON object ในคอลัมน์ `cleanup_witness` เป็นไฟล์ และอ้าง SHA-256 ของไฟล์นั้นใน `databaseWitness`
+
+```sql
+begin read only;
+set local role pm_cutover_owner;
+select jsonb_build_object(
+  'schema', 'smartkpi.production-stage-resume-cleanup-witness.v1',
+  'operation', 'cleanup-stage-resume', 'releaseId', '<release-id>',
+  'databaseProject', '<project-ref>', 'scopeSha256', encode(sha256(convert_to(s.scope, 'UTF8')), 'hex'),
+  'database', current_database(), 'sessionUser', session_user, 'effectiveUser', current_user,
+  'phase', s.phase, 'epoch', s.epoch, 'activeDeployment', s.deployment,
+  'cutoff', (select jsonb_build_object('epoch', c.epoch) from pm_cutover.cutoff c where c.epoch = s.epoch),
+  'observedAt', to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+) as cleanup_witness
+from pm_cutover.state s where s.singleton;
+commit;
+```
+
+```text
+node --experimental-strip-types scripts/operate-production-stage-resume-cleanup.ts apply <signed-cleanup-envelope>
+node --experimental-strip-types scripts/operate-production-stage-resume-cleanup.ts reconcile <same-signed-cleanup-envelope>
+```
+
+Controller ตรวจว่า Production ยังเสิร์ฟ incumbent ที่ healthy และ PostgreSQL ยัง open ใน epoch เดิมโดยมี `cutoff: null` ใช้ witness อายุไม่เกินห้านาที และตรวจ inventory ตั้งแต่เริ่ม resumed lease ก่อนคืน Auto-assign เป็น ON หากอ่านพบ ON อยู่แล้วจะบันทึกผลจาก readback จาก `REQUEST_NOT_APPLIED` ใช้ `retry` ได้หนึ่งครั้งภายใน lease และอายุ witness เดิม ไฟล์ `production-assignment-window-<release-id>-before-cleanup-<sha256>.json` เก็บไบต์ journal ที่ลงนามไว้เพื่อใช้ตรวจครั้งต่อไป
+
 ## รัน pipeline ตามลำดับด้วยคำสั่งเดียว
 
 ผู้ดูแล release host เปิดใช้ `scripts/run-production-pipeline.ts` ด้วยบัญชีของ host ที่ได้รับอนุมัติ ใช้ไดเรกทอรี input นอก checkout และ state directory ที่อนุญาตเฉพาะ operator ตัวรันใช้ signed envelope ของแต่ละขั้นจาก authority ที่กำหนดใน host config ชื่อไฟล์เรียงตามงานดังนี้
@@ -154,8 +200,11 @@ node --experimental-strip-types scripts/operate-production-window.ts retry <fres
 
 ```text
 node --experimental-strip-types scripts/run-production-pipeline.ts primary <release-id> <absolute-signed-input-directory> 1800
+node --experimental-strip-types scripts/run-production-pipeline.ts primary-resume <release-id> <absolute-signed-input-directory> 1800
 node --experimental-strip-types scripts/run-production-pipeline.ts fallback <release-id> <absolute-signed-input-directory> 1800
 ```
+
+โหมด `primary-resume` เริ่มด้วย `resume-window.json` แล้วใช้ `close-primary.json`, `route-primary.json`, `reopen-primary.json`, `verify-primary.json` และ `restore-primary.json` หลัง window เปิด ตัวรันผูก checkpoints กับ digest ของ resumed lease และซอง resume และยืนยัน canonical, API health, readiness และ Auto-assign ON สดหลัง restore ก่อนรายงานผลสุดท้าย
 
 ระหว่าง Stage ให้ secret store ตั้งตัวแปร runtime ทั้งสามด้วย prefix `SMARTKPI_PRIMARY_` หรือ `SMARTKPI_FALLBACK_` ตาม slot เช่น `SMARTKPI_PRIMARY_SUPABASE_DB_URL` ตัวรันส่งเฉพาะค่าของ slot นั้นไปยัง subprocess ที่อัปโหลด ขั้น native ใช้ Supabase SQL Editor ตามนโยบายของ PM ตัวรันคืนไฟล์ SQL ที่ตรวจ hash พร้อมคำสั่งอ่านยืนยัน ผลจาก observer ที่ลงนามและตรงกับ transaction จึงปลดล็อกขั้นถัดไป
 

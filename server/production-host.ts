@@ -17,6 +17,7 @@ export type Permit={
  verification:{candidateRepo:string;manifest:EvidenceFile;bundle:EvidenceFile;hostedCi:EvidenceFile};
  databaseWitness:EvidenceFile;artifact?:Artifact;staged?:Record<Slot,Immutable>;
 };
+export type PermitScope=Pick<Permit,'releaseId'|'provider'|'pair'|'predecessor'|'lease'|'verification'|'databaseWitness'>;
 export type Authority={keyId:string;publicKeyPem:string;operations:string[]};
 export type Binding={deployment:string;candidate:string;archiveSha256:string;writers:Writer[];host?:string};
 export type Journal={
@@ -58,18 +59,22 @@ export function readAuthorizedPayload(input:unknown,authorities:readonly Authori
  return {payload,permitSha256:sha256(outer.payload)};
 }
 
-export function readPermit(input:unknown, provider:Provider, authorities:readonly Authority[], at=Date.now(), historical=false){
- const {payload,permitSha256}=readAuthorizedPayload(input,authorities);
- const plan=payload as Permit;
+export function requirePermitScope(plan:PermitScope,provider:Provider,at:number,historical:boolean){
  const expiry=Date.parse(plan?.lease?.expiresAt);
- need(plan?.schema==='smartkpi.production-host-permit.v1'&&ops.includes(plan.operation)&&
-  /^[a-f0-9]{8,32}$/.test(plan.releaseId)&&Object.entries(provider).every(([k,v])=>plan.provider?.[k as keyof Provider]===v)&&
+ need(/^[a-f0-9]{8,32}$/.test(plan.releaseId)&&Object.entries(provider).every(([k,v])=>plan.provider?.[k as keyof Provider]===v)&&
   slots.every(slot=>hex40.test(plan.pair?.[slot]))&&plan.pair.primary!==plan.pair.fallback&&
   deploymentId.test(plan.predecessor?.deployment)&&hex40.test(plan.predecessor?.candidate)&&
   utc(plan.lease?.startsAt)&&utc(plan.lease.expiresAt)&&Date.parse(plan.lease.startsAt)<expiry&&Date.parse(plan.lease.startsAt)<=at&&
   (historical||at<expiry)&&text(plan.lease.reference)&&text(plan.lease.operator)&&
   text(plan.verification?.candidateRepo)&&[plan.verification?.manifest,plan.verification?.bundle,plan.verification?.hostedCi,plan.databaseWitness].every(evidence),
  'PRODUCTION_HOST_EXACT_SCOPED_LEASE_REQUIRED');
+}
+
+export function readPermit(input:unknown, provider:Provider, authorities:readonly Authority[], at=Date.now(), historical=false){
+ const {payload,permitSha256}=readAuthorizedPayload(input,authorities);
+ const plan=payload as Permit;
+ need(plan?.schema==='smartkpi.production-host-permit.v1'&&ops.includes(plan.operation),'PRODUCTION_HOST_EXACT_SCOPED_LEASE_REQUIRED');
+ requirePermitScope(plan,provider,at,historical);
  if(isStage(plan.operation))need(plan.artifact&&text(plan.artifact.directory)&&hex64.test(plan.artifact.archiveSha256)&&
    hex64.test(plan.artifact.inputSha256)&&evidence(plan.artifact.packaging)&&writers(plan.artifact.writers)&&!plan.staged,
   'PRODUCTION_HOST_EXACT_PRODUCTION_ARTIFACT_REQUIRED');
@@ -88,7 +93,7 @@ export function checkedPackaging(plan:Permit,input:unknown){
  return proof;
 }
 
-function freshDatabaseWitness(plan:Permit,input:unknown,at:number){
+export function freshDatabaseWitness(plan:Pick<Permit,'releaseId'|'operation'|'provider'|'lease'>,input:unknown,at:number){
  const row=input as {schema:string;releaseId:string;operation:Operation;phase:string;epoch:number;databaseProject:string;scopeSha256:string;
   database:string;sessionUser:string;effectiveUser:string;activeDeployment?:string|null;cutoff?:{epoch:number;highWater:number;closedAt:string};
   observedAt:string;legacyWritesPreserved?:boolean;writers: Array<Writer&{deployment?:string;oid:string;eligible:boolean;slot:Slot;activatedEpoch?:number|null;passwordExpiresAt:string}>;

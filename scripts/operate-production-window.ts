@@ -6,7 +6,7 @@ import {
   type Journal, type Permit,
 } from '../server/production-host.ts';
 import {
-  archiveWindow, assertActiveWindow, matchesWindow, readWindow, sameDeployment, observeWindow, sendWindowChange, windowRetryOf, windowTarget,
+  archiveWindow, assertActiveWindow, assertStageResumeHistory, matchesWindow, readWindow, sameDeployment, observeWindow, sendWindowChange, windowRetryOf, windowTarget,
   type WindowAction, type WindowRecord,
 } from '../server/production-window.ts';
 import {
@@ -14,7 +14,7 @@ import {
   probeHealth, readBound, releaseVerdict, verifyServing, withProductionHostLock,
 } from './operate-production-release.ts';
 
-type Command = WindowAction | 'reconcile' | 'retry';
+type Command = Exclude<WindowAction, 'resume' | 'cleanup'> | 'reconcile' | 'retry';
 
 export async function operateWindow(command: Command, envelope: string) {
   need(['open', 'restore', 'abort', 'reconcile', 'retry'].includes(command), 'PRODUCTION_HOST_WINDOW_COMMAND_INVALID');
@@ -35,6 +35,8 @@ export async function operateWindow(command: Command, envelope: string) {
     const continuing = command === 'retry' || command === 'reconcile';
     if (continuing) need(previous && matchesWindow(previous, plan), 'PRODUCTION_HOST_MATCHING_WINDOW_REQUIRED');
     const action = continuing ? previous!.action : command as WindowAction;
+    need(action === 'open' || action === 'abort' || action === 'restore', 'PRODUCTION_HOST_SIGNED_RESUME_COMMAND_REQUIRED');
+    if (continuing && previous!.resumedFrom) assertStageResumeHistory(directory, plan.releaseId, previous!.resumedFrom);
     need(allowed.includes(action), 'PRODUCTION_HOST_ASSIGNMENT_ACTION_OUTSIDE_PERMIT');
     const target = windowTarget(action, plan);
     const desired = action !== 'open';
@@ -92,6 +94,7 @@ export async function operateWindow(command: Command, envelope: string) {
       initial:action === 'open' ? target : previous!.initial, target, action, status:'REQUESTED',
       requestedAt:new Date().toISOString(),
       ...(command==='retry' && {retryOf:windowRetryOf(previous!)}),
+      ...(action!=='open' && previous?.resumedFrom && {resumedFrom:previous.resumedFrom}),
     };
     const path = '/v9/projects/' + host.provider.project + '?' + new URLSearchParams({teamId:host.provider.teamId});
     return sendWindowChange(directory, request, plan.lease.expiresAt, enabled => {

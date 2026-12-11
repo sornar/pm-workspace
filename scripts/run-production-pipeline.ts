@@ -4,33 +4,36 @@ import {existsSync, linkSync, readFileSync, realpathSync, unlinkSync, writeFileS
 import {basename, dirname, isAbsolute, join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {external, hostConfig, json} from './operate-production-release.ts';
-import {need, sha256, stores, type Slot} from '../server/production-host.ts';
-import {readWindow} from '../server/production-window.ts';
+import {external, hostConfig, json, snapshotProductionRoute} from './operate-production-release.ts';
+import {need, sha256, stores, type Journal, type Permit, type Slot} from '../server/production-host.ts';
+import {assertNoIncompatibleStageResumeCheckpoints, readStageResumePermit, requireStageResumeTerminal, stageResumeCheckpointPrefix} from '../server/production-stage-resume.ts';
+import {assertStageResumeHistory, readWindow, windowArchivePath} from '../server/production-window.ts';
 
-type Tool = 'window' | 'release' | 'native';
-type Flow = 'primary' | 'fallback';
+type Tool = 'window' | 'release' | 'native' | 'stage-resume';
+type Flow = 'primary' | 'primary-resume' | 'fallback';
 type Step = {id:string; tool:Tool; operation:string; action:string; success:string[]};
 type NativeEvidence = {witness:string;sha256:string;phase:'open'|'closed';epoch:number;cutoff?:{epoch:number;highWater:number;closedAt:string}};
 type SqlEditorHandoff = {sql:string;sqlSha256:string;readbackSql:string;readbackSqlSha256:string;signedReadback:string;challenge:string;expiresAt:string};
 type Result = {status:string;code?:string;probeUrl?:string;deployment?:string;expiresAt?:string;nativeEvidence?:NativeEvidence;sqlEditor?:SqlEditorHandoff};
+type ResumeContext = ReturnType<typeof readStageResumePermit>;
 const step = (id:string, tool:Tool, operation:string, action:string, ...success:string[]):Step =>
   ({id, tool, operation, action, success});
 
 export function pipelineSteps(flow:Flow):Step[] {
-  const target = flow === 'primary' ? 'promote' : 'rollback';
-  const result = flow === 'primary' ? 'PRODUCTION_RELEASE_VERIFIED' : 'PRODUCTION_ROLLBACK_VERIFIED';
+  const slot = flow === 'fallback' ? 'fallback' : 'primary';
+  const target = slot === 'primary' ? 'promote' : 'rollback';
+  const result = slot === 'primary' ? 'PRODUCTION_RELEASE_VERIFIED' : 'PRODUCTION_ROLLBACK_VERIFIED';
   const prepare = flow === 'primary' ? [
     step('open-window','window','stage-fallback','open','OPEN'),
     step('stage-fallback','release','stage-fallback','apply','STAGED_AND_BOUND'),
     step('stage-primary','release','stage-primary','apply','STAGED_AND_BOUND'),
-  ] : [];
+  ] : flow === 'primary-resume' ? [step('resume-window','stage-resume','resume-stage-window','apply','OPEN')] : [];
   return [...prepare,
-    step('close-' + flow,'native','native-close-' + flow,'apply','VERIFIED'),
-    step('route-' + flow,'release',target,'apply','ROUTE_VERIFIED_AWAITING_NATIVE_REOPEN','ROUTE_VERIFIED'),
-    step('reopen-' + flow,'native','native-reopen-' + flow,'apply','VERIFIED'),
-    step('verify-' + flow,'release',target,'verify',result),
-    step('restore-' + flow,'window',target,'restore','RESTORED'),
+    step('close-' + slot,'native','native-close-' + slot,'apply','VERIFIED'),
+    step('route-' + slot,'release',target,'apply','ROUTE_VERIFIED_AWAITING_NATIVE_REOPEN','ROUTE_VERIFIED'),
+    step('reopen-' + slot,'native','native-reopen-' + slot,'apply','VERIFIED'),
+    step('verify-' + slot,'release',target,'verify',result),
+    step('restore-' + slot,'window',target,'restore','RESTORED'),
   ];
 }
 
@@ -51,9 +54,10 @@ export function operationEnvironment(input:Readonly<Record<string,string|undefin
 }
 
 export function childAction(directory:string, round:string, current:Step) {
-  if (current.tool === 'window') {
+  if (current.tool === 'window' || current.tool === 'stage-resume') {
     const w = readWindow(directory);
-    if (w?.releaseId === round && w.action === current.action) return 'reconcile';
+    const action = current.tool === 'stage-resume' ? 'resume' : current.action;
+    if (w?.releaseId === round && w.action === action) return 'reconcile';
   } else if (current.action === 'apply') {
     const suffix = current.tool === 'native' ? '-intent.json' : '.json';
     if (existsSync(join(directory, round + '-' + current.operation + suffix))) return 'reconcile';
@@ -134,7 +138,8 @@ function invoke(current:Step, action:string, permit:string, directory:string):Re
 }
 
 export function requiresChildRetry(tool:Tool,action:string,status:string){
-  return action==='reconcile'&&((tool==='native'&&status==='NOT_APPLIED')||(tool==='window'&&status==='REQUEST_NOT_APPLIED'));
+  return action==='reconcile'&&((tool==='native'&&status==='NOT_APPLIED')||
+    ((tool==='window'||tool==='stage-resume')&&status==='REQUEST_NOT_APPLIED'));
 }
 
 function storeOnce(path:string, bytes:Buffer|string) {
@@ -149,12 +154,13 @@ function storeOnce(path:string, bytes:Buffer|string) {
   need(readFileSync(path).equals(contents),'PRODUCTION_HOST_PIPELINE_IMMUTABLE_RECORD_CONFLICT');
 }
 
-function runCycle(flow:Flow, round:string, inbox:string, directory:string, project:string) {
-  const checkpointPath = (current:Step) => join(directory, round + '-pipeline-' + current.id + '.json');
+function runCycle(flow:Flow, round:string, inbox:string, directory:string, project:string, prefix:string, resume?:ResumeContext) {
+  const checkpointPath = (current:Step) => join(directory, prefix + '-' + current.id + '.json');
   const completed = (current:Step) => {
     if (!existsSync(checkpointPath(current))) return false;
-    const record = json(checkpointPath(current)) as {round:string;project:string;step:string;status:string};
-    need(record.round === round && record.project === project && record.step === current.id && current.success.includes(record.status),
+    const record = json(checkpointPath(current)) as {round:string;project:string;step:string;status:string;resumePermitSha256?:string};
+    need(record.round === round && record.project === project && record.step === current.id && current.success.includes(record.status) &&
+      record.resumePermitSha256 === resume?.permitSha256,
       'PRODUCTION_HOST_PIPELINE_CHECKPOINT_INVALID');
     return true;
   };
@@ -167,8 +173,10 @@ function runCycle(flow:Flow, round:string, inbox:string, directory:string, proje
       return {status:'AWAITING_SIGNED_INPUT',...(evidence && {nativeEvidence:evidence})};
     }
     const envelope = json(path,256*1024) as {payload:string};
-    const payload = JSON.parse(envelope.payload) as {releaseId:string;operation:string;verification:{candidateRepo:string}};
+    const payload = JSON.parse(envelope.payload) as {releaseId:string;operation:string;verification:{candidateRepo:string};lease?:Permit['lease']};
     need(payload.releaseId === round && payload.operation === current.operation,'PRODUCTION_HOST_PIPELINE_ENVELOPE_SCOPE_MISMATCH');
+    if (resume) need(payload.lease && stageResumeCheckpointPrefix({releaseId:round,lease:payload.lease}) === prefix,
+      'PRODUCTION_HOST_STAGE_RESUME_PIPELINE_LEASE_MISMATCH');
     const candidate = realpathSync(payload.verification.candidateRepo);
     external(inbox,candidate);
     external(path,candidate);
@@ -185,35 +193,69 @@ function runCycle(flow:Flow, round:string, inbox:string, directory:string, proje
   return runSteps(pipelineSteps(flow),completed,execute,(current,result)=>{
     // Child controls serialize mutations. Concurrent drivers can only record the same verified step.
     const record = JSON.stringify({round,project,step:current.id,status:result.status,
+      ...(resume && {resumePermitSha256:resume.permitSha256}),
       ...(result.nativeEvidence && {nativeEvidence:result.nativeEvidence})}) + '\n';
     storeOnce(checkpointPath(current),record);
   });
 }
 
 async function main([mode,round,path,waitSeconds='0',...extra]:string[]) {
-  need((mode === 'primary' || mode === 'fallback') && /^[a-f0-9]{8,32}$/.test(round ?? '') &&
+  need((mode === 'primary' || mode === 'primary-resume' || mode === 'fallback') && /^[a-f0-9]{8,32}$/.test(round ?? '') &&
     isAbsolute(path ?? '') && /^\d{1,5}$/.test(waitSeconds) && Number(waitSeconds) <= 7200 && !extra.length,
     'PRODUCTION_HOST_PIPELINE_ARGUMENTS_INVALID');
   const host = hostConfig(), directory = external(host.stateDirectory), inbox = external(path);
   let flow:Flow = mode;
   const deadline = Date.now() + Number(waitSeconds)*1000;
+  const active = readWindow(directory);
+  const previouslyResumed = active?.releaseId === round && !!active.resumedFrom;
+  need(mode !== 'primary' || !previouslyResumed,'PRODUCTION_HOST_STAGE_RESUME_PIPELINE_MODE_REQUIRED');
+  const resumeMode = mode === 'primary-resume' || (mode === 'fallback' && previouslyResumed);
+  const resumeFile = join(inbox,'resume-window.json');
+  let resume:ResumeContext|undefined;
+  if (resumeMode) {
+    // Legacy follow-on receipts cannot supply any completed step in the resumed lease.
+    assertNoIncompatibleStageResumeCheckpoints(directory,round,
+      previouslyResumed ? stageResumeCheckpointPrefix({releaseId:round,lease:active.resumedFrom!.lease}) : undefined);
+    while (!existsSync(resumeFile) && Date.now() < deadline) await wait(Math.min(10_000,Math.max(0,deadline-Date.now())));
+    if (!existsSync(resumeFile)) return {status:'AWAITING_SIGNED_INPUT',step:'resume-window',round,flow};
+    resume = readStageResumePermit(json(resumeFile,256*1024),host.provider,host.authorities,Date.now(),true);
+    need(resume.plan.releaseId===round && (!previouslyResumed || active.resumedFrom!.permitSha256===resume.permitSha256),
+      'PRODUCTION_HOST_STAGE_RESUME_PIPELINE_LEASE_MISMATCH');
+    external(resumeFile,resume.plan.verification.candidateRepo);
+  }
+  const prefix = resume ? stageResumeCheckpointPrefix(resume.plan) : round + '-pipeline';
+  if (resume) assertNoIncompatibleStageResumeCheckpoints(directory,round,prefix);
   const pending = ['AWAITING_SIGNED_INPUT','STAGE_OUTCOME_UNCONFIRMED','READY_AWAITING_BINDING','ROUTE_OUTCOME_UNCONFIRMED',
     'PROVIDER_OUTCOME_UNCONFIRMED','CHILD_OUTCOME_UNCONFIRMED','OUTCOME_UNCONFIRMED'];
   for (;;) {
     // A confirmed unhealthy primary selects recovery. The fallback has its own signed authorizations.
-    const recovery = join(directory,round + '-pipeline-recovery.json');
+    const recovery = join(directory,prefix + '-recovery.json');
     if (existsSync(recovery)) {
-      const record = json(recovery) as {round:string;project:string;reason:string};
-      need(record.round === round && record.project === host.provider.project && record.reason === 'ROUTED_UNHEALTHY','PRODUCTION_HOST_RECOVERY_CHECKPOINT_INVALID');
+      const record = json(recovery) as {round:string;project:string;reason:string;resumePermitSha256?:string};
+      need(record.round === round && record.project === host.provider.project && record.reason === 'ROUTED_UNHEALTHY' &&
+        record.resumePermitSha256 === resume?.permitSha256,'PRODUCTION_HOST_RECOVERY_CHECKPOINT_INVALID');
       flow = 'fallback';
     }
-    const result = runCycle(flow,round,inbox,directory,host.provider.project);
-    if (result.status === 'ROUTED_UNHEALTHY' && flow === 'primary' && result.step === 'route-primary') {
-      storeOnce(recovery,JSON.stringify({round,project:host.provider.project,reason:result.status}));
+    const result = runCycle(flow,round,inbox,directory,host.provider.project,prefix,resume);
+    if (result.status === 'ROUTED_UNHEALTHY' && flow !== 'fallback' && result.step === 'route-primary') {
+      storeOnce(recovery,JSON.stringify({round,project:host.provider.project,reason:result.status,...(resume && {resumePermitSha256:resume.permitSha256})}));
       flow = 'fallback';
       continue;
     }
-    if (result.status === 'COMPLETE') return {status:flow === 'primary' ? 'PRODUCTION_RELEASE_VERIFIED' : 'PRODUCTION_ROLLBACK_VERIFIED',round};
+    if (result.status === 'COMPLETE') {
+      if (resume) {
+        const {plan,permitSha256} = resume;
+        const slot = flow === 'fallback' ? 'fallback' : 'primary';
+        const journal = json(join(directory,round + (slot === 'fallback' ? '-rollback.json' : '-promote.json'))) as Journal;
+        const window = readWindow(directory);
+        const target = requireStageResumeTerminal(plan,permitSha256,slot,window,journal);
+        assertStageResumeHistory(directory,round,window!.resumedFrom!);
+        need(readFileSync(windowArchivePath(directory,round,true),'utf8')===JSON.stringify(window,null,2)+'\n',
+          'PRODUCTION_HOST_STAGE_RESUME_WINDOW_ARCHIVE_CHANGED');
+        await snapshotProductionRoute(host,plan,target,plan.staged,false,true);
+      }
+      return {status:flow === 'fallback' ? 'PRODUCTION_ROLLBACK_VERIFIED' : 'PRODUCTION_RELEASE_VERIFIED',round};
+    }
     if (!pending.includes(result.status) || Date.now() >= deadline) return {...result,round,flow};
     await wait(Math.min(10_000, Math.max(0,deadline-Date.now())));
   }

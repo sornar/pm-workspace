@@ -3,7 +3,15 @@ import {existsSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {need, sha256, type Immutable, type Permit} from './production-host.ts';
 
-export type WindowAction = 'open' | 'restore' | 'abort';
+export type WindowAction = 'open' | 'resume' | 'restore' | 'abort' | 'cleanup';
+export type StageResumeWindow = {
+  permitSha256: string;
+  archiveSha256: string;
+  journalSha256: Record<'primary' | 'fallback', string>;
+  lease: Permit['lease'];
+  baseEpoch: number;
+};
+export type StageResumeCleanupWindow = {permitSha256:string; previousWindowSha256:string; lease:Permit['lease']};
 export type WindowRecord = {
   releaseId: string;
   project: string;
@@ -16,6 +24,8 @@ export type WindowRecord = {
   requestedAt: string;
   observedAt?: string;
   retryOf?: string;
+  resumedFrom?: StageResumeWindow;
+  cleanup?: StageResumeCleanupWindow;
 };
 
 type WindowScope = Pick<Permit, 'releaseId' | 'provider' | 'pair' | 'lease'>;
@@ -23,7 +33,7 @@ type WindowScope = Pick<Permit, 'releaseId' | 'provider' | 'pair' | 'lease'>;
 export const sameDeployment = (a: Immutable, b: Immutable) =>
   a?.candidate === b?.candidate && a?.deployment === b?.deployment;
 
-const windowFile = (directory: string) => join(directory, 'production-assignment-window.json');
+export const windowFile = (directory: string) => join(directory, 'production-assignment-window.json');
 
 export function readWindow(directory: string): WindowRecord | undefined {
   const path = windowFile(directory);
@@ -31,15 +41,18 @@ export function readWindow(directory: string): WindowRecord | undefined {
 }
 
 export function matchesWindow(record: WindowRecord, plan: WindowScope) {
+  const lease = record.cleanup?.lease ?? record.resumedFrom?.lease;
   return record.releaseId === plan.releaseId && record.project === plan.provider.project &&
     record.leaseReference === plan.lease.reference && record.pair.primary === plan.pair.primary &&
-    record.pair.fallback === plan.pair.fallback;
+    record.pair.fallback === plan.pair.fallback && (!(record.resumedFrom || record.cleanup) || (lease?.reference === plan.lease.reference &&
+      lease.operator === plan.lease.operator && lease.startsAt === plan.lease.startsAt && lease.expiresAt === plan.lease.expiresAt));
 }
 
 export function assertActiveWindow(directory: string, plan: WindowScope) {
   const current = readWindow(directory);
-  need(current?.status === 'OPEN' && matchesWindow(current, plan),
+  need(current?.status === 'OPEN' && current.action !== 'cleanup' && (current.action !== 'resume' || current.resumedFrom) && matchesWindow(current, plan),
     'PRODUCTION_HOST_ACTIVE_ASSIGNMENT_WINDOW_REQUIRED');
+  if (current.resumedFrom) assertStageResumeHistory(directory, plan.releaseId, current.resumedFrom);
 }
 
 export function saveWindow(directory: string, record: WindowRecord) {
@@ -54,10 +67,24 @@ export function windowRetryOf(record: WindowRecord) {
   return sha256(JSON.stringify(record));
 }
 
+export function windowArchivePath(directory: string, releaseId: string, resumed = false) {
+  need(/^[a-f0-9]{8,32}$/.test(releaseId), 'PRODUCTION_HOST_ARCHIVE_RELEASE_ID_INVALID');
+  return join(directory, 'production-assignment-window-' + releaseId + (resumed ? '-resumed' : '') + '.json');
+}
+
+export function assertStageResumeHistory(directory: string, releaseId: string, source: StageResumeWindow) {
+  const archive = windowArchivePath(directory, releaseId);
+  need(existsSync(archive) && sha256(readFileSync(archive)) === source.archiveSha256 &&
+    (['fallback', 'primary'] as const).every(slot => {
+      const journal = join(directory, releaseId + '-stage-' + slot + '.json');
+      return existsSync(journal) && sha256(readFileSync(journal)) === source.journalSha256[slot];
+    }), 'PRODUCTION_HOST_RESUME_HISTORY_CHANGED');
+}
+
 export function archiveWindow(directory: string, record: WindowRecord) {
-  need(record.status === 'RESTORED' && /^[a-f0-9]{8,32}$/.test(record.releaseId),
+  need(record.status === 'RESTORED',
     'PRODUCTION_HOST_PREVIOUS_WINDOW_NOT_RESTORED');
-  const archive = join(directory, 'production-assignment-window-' + record.releaseId + '.json');
+  const archive = windowArchivePath(directory, record.releaseId, !!record.resumedFrom);
   const bytes = JSON.stringify(record, null, 2) + '\n';
   if (existsSync(archive)) {
     need(readFileSync(archive, 'utf8') === bytes, 'PRODUCTION_HOST_WINDOW_ARCHIVE_CONFLICT');
@@ -74,8 +101,10 @@ export function windowTarget(action: WindowAction, plan: Permit): Immutable {
   return plan.predecessor;
 }
 
+const wantsAssignmentOn = (action: WindowAction) => action === 'restore' || action === 'abort' || action === 'cleanup';
+
 export function observeWindow(directory: string, record: WindowRecord, assignmentEnabled: boolean) {
-  const desired = record.action !== 'open';
+  const desired = wantsAssignmentOn(record.action);
   if (assignmentEnabled !== desired) {
     need(record.status === 'REQUESTED', 'PRODUCTION_HOST_ASSIGNMENT_CHANGED_AFTER_VERIFICATION');
     return {...record, status:'REQUEST_NOT_APPLIED' as const};
@@ -97,7 +126,7 @@ export async function sendWindowChange(directory: string, request: WindowRecord,
   need(request.status === 'REQUESTED' && Date.now() < Date.parse(expiry), 'PRODUCTION_HOST_LEASE_EXPIRED_BEFORE_ASSIGNMENT');
   saveWindow(directory, request);
   need(Date.now() < Date.parse(expiry), 'PRODUCTION_HOST_LEASE_EXPIRED_BEFORE_ASSIGNMENT');
-  try { changeSetting(request.action !== 'open'); } catch {
+  try { changeSetting(wantsAssignmentOn(request.action)); } catch {
     // The provider may have applied a setting before its response was lost.
   }
   return observeWindow(directory, request, await observe());

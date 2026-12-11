@@ -234,6 +234,20 @@ function providerReadback(listed:ListedDeployment[],details:Record<string,unknow
  return {host,cli,calls};
 }
 
+test('stage resume confirms the exact historical nonce once in refreshed inventory',()=>{
+ const plan=permit(),nonce='0'.repeat(64),oldStage={...listedIncumbent,uid:'dpl_OriginalStage',meta:{smartkpiObservation:nonce}};
+ const refusedAuthor=preLeaseBlocked('dpl_RefusedAuthor');
+ const listed=[listedIncumbent,oldStage,refusedAuthor];
+ const expected=[{deployment:oldStage.uid,nonce}];
+ const unchanged=providerReadback(listed,{dpl_RefusedAuthor:refused(refusedAuthor)});
+ assert.deepEqual(inspectRoute(unchanged.cli,unchanged.host,plan,false,expected).deployments,[]);
+ const duplicate=providerReadback(listed,{dpl_RefusedAuthor:refused(refusedAuthor)},
+  {inventoryAfter:[...listed,{...oldStage,uid:'dpl_DuplicateStage'}]});
+ assert.throws(()=>inspectRoute(duplicate.cli,duplicate.host,plan,false,expected),/PROVIDER_STAGE_INVENTORY_MISMATCH/);
+ const absent=providerReadback(listed,{dpl_RefusedAuthor:refused(refusedAuthor)},{inventoryAfter:[listedIncumbent,refusedAuthor]});
+ assert.throws(()=>inspectRoute(absent.cli,absent.host,plan,false,expected),/PROVIDER_STAGE_INVENTORY_MISMATCH/);
+});
+
 test('known pre-lease author refusals are checked by exact ID and the current-window inventory is refreshed',()=>{
  const plan=permit(),noTeam=preLeaseBlocked('dpl_NoTeam'),noAuthor={...preLeaseBlocked('dpl_NoAuthor'),target:null};
  const noAuthorWithoutListedTarget={...preLeaseBlocked('dpl_NoTarget'),target:undefined};

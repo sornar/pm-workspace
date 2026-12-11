@@ -15,7 +15,7 @@ const hex64=/^[a-f0-9]{64}$/;
 const hex40=/^[a-f0-9]{40}$/;
 const privateFile=/(?:^|\/)(?:\.env(?:\.[^/]*)?|\.npmrc|id_rsa|id_ed25519|credentials\.json)$|\.(?:pem|key|pfx|p12|dpapi)$/i;
 const routed=['ROUTE_VERIFIED','PRODUCTION_VERIFIED','ROLLBACK_VERIFIED'];
-export type Host={schema:string;provider:Provider;authorities:Authority[];stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
+export type Host={schema:string;provider:Provider;authorities:Authority[];stageHistoryAuthorities?:Authority[];stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
 type StagingJournal=Journal&{host?:string;binding?:Binding;probeAccepted?:boolean};
 export type Remote={autoAssignCustomDomains:boolean;alias:{alias:string;projectId:string;deploymentId?:string;deployment?:{id:string}};deployments:Array<{uid?:string;id?:string;projectId:string;createdAt?:number;created?:number;target?:string|null;readyState?:string;state?:string;meta?:Record<string,string>}>};
 type ListedDeployment=Remote['deployments'][number];
@@ -109,7 +109,8 @@ async function confirmPackaging(proof:Packaging,slot:Slot,host:Host){
  'PRODUCTION_HOST_PACKAGING_PROVIDER_IDENTITY_MISMATCH');
 }
 
-export function inspectRoute(cli:Cli,host:Host,plan:RouteScope,desiredAssignment:boolean|null=false):Remote{
+export function inspectRoute(cli:Cli,host:Host,plan:RouteScope,desiredAssignment:boolean|null=false,
+ expectedStages:readonly {deployment:string;nonce:string}[]=[]):Remote{
  const provider=host.provider;
  function readProject(){
   const project=api(cli,'/v9/projects/'+provider.project,host);
@@ -192,6 +193,11 @@ export function inspectRoute(cli:Cli,host:Host,plan:RouteScope,desiredAssignment
    'PRODUCTION_HOST_PREEXISTING_PROVIDER_WORK_UNRESOLVED');
   need(readCanonical().id===aliasId,'PRODUCTION_HOST_CANONICAL_ALIAS_CHANGED_DURING_REFUSAL_CHECK');
   requireTerminalPromotion();
+ }
+ for(const {deployment,nonce} of expectedStages){
+  const stages=deployments.filter(row=>row.meta?.smartkpiObservation===nonce);
+  need(stages.length===1&&(stages[0].uid??stages[0].id)===deployment,
+   'PRODUCTION_HOST_STAGE_RESUME_PROVIDER_STAGE_INVENTORY_MISMATCH');
  }
  return {alias,autoAssignCustomDomains:project.autoAssignCustomDomains,deployments:deployments.filter(withinWindow)};
 }
@@ -328,21 +334,21 @@ function verifyExistingStage(cli:Cli,host:Host,plan:RouteScope,slot:Slot,stage:B
   row.meta?.smartkpiArchiveSha256===stage.archiveSha256&&row.meta?.smartkpiPairSlot===slot,'PRODUCTION_HOST_CURRENT_STAGED_PAIR_CHANGED');
 }
 
-export async function snapshotProductionRoute(host:Host,plan:RouteScope,expected:Immutable,staged:Record<Slot,Immutable>,allowUnhealthy=false){
+export async function snapshotProductionRoute(host:Host,plan:RouteScope,expected:Immutable,staged:Record<Slot,Immutable>,allowUnhealthy=false,assignmentEnabled=false){
  need(Object.entries(host.provider).every(([field,value])=>plan.provider[field as keyof Provider]===value)&&
   staged.primary.candidate===plan.pair.primary&&staged.fallback.candidate===plan.pair.fallback,
   'PRODUCTION_HOST_PROJECT_SCOPE_MISMATCH');
  const candidate=realpathSync(plan.verification.candidateRepo);
  const directory=external(host.stateDirectory,candidate);
  const cli=cliFor(host,candidate);
- const before=inspectRoute(cli,host,plan);
+ const before=inspectRoute(cli,host,plan,assignmentEnabled);
  ensureExclusiveInventory(before,directory,plan);
  verifyServing(cli,host,before,expected);
  const bindings={primary:readBound(directory,plan,'primary'),fallback:readBound(directory,plan,'fallback')};
  for(const slot of ['primary','fallback'] as const)verifyExistingStage(cli,host,plan,slot,bindings[slot],staged[slot].deployment);
  const healthy=await probeHealth(host);
  need(healthy||allowUnhealthy,'PRODUCTION_HOST_CANONICAL_SMOKE_FAILED');
- const after=inspectRoute(cli,host,plan);
+ const after=inspectRoute(cli,host,plan,assignmentEnabled);
  ensureExclusiveInventory(after,directory,plan);
  verifyServing(cli,host,after,expected);
  return {observedAt:new Date().toISOString(),canonical:expected,healthy,bindings};
@@ -402,6 +408,17 @@ async function requestScopedStageProbe(stage:{id:string;url:string},provider:Pro
  }catch{return false;}
 }
 
+export async function verifyProtectedStage(cli:Cli,host:Host,plan:Permit,journal:Journal,candidateId:string|undefined,expectedHost?:string){
+ need(candidateId&&deploymentId.test(candidateId),'PRODUCTION_HOST_PROVIDER_STAGE_IDENTITY_INVALID');
+ const {id,url}=checkedStagedDeployment(api(cli,'/v13/deployments/'+candidateId,host),plan,journal);
+ need(id===candidateId&&(!expectedHost||url===expectedHost),'PRODUCTION_HOST_PROVIDER_STAGE_IDENTITY_INVALID');
+ const anonymous=await publicFetch('https://'+url+'/api/health');
+ const sso=new URL(anonymous.headers.get('location')??'/','https://'+url);
+ await anonymous.body?.cancel();
+ need(anonymous.status===302&&sso.origin==='https://vercel.com'&&sso.pathname==='/sso-api','PRODUCTION_HOST_STAGE_PROTECTION_WRONG');
+ return {id,url};
+}
+
 async function reconcile(cli:Cli,host:Host,plan:Permit,directory:string,file:string,entry:StagingJournal){
  const remote=inspectRoute(cli,host,plan);
  ensureExclusiveInventory(remote,directory,plan);
@@ -410,14 +427,7 @@ async function reconcile(cli:Cli,host:Host,plan:Permit,directory:string,file:str
   const assigned=remote.deployments.filter(row=>row.meta?.smartkpiObservation===entry.nonce);
   need(assigned.length<=1,'PRODUCTION_HOST_DUPLICATE_STAGE_PROVIDER_TARGET');
   if(!assigned.length||(assigned[0].readyState??assigned[0].state)!=='READY')return {status:'STAGE_OUTCOME_UNCONFIRMED'};
-  const candidateId=assigned[0].uid??assigned[0].id;
-  const {id,url}=checkedStagedDeployment(api(cli,'/v13/deployments/'+candidateId,host),plan,entry);
-  need(id===candidateId,'PRODUCTION_HOST_PROVIDER_STAGE_IDENTITY_INVALID');
-  const probeUrl='https://'+url+'/api/health';
-  const anonymous=await publicFetch(probeUrl);
-  const sso=new URL(anonymous.headers.get('location')??'/','https://'+url);
-  await anonymous.body?.cancel();
-  need(anonymous.status===302&&sso.origin==='https://vercel.com'&&sso.pathname==='/sso-api','PRODUCTION_HOST_STAGE_PROTECTION_WRONG');
+  const {id,url}=await verifyProtectedStage(cli,host,plan,entry,assigned[0].uid??assigned[0].id);
   need(utc(entry.expiresAt),'PRODUCTION_HOST_STAGE_CHALLENGE_WINDOW_INVALID');
   let observation=entry;
   const configuredBypass=process.env.SMARTKPI_STAGE_PROBE_BYPASS;

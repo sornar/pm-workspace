@@ -1,0 +1,70 @@
+import {realpathSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {need} from '../server/production-host.ts';
+import {preserveCleanupTarget, readStageCleanupTarget, readStageResumeCleanupPermit, validateStageCleanupWitness} from '../server/production-stage-resume-cleanup.ts';
+import {assertNoReleaseFollowOnIntent} from '../server/production-stage-resume.ts';
+import {observeWindow, saveWindow, sendWindowChange, windowRetryOf, type WindowRecord} from '../server/production-window.ts';
+import {checkedFile, cliFor, external, hostConfig, inspectRoute, json, probeHealth, verifyServing, withProductionHostLock} from './operate-production-release.ts';
+
+async function cleanupStageResume(command: string, envelope: string) {
+  need(command === 'apply' || command === 'reconcile' || command === 'retry', 'PRODUCTION_HOST_STAGE_CLEANUP_COMMAND_INVALID');
+  const host = hostConfig();
+  const {plan, permitSha256} = readStageResumeCleanupPermit(json(external(envelope)),host.provider,host.authorities,Date.now(),command === 'reconcile');
+  const candidate = realpathSync(plan.verification.candidateRepo);
+  external(envelope,candidate);
+  external(process.env.SMARTKPI_PRODUCTION_HOST_FILE!,candidate);
+  const directory = external(host.stateDirectory,candidate);
+  const cli = cliFor(host,candidate);
+
+  return withProductionHostLock(directory,plan,async () => {
+    const target = readStageCleanupTarget(directory,plan,permitSha256,command);
+    const routeScope = {...plan,lease:target.history.lease};
+    function verifyRoute() {
+      const route = inspectRoute(cli,host,routeScope,null);
+      need(route.deployments.length === 0,'PRODUCTION_HOST_STAGE_CLEANUP_PROVIDER_INVENTORY_CHANGED');
+      verifyServing(cli,host,route,plan.predecessor);
+      return route.autoAssignCustomDomains;
+    }
+    async function observe(before = verifyRoute()) {
+      need(await probeHealth(host),'PRODUCTION_HOST_CANONICAL_SMOKE_FAILED');
+      need(verifyRoute() === before,'PRODUCTION_HOST_STAGE_CLEANUP_ASSIGNMENT_CHANGED');
+      return before;
+    }
+    const before = verifyRoute();
+    if (command === 'reconcile' || (command === 'retry' && before)) return observeWindow(directory,target.current,await observe(before));
+    const witness = json(checkedFile(plan.databaseWitness,candidate));
+    validateStageCleanupWitness(plan,witness);
+    await observe(before);
+    assertNoReleaseFollowOnIntent(directory,plan.releaseId);
+    need(Date.now() < Date.parse(plan.lease.expiresAt),'PRODUCTION_HOST_LEASE_EXPIRED_BEFORE_ASSIGNMENT');
+    validateStageCleanupWitness(plan,witness);
+    preserveCleanupTarget(target.archive,target.originalBytes);
+    const request: WindowRecord = {releaseId:plan.releaseId,project:host.provider.project,pair:plan.pair,leaseReference:plan.lease.reference,
+      initial:plan.predecessor,target:plan.predecessor,action:'cleanup',status:'REQUESTED',requestedAt:new Date().toISOString(),resumedFrom:target.history,
+      cleanup:{permitSha256,previousWindowSha256:plan.previousWindowSha256,lease:plan.lease},
+      ...(command === 'retry' && {retryOf:windowRetryOf(target.current)})};
+    if (before) {
+      saveWindow(directory,request);
+      return observeWindow(directory,request,true);
+    }
+    const path = '/v9/projects/' + host.provider.project + '?' + new URLSearchParams({teamId:host.provider.teamId});
+    return sendWindowChange(directory,request,plan.lease.expiresAt,enabled => {
+      need(enabled,'PRODUCTION_HOST_STAGE_CLEANUP_ASSIGNMENT_ON_REQUIRED');
+      cli(['api',path,'--method','PATCH','--input','-','--raw'],{input:JSON.stringify({autoAssignCustomDomains:true})});
+    },observe);
+  });
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  const [command,envelope,...extra] = process.argv.slice(2);
+  try {
+    need(command && envelope && !extra.length,'PRODUCTION_HOST_STAGE_CLEANUP_COMMAND_INVALID');
+    const result = await cleanupStageResume(command,envelope);
+    console.log(JSON.stringify(result));
+    if (result.status === 'REQUEST_NOT_APPLIED') process.exitCode = 1;
+  } catch (error) {
+    const code = error instanceof Error && /^PRODUCTION_HOST_[A-Z_]+$/.test(error.message) ? error.message : 'PRODUCTION_HOST_STAGE_CLEANUP_OUTCOME_UNCONFIRMED';
+    console.error(JSON.stringify({status:'BLOCKED',code}));
+    process.exitCode = 1;
+  }
+}
