@@ -6,7 +6,7 @@ import {Download,Printer} from 'lucide-react';
 import type {ProjectReviewPage} from '@/domain/project-review';
 import {projectReviewExportRows} from '@/domain/project-review-export';
 import {bangkokWeekStart} from '@/domain/fte-calculations';
-import {api,getTaskContext,type TaskContext,type WorkspaceBootstrap} from '@/lib/client';
+import {api,ApiError,getTaskContext,type TaskContext,type WorkspaceBootstrap} from '@/lib/client';
 import {exportFile} from '@/lib/transfer-files';
 import {useI18n} from '@/lib/i18n/provider';
 import {Empty,Field} from './shared';
@@ -20,10 +20,15 @@ const hours=(value:number)=>`${Number.isInteger(value)?value:Number(value.toFixe
 
 export function ProjectReview({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstrap;refreshKey?:string}){
  const {language}=useI18n(),params=useSearchParams(),th=language==='th',t=(thai:string,english:string)=>th?thai:english;
- const projectId=params?.get('project')??'',teamId=params?.get('team')??'',weekStart=params?.get('weekStart')||bangkokWeekStart(new Date());
+ const projectId=params?.get('project')??'',teamId=params?.get('team')??'',ownerId=params?.get('owner')??'';
+ const weekStart=params?.get('weekStart')||bangkokWeekStart(new Date());
  const actorKey=JSON.stringify([bootstrap.session.workspaceId??bootstrap.session.mode,bootstrap.actorScope]);
- const query=new URLSearchParams({project:projectId,weekStart,...(teamId?{team:teamId}:{})}).toString(),identity=actorKey+'|'+query;
- const [result,setResult]=useState<{identity:string;page:ProjectReviewPage}|null>(null),[loading,setLoading]=useState(true),[failure,setFailure]=useState<{identity:string;message:string}|null>(null),[exportError,setExportError]=useState('');
+ const ownerScope=JSON.stringify([actorKey,projectId,teamId]);
+ const reviewParams=new URLSearchParams({project:projectId,weekStart});
+ if(teamId)reviewParams.set('team',teamId);
+ if(ownerId)reviewParams.set('owner',ownerId);
+ const query=reviewParams.toString(),identity=actorKey+'|'+query;
+ const [result,setResult]=useState<{identity:string;ownerScope:string;page:ProjectReviewPage}|null>(null),[loading,setLoading]=useState(true),[failure,setFailure]=useState<{identity:string;status?:number;message:string}|null>(null),[exportError,setExportError]=useState('');
  const active=useRef<AbortController|null>(null),generation=useRef(0),resultRef=useRef(result);resultRef.current=result;
  const [catalog,setCatalog]=useState<{actorKey:string;value:TaskContext}|null>(null),[catalogError,setCatalogError]=useState(''),[catalogRetry,setCatalogRetry]=useState(0);
  useEffect(()=>{
@@ -34,22 +39,46 @@ export function ProjectReview({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstr
  const load=useCallback(async(preserve=false)=>{
   active.current?.abort();const abort=new AbortController(),id=++generation.current;active.current=abort;
   setLoading(true);setFailure(null);setExportError('');
-  if(!preserve||resultRef.current?.identity!==identity)setResult(null);
+  const previous=resultRef.current;
+  if(previous?.ownerScope!==ownerScope||(!preserve&&previous.identity===identity))setResult(null);
   if(!projectId){setLoading(false);return;}
-  try{const page=await api<ProjectReviewPage>('/api/project-review?'+query,{signal:abort.signal});if(!abort.signal.aborted&&id===generation.current)setResult({identity,page});}
-  catch(reason){if(!abort.signal.aborted&&id===generation.current)setFailure({identity,message:reason instanceof Error?reason.message:'Review unavailable'});}
+  try{const page=await api<ProjectReviewPage>('/api/project-review?'+query,{signal:abort.signal});if(!abort.signal.aborted&&id===generation.current)setResult({identity,ownerScope,page});}
+  catch(reason){
+   if(abort.signal.aborted||id!==generation.current)return;
+   const status=reason instanceof ApiError?reason.status:undefined;
+   if(status===401||status===403||status===404)setResult(null);
+   setFailure({identity,status,message:reason instanceof Error?reason.message:'Review unavailable'});
+  }
   finally{if(!abort.signal.aborted&&id===generation.current)setLoading(false);}
- },[identity,projectId,query]);
+ },[identity,ownerScope,projectId,query]);
  useEffect(()=>{void load();return()=>active.current?.abort();},[load,refreshKey]);
- const page=result?.identity===identity?result.page:null,error=failure?.identity===identity?failure.message:'',projects=catalog?.actorKey===actorKey?catalog.value.projects:[];
+ const page=result?.identity===identity?result.page:null,projects=catalog?.actorKey===actorKey?catalog.value.projects:[];
+ const error=failure?.identity===identity?(ownerId&&failure.status===403
+  ?t('คุณไม่มีสิทธิ์ดูรายงานนี้ตามตัวกรองที่เลือก','You cannot view this review with the selected filters.')
+  :failure.message):'';
  const scopedProjects=teamId?projects.filter(project=>catalog?.value.access?.projectTeams.some(row=>row.projectId===project.id&&row.teamId===teamId)):projects;
- const set=(key:string,value:string)=>{const url=new URL(window.location.href);if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);if(key==='team')url.searchParams.delete('project');window.history.replaceState(null,'',url.pathname+url.search);};
+ const owners=result?.ownerScope===ownerScope?result.page.ownerOptions??[]:[];
+ const selectedOwner=owners.find(owner=>owner.id===ownerId);
+ const set=(key:'team'|'project'|'owner'|'weekStart',value:string)=>{
+  const url=new URL(window.location.href);
+  if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);
+  if(key==='team')url.searchParams.delete('project');
+  if(key==='team'||key==='project')url.searchParams.delete('owner');
+  window.history.replaceState(null,'',url.pathname+url.search);
+ };
  const canExport=Boolean(page&&!loading&&!error),displayTime=(value:string)=>new Intl.DateTimeFormat(th?'th-TH':'en-GB',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Bangkok'}).format(new Date(value));
- const taskScope=page?{project:page.project.id,...(page.query.teamId?{team:page.query.teamId}:{})}:null;
+ const taskScope=page?{project:page.project.id,...(page.query.teamId?{team:page.query.teamId}:{}),...(page.query.ownerId?{owner:page.query.ownerId}:{})}:null;
  return <section className="project-review-workspace" aria-label={t('ทบทวนโปรเจกต์รายสัปดาห์','Weekly project review')}>
   <div className="panel project-review-controls">
    <Field label={t('ทีม','Team')}><select value={teamId} onChange={event=>set('team',event.target.value)}><option value="">{t('ทุกทีมที่เข้าถึงได้','All accessible teams')}</option>{bootstrap.teams.map(team=><option key={team.id} value={team.id}>{team.name}</option>)}</select></Field>
    <Field label={t('โปรเจกต์','Project')}><select value={projectId} onChange={event=>set('project',event.target.value)}><option value="">{t('เลือกโปรเจกต์','Choose a project')}</option>{scopedProjects.map(project=><option key={project.id} value={project.id}>{project.title}{project.archived?t(' (คลัง)',' (archived)'):''}</option>)}</select></Field>
+   <Field label={t('ผู้รับผิดชอบ','Owner')}>
+    <select className="project-review-owner-select" value={ownerId} disabled={!ownerId&&!owners.length} onChange={event=>set('owner',event.target.value)}>
+     <option value="">{t('ผู้รับผิดชอบทั้งหมด','All owners')}</option>
+     {ownerId&&!selectedOwner&&<option value={ownerId} disabled>{loading?t('กำลังตรวจผู้รับผิดชอบ…','Checking owner…'):t('ไม่มีผู้รับผิดชอบในขอบเขตนี้','Owner unavailable in this scope')}</option>}
+     {owners.map(owner=><option key={owner.id} value={owner.id}>{owner.name}</option>)}
+    </select>
+   </Field>
    <Field label={t('สัปดาห์ FTE เริ่มวันจันทร์','FTE week starting Monday')}><input type="date" value={weekStart} onChange={event=>set('weekStart',event.target.value?bangkokWeekStart(event.target.value):'')}/></Field>
    <div className="project-review-actions"><button type="button" className="button secondary" disabled={!canExport} onClick={()=>window.print()}><Printer size={16}/>{t('พิมพ์รายงาน','Print review')}</button><button type="button" className="button secondary" disabled={!canExport} onClick={()=>{if(!page)return;void exportFile('project-review-'+page.project.id+'-'+page.weekStart,['project','view','checkedAt','fteWeek','source','title','reason','owner','requester','sourceDate','sourceStatus','sourceCheckedAt','plannedHours','actualHours','planEntryCount','actualEntryCount','taskTotal','taskDone','taskOpen','taskBlocked','taskOverdue','taskReview','canAct','href'],projectReviewExportRows(page,language),'csv').catch(()=>setExportError('failed'));}}><Download size={16}/>{t('ดาวน์โหลดรายงาน CSV','Download review CSV')}</button></div>
   </div>
@@ -59,7 +88,10 @@ export function ProjectReview({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstr
   {error&&<div className="error-banner project-review-screen-only" role="alert"><span>{error}</span><button type="button" className="button secondary" onClick={()=>void load(true)}>{t('ลองโหลดรายงานอีกครั้ง','Retry review')}</button></div>}
   {!projectId&&!loading&&<Empty title={t('เลือกโปรเจกต์เพื่อเริ่มทบทวน','Choose a project to start reviewing')}/>}
   {page&&<div className="project-review-report">
-   <header className="panel project-review-summary"><h2>{page.project.title}</h2>{page.project.archived&&<span className="count-pill">{t('โปรเจกต์ในคลัง','Archived project')}</span>}<dl className="project-review-windows"><div><dt>{t('ข้อมูลล่าสุด ณ เวลาตรวจ','Latest state checked at')}</dt><dd><time dateTime={page.latestStateCheckedAt}>{displayTime(page.latestStateCheckedAt)}</time> · Asia/Bangkok</dd></div><div><dt>{t('สัปดาห์ FTE','FTE week')}</dt><dd>{page.weekStart} – {page.sources.fte.window?.to??page.weekStart}</dd></div><div><dt>{t('ผู้รับผิดชอบโปรเจกต์','Project owner')}</dt><dd>{page.project.ownerName??t('ไม่มีชื่อในขอบเขตที่อ่านได้','Name unavailable in this scope')}</dd></div></dl><p className="small muted">{t('งาน ความเสี่ยง การตัดสินใจ และแผนคือข้อมูลล่าสุด ส่วนชั่วโมง FTE เป็นสัปดาห์ที่เลือก รายงานนี้ไม่ได้เก็บ snapshot ย้อนหลัง','Tasks, governance and plans use the latest checked state. FTE hours use the selected week. This review is not a historical snapshot.')}</p><dl className="project-review-metrics">{[
+   <header className="panel project-review-summary"><h2>{page.project.title}</h2>{page.project.archived&&<span className="count-pill">{t('โปรเจกต์ในคลัง','Archived project')}</span>}<dl className="project-review-windows"><div><dt>{t('ข้อมูลล่าสุด ณ เวลาตรวจ','Latest state checked at')}</dt><dd><time dateTime={page.latestStateCheckedAt}>{displayTime(page.latestStateCheckedAt)}</time> · Asia/Bangkok</dd></div><div><dt>{t('สัปดาห์ FTE','FTE week')}</dt><dd>{page.weekStart} – {page.sources.fte.window?.to??page.weekStart}</dd></div><div><dt>{t('ผู้รับผิดชอบโปรเจกต์','Project owner')}</dt><dd>{page.project.ownerName??t('ไม่มีชื่อในขอบเขตที่อ่านได้','Name unavailable in this scope')}</dd></div></dl>
+   <p className="small muted">{t('งาน ความเสี่ยง การตัดสินใจ และแผนคือข้อมูลล่าสุด ส่วนชั่วโมง FTE เป็นสัปดาห์ที่เลือก รายงานนี้ไม่ได้เก็บ snapshot ย้อนหลัง','Tasks, governance and plans use the latest checked state. FTE hours use the selected week. This review is not a historical snapshot.')}</p>
+   {page.query.ownerId&&selectedOwner&&<p className="small">{t('เฉพาะงานของ','Tasks assigned to')} <strong>{selectedOwner.name}</strong></p>}
+   <dl className="project-review-metrics">{[
     {label:t('งานทั้งหมดที่นำมาคำนวณ','Counted tasks'),value:page.facts.total},
     {label:t('งานเสร็จ','Done tasks'),value:page.facts.done},
     {label:t('งานที่ยังเปิด','Open tasks'),value:page.facts.open},

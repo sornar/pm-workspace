@@ -10,8 +10,11 @@ import {DemoKpiStore} from '../server/kpi-store.ts';
 import {postgresFixture} from './support/postgres-fixture.ts';
 import {PostgresStateStore,readPmState,writePmState} from '../server/postgres-state.ts';
 import {PostgresProjectReviewReadRepository,type ProjectReviewQueryConnection} from '../server/read-models/postgres-project-review.ts';
+import {PostgresTaskReadRepository} from '../server/read-models/postgres-task-read.ts';
 import {MemoryProjectReviewReadRepository} from '../server/read-models/memory-project-review.ts';
 import {actorScope} from '../src/domain/access.ts';
+import {normalizeTaskQuery} from '../src/domain/task-query.ts';
+import {DomainError} from '../src/domain/validation.ts';
 import {projectReviewFixture} from './support/project-review-fixture.ts';
 import {emptyFteState} from '../src/domain/fte-model.ts';
 import type {ProjectReviewPage,ProjectReviewQuery} from '../src/domain/project-review.ts';
@@ -25,7 +28,7 @@ const kpis=[{id:1,name:'Visible KPI',team:'Team A',team_id:A,workstream_id:null,
 
 
 const comparable=(page:ProjectReviewPage)=>({...page,sources:{...page.sources,outcomes:{...page.sources.outcomes,checkedAt:'independent KPI check'}}});
-const errorStatus=(status:number)=>(error:any)=>error.status===status&&!/cross|hidden|DEMAND_SUPPLY|PRIVATE/.test(error.message);
+const errorStatus=(status:number)=>(error:unknown)=>error instanceof DomainError&&error.status===status&&!/cross|hidden|DEMAND_SUPPLY|PRIVATE/.test(error.message);
 
 test('WR1 scoped PostgreSQL projection: parity, fresh access, optional sources and bounded reads',async t=>{
  const f=await postgresFixture();
@@ -53,11 +56,37 @@ test('WR1 scoped PostgreSQL projection: parity, fresh access, optional sources a
    assert.ok(teamPm.items.some(row=>row.sourceKind==='PROJECT_PLAN'));assert.ok(alice.items.some(row=>row.sourceKind==='FTE'));
    for(const value of ['PRIVATE','HIDDEN','googleSub','@gmail.com','bob'])assert.ok(!JSON.stringify(alice).includes(value),value);
   });
+  await t.test('assignees and queue totals follow the selected Team on both read models',async()=>{
+   const memory=new MemoryProjectReviewReadRepository(state,checked,{kpis:async()=>kpis});
+   const tasks=new PostgresTaskReadRepository(f.pool,workspace,checked);
+   const all=await sql.queryProjectReview(scope('pm'),query);
+   assert.deepEqual(all.ownerOptions,[{id:'alice',name:'alice'},{id:'bob',name:'bob'}]);
+   const selected=await sql.queryProjectReview(scope('pm'),{...query,ownerId:'bob'});
+   assert.equal(selected.facts.total,1);assert.deepEqual(selected.weeklyHours,all.weeklyHours);
+   assert.deepEqual(selected.items.filter(row=>row.sourceKind==='TASK').map(row=>row.sourceId),['hidden-task']);
+   assert.ok(all.items.some(row=>row.sourceKind==='DUE_CHANGE'&&row.sourceId==='due1'));
+   assert.ok(!selected.items.some(row=>row.sourceKind==='DUE_CHANGE'));
+   for(const [actor,teamId,ownerId] of [['pm',A,'alice'],['charlie',A,'alice'],['alice',A,'alice'],['bob',B,'bob']] as const){
+    const selection={...query,teamId,ownerId},actorScope=scope(actor);
+    const page=await sql.queryProjectReview(actorScope,selection);
+    assert.deepEqual(comparable(page),comparable(await memory.queryProjectReview(actorScope,selection)));
+    assert.deepEqual(page.ownerOptions,[{id:ownerId,name:ownerId}]);
+    assert.equal(page.facts.total,ownerId==='alice'?5:1);
+    for(const [metric,filter] of [['blocked','status=BLOCKED'],['overdue','queue=overdue'],['review','status=IN_REVIEW']] as const){
+     const params=new URLSearchParams(filter);
+     params.set('project',query.projectId);params.set('team',teamId);params.set('owner',ownerId);
+     assert.equal(page.facts[metric],(await tasks.queryTasks(actorScope,normalizeTaskQuery(params))).total);
+    }
+   }
+  });
   await t.test('invalid / hidden / forged and revoked access fail without optional reads',async()=>{
    let calls=0;const guarded=new PostgresProjectReviewReadRepository(f.pool,workspace,checked,{kpis:async()=>{calls++;return kpis;}});
    await assert.rejects(()=>guarded.queryProjectReview(scope('alice'),{...query,weekStart:'2026-09-15'}),errorStatus(400));
    await assert.rejects(()=>guarded.queryProjectReview(scope('alice'),{...query,projectId:'hidden'}),errorStatus(404));
    await assert.rejects(()=>guarded.queryProjectReview(scope('alice'),{...query,teamId:B}),errorStatus(403));
+   for(const ownerId of ['bob','unknown'])await assert.rejects(()=>guarded.queryProjectReview(scope('alice'),{...query,ownerId}),
+    {status:403,message:'FORBIDDEN: Assignee unavailable for this review.'});
+   await assert.rejects(()=>guarded.queryProjectReview(scope('pm'),{...query,teamId:A,ownerId:'bob'}),errorStatus(403));
    const forged={...scope('pm'),memberId:'alice'};await assert.rejects(()=>guarded.queryProjectReview(forged,{...query,projectId:'hidden'}),errorStatus(404));
    const stale=scope('alice');await f.admin.query("update pm_workspace.pm_team_memberships set active=false where scope=$1 and member_id='alice'",[workspace]);
    await assert.rejects(()=>guarded.queryProjectReview(stale,query),errorStatus(404));

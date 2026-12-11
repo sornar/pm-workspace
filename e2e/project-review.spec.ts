@@ -1,11 +1,21 @@
-import {test,expect,type Page} from '@playwright/test';
+import {test,expect,type Locator,type Page} from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import {readFile} from 'node:fs/promises';
 import type {ProjectReviewPage} from '../src/domain/project-review';
 
 const week='2026-09-14';
+
+async function expectTouchTarget(control:Locator) {
+ await expect.poll(()=>control.evaluateAll(elements=>{
+  if(elements.length!==1)return 0;
+  const element=elements[0];
+  return getComputedStyle(element).visibility==='visible'?element.getBoundingClientRect().height:0;
+ }),{timeout:5_000}).toBeGreaterThanOrEqual(44);
+}
 function reviewPage(id='fixture-project',partial=false):ProjectReviewPage {
  const checkedAt='2026-10-04T10:00:00.000Z';
  return {query:{projectId:id,weekStart:week},project:{id,title:'Fixture project '+id,archived:false,ownerId:'demo_pm',ownerName:'Pakkad · Demo PM'},weekStart:week,latestStateCheckedAt:checkedAt,
+  ownerOptions:[{id:'demo_mali',name:'Mali · Demo'}],
   facts:{total:3,done:1,open:2,blocked:1,overdue:1,review:0,unscheduled:0,progress:33},weeklyHours:partial?null:{plannedHours:8,actualHours:2,planEntryCount:1,actualEntryCount:1},
   sources:{pm:{status:'ready',checkedAt},fte:{status:partial?'unavailable':'ready',checkedAt,window:{from:week,to:'2026-09-20'}},outcomes:{status:'ready',checkedAt}},outcomes:[],
   items:[{id:'task:fixture-blocked',sourceKind:'TASK',sourceId:'fixture-blocked',title:'Current blocked task',reasons:['BLOCKED','OVERDUE'],ownerId:'demo_mali',ownerName:'Mali · Demo',dueDate:'2026-10-03',canAct:false,href:'/tasks?task=fixture-blocked'}]
@@ -43,7 +53,7 @@ test('weekly review opens task queues with the review project and team filters',
  await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
  const overdue=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์'}).getByRole('link',{name:'เกินกำหนด',exact:true});
  await expect(overdue).toBeVisible();
- expect((await overdue.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+ await expectTouchTarget(overdue);
  await overdue.focus();
  const filteredRead=page.waitForRequest(request=>{
   const url=new URL(request.url());
@@ -54,6 +64,71 @@ test('weekly review opens task queues with the review project and team filters',
  const filters=new URL((await filteredRead).url()).searchParams;
  expect(filters.get('project')).toBe(snapshot.project.id);
  expect(filters.get('team')).toBe(snapshot.query.teamId);
+ expect(commands).toBe(0);
+});
+
+test('owner scope follows all three queues and can be cleared with a Thai keyboard at 320px',async({page})=>{
+ const team='MASTER_ORDER_ALLOCATION',ownerId='demo_mali';
+ const all=reviewPage();
+ all.query.teamId=team;
+ const scoped:ProjectReviewPage={...all,query:{...all.query,ownerId},facts:{total:2,done:0,open:2,blocked:1,overdue:1,review:1,unscheduled:0,progress:0}};
+ let releaseOwner!:()=>void;
+ const ownerReady=new Promise<void>(resolve=>{releaseOwner=resolve;});
+ await page.route('**/api/project-review?*',async route=>{
+  const owner=new URL(route.request().url()).searchParams.get('owner');
+  if(owner===ownerId)await ownerReady;
+  return route.fulfill({json:owner===ownerId?scoped:all});
+ });
+ let commands=0;
+ page.on('request',request=>{if(new URL(request.url()).pathname==='/api/commands')commands++;});
+ await login(page,'Mali · Demo',team);
+ const english=review(page),owner=english.getByRole('combobox',{name:'Owner',exact:true});
+ await expect(owner.getByRole('option',{name:'All owners',exact:true})).toHaveCount(1);
+ await expect(english.getByRole('button',{name:'Print review',exact:true})).toBeEnabled();
+ await owner.selectOption(ownerId);
+ await expect(english.getByRole('link',{name:'Blocked tasks',exact:true})).toHaveCount(0);
+ await expect(english.getByRole('button',{name:'Print review',exact:true})).toBeDisabled();
+ releaseOwner();
+ await expect(english.getByText('Tasks assigned to Mali · Demo',{exact:true})).toBeVisible();
+ for(const [label,parameter,value] of [['Blocked tasks','status','BLOCKED'],['Overdue tasks','queue','overdue'],['Tasks in review','status','IN_REVIEW']]){
+  const link=english.getByRole('link',{name:label,exact:true});
+  await expect(link).toBeVisible();
+  const target=new URL((await link.getAttribute('href'))!,page.url());
+  expect(target.pathname).toBe('/tasks');
+  expect(Object.fromEntries(target.searchParams)).toEqual({project:all.project.id,team,owner:ownerId,[parameter]:value});
+ }
+ await page.setViewportSize({width:320,height:844});
+ await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ const thai=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์',exact:true});
+ const thaiOwner=thai.getByRole('combobox',{name:'ผู้รับผิดชอบ',exact:true});
+ await expect(thaiOwner.getByRole('option',{name:'ผู้รับผิดชอบทั้งหมด',exact:true})).toHaveCount(1);
+ await expectTouchTarget(thaiOwner);
+ const accessibility=await new AxeBuilder({page}).include('.project-review-owner-select').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
+ expect(accessibility.violations).toEqual([]);
+ await thaiOwner.focus();
+ await expect(thaiOwner).toBeFocused();
+ await thaiOwner.press('Home');
+ await expect(page).toHaveURL(url=>!url.searchParams.has('owner'));
+ expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({project:all.project.id,team,weekStart:week});
+ await expect(thai.getByLabel('สัปดาห์ FTE เริ่มวันจันทร์')).toHaveValue(week);
+ await expect(thai.getByRole('link',{name:'ติดปัญหา',exact:true})).toBeVisible();
+ await expect(thai.getByRole('link',{name:'รอการตรวจ',exact:true})).toHaveCount(0);
+ await expect(thaiOwner).toBeFocused();
+ await thaiOwner.press('ArrowDown');
+ await expect(page).toHaveURL(url=>url.searchParams.get('owner')===ownerId);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ const overdue=thai.getByRole('link',{name:'เกินกำหนด',exact:true});
+ await expect(overdue).toHaveAttribute('href',/owner=demo_mali/);
+ const queueRead=page.waitForRequest(request=>{
+  const url=new URL(request.url());
+  return request.method()==='GET'&&url.pathname==='/api/tasks'&&url.searchParams.get('queue')==='overdue';
+ });
+ await overdue.press('Enter');
+ await expect(page).toHaveURL(/\/tasks\?/);
+ const filters=new URL((await queueRead).url()).searchParams;
+ expect(filters.get('owner')).toBe(ownerId);
+ expect(filters.get('project')).toBe(all.project.id);
+ expect(filters.get('team')).toBe(team);
  expect(commands).toBe(0);
 });
 
@@ -91,6 +166,42 @@ test('loading, partial source failure and Retry keep successful facts distinct f
  await page.route('**/api/project-review?*',async route=>{await retryGate;return route.fulfill({json:reviewPage()});});
  await region.getByRole('button',{name:'Retry FTE',exact:true}).click();await expect(region).toContainText('Current blocked task');retryRelease();
  await expect(region.getByLabel('Weekly review hours')).toContainText('8h');await expect(region.getByLabel('Weekly review hours')).toContainText('2h');
+});
+
+test('an access denial removes the prior owner name and report without dropping the other filters',async({page})=>{
+ const team='MASTER_ORDER_ALLOCATION',ownerId='demo_mali';
+ const snapshot=reviewPage('fixture-project',true);
+ snapshot.query.teamId=team;
+ let denyOwner=false;
+ await page.route('**/api/project-review?*',route=>{
+  const owner=new URL(route.request().url()).searchParams.get('owner');
+  if(denyOwner&&owner)return route.fulfill({status:403,json:{error:{code:'FORBIDDEN',message:'Review scope is unavailable'}}});
+  return route.fulfill({json:{...snapshot,query:{...snapshot.query,...(owner?{ownerId:owner}:{})}}});
+ });
+ await login(page,'Mali · Demo',team);
+ const region=review(page),owner=region.getByRole('combobox',{name:'Owner',exact:true});
+ await owner.selectOption(ownerId);
+ await expect(region.getByText('Tasks assigned to Mali · Demo',{exact:true})).toBeVisible();
+ await expect(owner.getByRole('option',{name:'Mali · Demo',exact:true})).toHaveCount(1);
+ denyOwner=true;
+ await region.getByRole('button',{name:'Retry FTE',exact:true}).click();
+ const denied=region.getByRole('alert');
+ await expect(denied.getByText('You cannot view this review with the selected filters.',{exact:true})).toBeVisible();
+ await expect(denied).not.toContainText('Review scope is unavailable');
+ await expect(owner.getByRole('option',{name:'Mali · Demo',exact:true})).toHaveCount(0);
+ await expect(region.getByText('Current blocked task',{exact:true})).toHaveCount(0);
+ await expect(region.getByRole('button',{name:'Print review',exact:true})).toBeDisabled();
+ await expect(owner).toHaveValue(ownerId);
+ await expect(owner.getByRole('option',{name:'Owner unavailable in this scope',exact:true})).toHaveCount(1);
+ await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ const thai=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์',exact:true});
+ await expect(thai.getByRole('alert').getByText('คุณไม่มีสิทธิ์ดูรายงานนี้ตามตัวกรองที่เลือก',{exact:true})).toBeVisible();
+ const thaiOwner=thai.getByRole('combobox',{name:'ผู้รับผิดชอบ',exact:true});
+ await expect(thaiOwner.getByRole('option',{name:'ไม่มีผู้รับผิดชอบในขอบเขตนี้',exact:true})).toHaveCount(1);
+ await thaiOwner.selectOption('');
+ await expect(page).toHaveURL(url=>!url.searchParams.has('owner'));
+ expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({project:snapshot.project.id,team,weekStart:week});
+ await expect(thai.getByRole('button',{name:'พิมพ์รายงาน',exact:true})).toBeEnabled();
 });
 
 test('all-failed reads offer Retry and empty review is shown only after a successful response',async({page})=>{
