@@ -56,6 +56,23 @@ test('task query preserves current Task List filters and derived parentTaskId',(
  assert.equal(matchesTaskQuery(state.tasks[0],streams,alice,{...base,limit:undefined,cursor:undefined,sort:undefined} as never,NOW),true);
 });
 
+test('undated queue intersects project, team, owner and other Task List filters',()=>{
+ const state=queryState(),alice=state.members.find(member=>member.id==='alice')!;
+ const inProject={projectId:'project-a',dueDate:''};
+ state.tasks.push(
+  task('open-undated','alice',{...inProject,workstream:'MASTER_DATA',status:'IN_PROGRESS',plannedStartDate:'2026-09-10'}),
+  task('done-undated','alice',{...inProject,workstream:'MASTER_DATA',status:'DONE'}),
+  task('cancelled-undated','alice',{...inProject,workstream:'MASTER_DATA',status:'CANCELLED'}),
+  task('other-owner','bob',{...inProject,workstream:'MASTER_DATA',status:'NOT_STARTED'}),
+  task('other-team','alice',{...inProject,workstream:'ORDERING',status:'BLOCKED'}),
+ );
+ const query=normalizeTaskQuery(new URLSearchParams({queue:'unscheduled',project:'project-a',team:'MASTER_ORDER_ALLOCATION',owner:'alice'}));
+ const page=queryTasks(state,streams,alice,query,NOW);
+ assert.deepEqual(page.items.map(row=>row.id),['open-undated']);
+ assert.equal(page.total,1);
+ assert.equal(queryTasks(state,streams,alice,{...query,from:'2026-09-01'},NOW).total,0);
+});
+
 test('task query paginates by due, keeps original state order for ties, and puts undated tasks last',()=>{
  const state=fixture(),actor=state.members[0];
  state.tasks=[

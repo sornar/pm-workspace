@@ -1,5 +1,9 @@
 # SmartKPI Release Status
 
+## 11 ธันวาคม 2026 · Candidate 2.3.0
+
+Weekly Project Review เปิดคิวงานที่ยังไม่มีกำหนดส่งตามโปรเจกต์ ทีม และผู้รับผิดชอบที่เลือก Task list ใช้เงื่อนไขเดียวกันกับยอดในรายงาน Production ตรวจที่ 2.2.0 และจะสลับเมื่อ G1–G6 พร้อมกับสิทธิ์สำหรับรอบ 2.3.0 [ขอบเขตและการตรวจ](docs/releases/2.3.0.md)
+
 ## 11 ธันวาคม 2026 · Production verified 2.2.0
 
 โดเมนหลักใช้ Primary `b041757149696ed294588b7843a47af3ec47c0f6` บน `dpl_AbTW1NR4vZCVopEdb4b46dRPeNAX` ที่สิงคโปร์ ผู้ใช้เลือกผู้รับผิดชอบใน Weekly Project Review แล้วเปิดคิวงานด้วยตัวกรองเดิมได้ [Production](https://smartkpi.vercel.app/) · [รายละเอียด release](docs/releases/2.2.0.md)

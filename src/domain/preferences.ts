@@ -2,6 +2,7 @@ import {PRIORITIES,STATUSES,WORK_TYPES} from './model.ts';
 import type {Command,CommandResult,Member,Priority,State,Status,WorkType} from './model.ts';
 import {materializeCurrent,setCurrent} from './current-state.ts';
 import {fail} from './validation.ts';
+import {TASK_QUEUES} from './task-query.ts';
 
 export type SavedViewSurface='tasks'|'fte';
 export const isPreferenceCommand=(command:Command):command is Extract<Command,{type:'SAVE_VIEW'|'DELETE_VIEW'}>=>command.type==='SAVE_VIEW'||command.type==='DELETE_VIEW';
@@ -36,7 +37,7 @@ export function sanitizeViewParams(surface:SavedViewSurface,input:Record<string,
  for(const [key,value] of Object.entries(input)){
   if(!allowed.has(key)||typeof value!=='string'||!value||value.length>500)continue;
   if(key==='view'&&!['board','gantt','roadmap'].includes(value))continue;
-  if(key==='queue'&&!['open','overdue','upcoming','review','attention'].includes(value))continue;
+  if(key==='queue'&&!TASK_QUEUES.some(queue=>queue===value))continue;
   if(key==='status'&&!STATUSES.includes(value as Status))continue;
   if(key==='priority'&&!PRIORITIES.includes(value as Priority))continue;
   if(key==='workType'&&!WORK_TYPES.includes(value as WorkType))continue;

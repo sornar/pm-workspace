@@ -110,6 +110,7 @@ test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sess
    checks.push('Team filter; prior week and empty week; latest task facts retained');
   });
   await t.test('Owner choices and task queues preserve the actual Team A and Team B boundaries',async()=>{
+   const actorUndatedTasks=(owner:string)=>owner==='alice'?['undated']:[];
    const scenarios=[{page:alice,team:A,owner:'alice',other:'bob',count:5},
     {page:await actor('bob'),team:B,owner:'bob',other:'alice',count:1}];
    for(const scenario of scenarios){
@@ -128,6 +129,7 @@ test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sess
      ['Blocked tasks','status','BLOCKED',filtered.facts.blocked],
      ['Overdue tasks','queue','overdue',filtered.facts.overdue],
      ['Tasks in review','status','IN_REVIEW',filtered.facts.review],
+     ['Open tasks without a due date','queue','unscheduled',filtered.facts.unscheduled],
     ] as const){
      const filters=new URLSearchParams({project:'cross',team,owner,[key]:value});
      const link=page.getByRole('link',{name:label,exact:true});
@@ -140,12 +142,30 @@ test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sess
      const queue=await response.json() as TaskQueryPage;
      assert.equal(queue.total,total);
      assert.ok(queue.items.every(task=>task.ownerId===owner));
+     if(value==='unscheduled')assert.deepEqual(queue.items.map(task=>task.id),actorUndatedTasks(owner));
     }
     await choice.selectOption('');
     await expect(page).toHaveURL(url=>!url.searchParams.has('owner'));
     assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams),{project:'cross',team,weekStart:'2026-09-14'});
     assert.deepEqual((await dto(page)).facts,unfiltered.facts);
    }
+   await alice.getByRole('combobox',{name:'Owner',exact:true}).selectOption('alice');
+   const undatedLink=alice.getByRole('link',{name:'Open tasks without a due date',exact:true});
+   await expect(undatedLink).toBeVisible();
+   const listed=alice.waitForResponse(response=>{
+    const url=new URL(response.url());
+    return url.pathname==='/api/tasks'&&url.searchParams.get('queue')==='unscheduled';
+   });
+   await undatedLink.click();
+   await expect(alice).toHaveURL(url=>url.pathname==='/tasks'&&url.searchParams.get('queue')==='unscheduled'&&url.searchParams.get('project')==='cross'&&url.searchParams.get('team')===A&&url.searchParams.get('owner')==='alice');
+   const taskResponse=await listed;
+   assert.equal(taskResponse.status(),200);
+   const taskPage=await taskResponse.json() as TaskQueryPage;
+   assert.equal(taskPage.total,1);
+   assert.deepEqual(taskPage.items.map(task=>task.id),['undated']);
+   await expect(alice.locator('.result-count')).toHaveText(/^1\s/);
+   await expect(alice.getByRole('button',{name:'Sample task',exact:true})).toBeVisible();
+   await expect(alice.getByRole('button',{name:'HIDDEN TASK',exact:true})).toHaveCount(0);
    const deniedUrl=harness.origin+'/project-review?'+new URLSearchParams({project:'cross',team:A,weekStart:'2026-09-14',owner:'bob'});
    await alice.goto(deniedUrl);
    const denied=await alice.request.get(deniedUrl.replace('/project-review?','/api/project-review?'));

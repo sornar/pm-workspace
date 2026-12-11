@@ -5,7 +5,7 @@ import {fail} from '../../src/domain/validation.ts';
 import type {TaskReadRepository} from './types.ts';
 
 export interface TaskQueryConnection {
- query(text:string,params?:unknown[]):Promise<{rows:any[]}>;
+ query(text:string,params?:unknown[]):Promise<{rows:Record<string,unknown>[]}>;
 }
 
 type Built={where:string;params:unknown[]};
@@ -23,6 +23,7 @@ function filters(scopeName:string,scope:ActorScope,query:TaskQuery,now:Date):Bui
  if(query.queue){
   const today=bangkokDate(now),todayParam=()=>bind(today,'::date');
   if(query.queue==='open')conditions.push(`t.status not in ('DONE','CANCELLED')`);
+  if(query.queue==='unscheduled')conditions.push(`t.status not in ('DONE','CANCELLED') and t."dueDate" is null`);
   if(query.queue==='overdue')conditions.push(`t.status not in ('DONE','CANCELLED') and t."dueDate"<${todayParam()}`);
   if(query.queue==='upcoming')conditions.push(`t.status not in ('DONE','CANCELLED') and t."dueDate">=${todayParam()} and t."dueDate"<=${bind(addDays(today,7),'::date')}`);
   if(query.queue==='review')conditions.push(`t.status='IN_REVIEW'`);
@@ -41,10 +42,11 @@ function filters(scopeName:string,scope:ActorScope,query:TaskQuery,now:Date):Bui
  return {where:conditions.join(' and '),params};
 }
 
-function taskFromRow(row:any):TaskQueryItem{
+function taskFromRow(row:Record<string,unknown>):TaskQueryItem{
  return {
   id:String(row.id),title:String(row.title),description:String(row.description??''),workstream:String(row.workstream),projectId:String(row.projectId??''),ownerId:String(row.ownerId),
-  priority:row.priority,plannedStartDate:dateValue(row.plannedStartDate),dueDate:dateValue(row.dueDate),status:row.status,requiresReview:Boolean(row.requiresReview),workType:row.workType,
+  priority:row.priority as TaskQueryItem['priority'],plannedStartDate:dateValue(row.plannedStartDate),dueDate:dateValue(row.dueDate),
+  status:row.status as TaskQueryItem['status'],requiresReview:Boolean(row.requiresReview),workType:row.workType as TaskQueryItem['workType'],
   estimatedHours:row.estimatedHours==null?null:Number(row.estimatedHours),version:Number(row.version),createdBy:String(row.createdBy),createdAt:timestampValue(row.createdAt),updatedAt:timestampValue(row.updatedAt),
   ...(row.parentTaskId?{parentTaskId:String(row.parentTaskId)}:{}),effort:{actual:Number(row.actualHours??0),plan:Number(row.planHours??0)}
  };

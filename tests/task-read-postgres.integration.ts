@@ -11,8 +11,9 @@ import type {TaskQuery} from '../src/domain/task-query.ts';
 const NOW=new Date('2026-09-19T01:00:00.000Z');
 const base:TaskQuery={queue:'',search:'',team:'',workstream:'',owner:'',status:'',priority:'',project:'',workType:'',from:'',to:'',mine:false,limit:100,sort:'due'};
 
-const planCost=(row:any):number=>Number(row['QUERY PLAN'][0].Plan['Total Cost']);
-const planText=(row:any):string=>JSON.stringify(row['QUERY PLAN']);
+type ExplainRow={'QUERY PLAN':[{Plan:{'Total Cost':number}}]};
+const planCost=(row:ExplainRow):number=>row['QUERY PLAN'][0].Plan['Total Cost'];
+const planText=(row:ExplainRow):string=>JSON.stringify(row['QUERY PLAN']);
 
 test('PostgreSQL Task read matches memory semantics and an index improves the due-order plan',async()=>{
  const f=await postgresFixture();
@@ -34,7 +35,10 @@ test('PostgreSQL Task read matches memory semantics and an index improves the du
     ('task-read',0,'a-overdue','Alpha needle','', 'WS_A','project-a','alice','HIGH',null,'2026-09-10','BLOCKED',false,'PROJECT',2,1,'pm','2026-09-01T00:00:00Z','2026-09-01T00:00:00Z'),
     ('task-read',1,'a-review','Review','', 'WS_A','project-a','alice','URGENT',null,'2026-09-19','IN_REVIEW',false,'PROJECT',3,1,'pm','2026-09-01T00:00:00Z','2026-09-01T00:00:00Z'),
     ('task-read',2,'b-hidden','Hidden needle','', 'WS_B',null,'bob','NORMAL',null,'2026-09-19','IN_PROGRESS',false,'BAU',null,1,'pm','2026-09-01T00:00:00Z','2026-09-01T00:00:00Z'),
-    ('task-read',3,'a-undated','Undated','', 'WS_A',null,'bob','NORMAL',null,null,'IN_PROGRESS',false,'ADHOC',null,1,'pm','2026-09-01T00:00:00Z','2026-09-01T00:00:00Z');
+    ('task-read',3,'a-undated','Undated','', 'WS_A',null,'bob','NORMAL',null,null,'IN_PROGRESS',false,'ADHOC',null,1,'pm','2026-09-01T00:00:00Z','2026-09-01T00:00:00Z'),
+    ('task-read',4,'a-undated-planned','Planned start without due date','', 'WS_A','project-a','alice','NORMAL','2026-09-20',null,'NOT_STARTED',false,'PROJECT',null,1,'pm','2026-09-01T00:00:00Z','2026-09-01T00:00:00Z'),
+    ('task-read',5,'a-done-undated','Done without due date','', 'WS_A','project-a','alice','NORMAL',null,null,'DONE',false,'PROJECT',null,1,'pm','2026-09-01T00:00:00Z','2026-09-01T00:00:00Z'),
+    ('task-read',6,'b-undated-hidden','Inaccessible undated task','', 'WS_B',null,'bob','NORMAL',null,null,'IN_PROGRESS',false,'BAU',null,1,'pm','2026-09-01T00:00:00Z','2026-09-01T00:00:00Z');
    insert into pm_workspace.pm_task_hierarchy(scope,position,id,"parentId") values('task-read',0,'a-review','a-overdue');
    insert into pm_workspace.pm_workspace_roles(scope,id,member_id,role,version,created_at,updated_at) values('task-read','wr-pm','pm','WORKSPACE_ADMIN',1,now(),now());
    insert into pm_workspace.pm_team_memberships(scope,id,member_id,team_id,role,active,version,created_at,updated_at,source) values
@@ -48,6 +52,7 @@ test('PostgreSQL Task read matches memory semantics and an index improves the du
   const memory=new MemoryTaskReadRepository(state,getWorkstreams(state),NOW),postgres=new PostgresTaskReadRepository(f.pool,'task-read',NOW);
   const cases:Partial<TaskQuery>[]=[
    {},{queue:'open'},{queue:'overdue'},{queue:'upcoming'},{queue:'review'},{queue:'attention'},
+   {queue:'unscheduled'},{queue:'unscheduled',project:'project-a',team:'DEMAND_SUPPLY',owner:'alice'},
    {search:'needle'},{team:'DEMAND_SUPPLY'},{workstream:'WS_A'},{owner:'alice'},{status:'BLOCKED'},
    {priority:'URGENT'},{project:'project-a'},{workType:'PROJECT'},{from:'2026-09-19'},{to:'2026-09-19'},{mine:true}
   ];
@@ -59,6 +64,13 @@ test('PostgreSQL Task read matches memory semantics and an index improves the du
    }
   }
 
+  const firstUndated=await postgres.queryTasks(scope,{...base,queue:'unscheduled',limit:1});
+  assert.equal(firstUndated.total,2);
+  assert.equal(firstUndated.nextCursor,'a-undated');
+  const secondUndated=await postgres.queryTasks(scope,{...base,queue:'unscheduled',limit:1,cursor:firstUndated.nextCursor!});
+  assert.deepEqual(secondUndated.items.map(row=>row.id),['a-undated-planned']);
+  assert.equal(secondUndated.nextCursor,null);
+
   const explainScope={...scope,visibleTeamIds:new Set(['DEMAND_SUPPLY']),teamRoles:new Map([['DEMAND_SUPPLY','TEAM_MEMBER' as const]])};
   let pageSql='',pageParams:unknown[]=[];
   const capture:TaskQueryConnection={query:async(text,params=[])=>{if(text.includes('with cursor_row')){pageSql=text;pageParams=params;}return f.pool.query(text,params);}};
@@ -67,10 +79,10 @@ test('PostgreSQL Task read matches memory semantics and an index improves the du
   assert.equal(migratedIndex.rows[0]?.name,'pm_workspace.pm_tasks_scope_due_position');
   await f.admin.query('drop index pm_workspace.pm_tasks_scope_due_position');
   await f.admin.query('analyze pm_workspace.pm_tasks');
-  const before=(await f.pool.query('explain (format json) '+pageSql,pageParams)).rows[0];
+  const before=(await f.pool.query<ExplainRow>('explain (format json) '+pageSql,pageParams)).rows[0];
   await f.admin.query('create index pm_tasks_scope_due_position on pm_workspace.pm_tasks(scope,"dueDate",position)');
   await f.admin.query('analyze pm_workspace.pm_tasks');
-  const after=(await f.pool.query('explain (format json) '+pageSql,pageParams)).rows[0];
+  const after=(await f.pool.query<ExplainRow>('explain (format json) '+pageSql,pageParams)).rows[0];
   assert.ok(planCost(after)<planCost(before),`expected due-order index to reduce planner cost: before=${planCost(before)} after=${planCost(after)}`);
   assert.match(planText(after),/pm_tasks_scope_due_position/);
   console.info(JSON.stringify({taskReadExplain:{beforeCost:planCost(before),afterCost:planCost(after),index:'pm_tasks_scope_due_position'}}));

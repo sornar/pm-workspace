@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {applyPreferenceCommand,getUserPreferences,sanitizeViewParams} from '../src/domain/preferences.ts';
+import {normalizeTaskQuery} from '../src/domain/task-query.ts';
 import {materializeCurrent} from '../src/domain/current-state.ts';
 import {validateState} from '../src/domain/state-validation.ts';
 import {parseEnvelope} from '../src/domain/validation.ts';
@@ -143,4 +144,11 @@ test('persisted preference rows require existing members and valid unique saved 
  const invalidDoc=invalidParam.current!.find(row=>row.kind==='preferences')!.body.document as {savedViews:Array<{params:Record<string,string>}>};
  invalidDoc.savedViews[0].params={queue:42 as unknown as string};
  assert.throws(()=>validateState(invalidParam),/STATE_DATA/);
+});
+
+test('an undated Task List queue round-trips through saved-view filters',()=>{
+ const params={queue:'unscheduled',project:'project-a',team:'MASTER_ORDER_ALLOCATION',owner:'alice'};
+ const saved=sanitizeViewParams('tasks',params);
+ assert.deepEqual(saved,params);
+ assert.deepEqual(normalizeTaskQuery(new URLSearchParams(saved)),normalizeTaskQuery(new URLSearchParams(params)));
 });

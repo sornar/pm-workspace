@@ -98,6 +98,7 @@ export function ProjectReview({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstr
     {label:t('ติดปัญหา','Blocked tasks'),value:page.facts.blocked,filter:{status:'BLOCKED'}},
     {label:t('เกินกำหนด','Overdue tasks'),value:page.facts.overdue,filter:{queue:'overdue'}},
     {label:t('รอการตรวจ','Tasks in review'),value:page.facts.review,filter:{status:'IN_REVIEW'}},
+    {label:t('งานเปิดที่ยังไม่มีกำหนดส่ง','Open tasks without a due date'),value:page.facts.unscheduled,filter:{queue:'unscheduled'}},
    ].map(({label,value,filter})=><div key={label}>
     <dt>{filter&&value>0?<Link className="project-review-metric-link" prefetch={false} href={{pathname:'/tasks',query:{...taskScope,...filter}}}>{label}</Link>:label}</dt>
     <dd>{value}</dd>

@@ -67,11 +67,11 @@ test('weekly review opens task queues with the review project and team filters',
  expect(commands).toBe(0);
 });
 
-test('owner scope follows all three queues and can be cleared with a Thai keyboard at 320px',async({page})=>{
+test('owner scope follows all review queues and can be cleared with a Thai keyboard at 320px',async({page})=>{
  const team='MASTER_ORDER_ALLOCATION',ownerId='demo_mali';
  const all=reviewPage();
  all.query.teamId=team;
- const scoped:ProjectReviewPage={...all,query:{...all.query,ownerId},facts:{total:2,done:0,open:2,blocked:1,overdue:1,review:1,unscheduled:0,progress:0}};
+ const scoped:ProjectReviewPage={...all,query:{...all.query,ownerId},facts:{total:2,done:0,open:2,blocked:1,overdue:1,review:1,unscheduled:1,progress:0}};
  let releaseOwner!:()=>void;
  const ownerReady=new Promise<void>(resolve=>{releaseOwner=resolve;});
  await page.route('**/api/project-review?*',async route=>{
@@ -90,7 +90,7 @@ test('owner scope follows all three queues and can be cleared with a Thai keyboa
  await expect(english.getByRole('button',{name:'Print review',exact:true})).toBeDisabled();
  releaseOwner();
  await expect(english.getByText('Tasks assigned to Mali · Demo',{exact:true})).toBeVisible();
- for(const [label,parameter,value] of [['Blocked tasks','status','BLOCKED'],['Overdue tasks','queue','overdue'],['Tasks in review','status','IN_REVIEW']]){
+ for(const [label,parameter,value] of [['Blocked tasks','status','BLOCKED'],['Overdue tasks','queue','overdue'],['Tasks in review','status','IN_REVIEW'],['Open tasks without a due date','queue','unscheduled']]){
   const link=english.getByRole('link',{name:label,exact:true});
   await expect(link).toBeVisible();
   const target=new URL((await link.getAttribute('href'))!,page.url());
@@ -117,18 +117,29 @@ test('owner scope follows all three queues and can be cleared with a Thai keyboa
  await thaiOwner.press('ArrowDown');
  await expect(page).toHaveURL(url=>url.searchParams.get('owner')===ownerId);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
- const overdue=thai.getByRole('link',{name:'เกินกำหนด',exact:true});
- await expect(overdue).toHaveAttribute('href',/owner=demo_mali/);
+ const undated=thai.getByRole('link',{name:'งานเปิดที่ยังไม่มีกำหนดส่ง',exact:true});
+ await expect(undated).toHaveAttribute('href',/owner=demo_mali/);
+ await expectTouchTarget(undated);
  const queueRead=page.waitForRequest(request=>{
   const url=new URL(request.url());
-  return request.method()==='GET'&&url.pathname==='/api/tasks'&&url.searchParams.get('queue')==='overdue';
+  return request.method()==='GET'&&url.pathname==='/api/tasks'&&url.searchParams.get('queue')==='unscheduled';
  });
- await overdue.press('Enter');
+ await undated.press('Enter');
  await expect(page).toHaveURL(/\/tasks\?/);
  const filters=new URL((await queueRead).url()).searchParams;
  expect(filters.get('owner')).toBe(ownerId);
  expect(filters.get('project')).toBe(all.project.id);
  expect(filters.get('team')).toBe(team);
+ await expect(page.getByRole('button',{name:'ล้าง คิวงาน: งานเปิดที่ยังไม่มีกำหนดส่ง',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'ตัวกรอง',exact:true}).click();
+ const taskQueue=page.getByRole('combobox',{name:'คิวงาน',exact:true});
+ await expect(taskQueue).toHaveValue('unscheduled');
+ await expectTouchTarget(taskQueue);
+ await taskQueue.selectOption('');
+ await expect(page).toHaveURL(url=>!url.searchParams.has('queue')&&url.searchParams.get('project')===all.project.id&&url.searchParams.get('team')===team&&url.searchParams.get('owner')===ownerId);
+ await taskQueue.selectOption('unscheduled');
+ await expect(taskQueue).toHaveValue('unscheduled');
+ await expect(page).toHaveURL(url=>url.searchParams.get('queue')==='unscheduled');
  expect(commands).toBe(0);
 });
 
