@@ -43,7 +43,7 @@ test('weekly review opens task queues with the review project and team filters',
  await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
  const overdue=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์'}).getByRole('link',{name:'เกินกำหนด',exact:true});
  await expect(overdue).toBeVisible();
- expect((await overdue.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+ await expect.poll(() => overdue.evaluateAll(links => links.length === 1 ? links[0].getBoundingClientRect().height : 0), {timeout:5_000}).toBeGreaterThanOrEqual(44);
  await overdue.focus();
  const filteredRead=page.waitForRequest(request=>{
   const url=new URL(request.url());
