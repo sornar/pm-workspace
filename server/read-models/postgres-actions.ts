@@ -39,13 +39,13 @@ const SQL=`with cutover as (
   or exists(select 1 from pm_workspace.pm_fte_plan_requests r where r.scope=t.scope and r.task_id=t.id and r.status='REQUESTED')
   or exists(select 1 from pm_workspace.pm_fte_owner_reviews r where r.scope=t.scope and r.task_id=t.id and r.status in ('PENDING','RETURNED'))
 )
-select jsonb_build_object(
+select json_build_object(
  'mode',(select mode from cutover),
  'members',coalesce((select jsonb_agg(to_jsonb(m)-'scope'-'position' order by m.position) from pm_workspace.pm_members m where m.scope=$1 and m.id in(select id from visible_members)),'[]'::jsonb),
- 'tasks',coalesce((select jsonb_agg(jsonb_build_object(
+ 'tasks',coalesce((select json_agg(json_build_object(
    'id',t.id,'title',t.title,'workstream',t.workstream,'projectId',coalesce(t."projectId",''),'ownerId',t."ownerId",
    'dueDate',coalesce(t."dueDate"::text,''),'status',t.status,'updatedAt',t."updatedAt") order by t.position)
-   from action_tasks t),'[]'::jsonb),
+   from action_tasks t),'[]'::json),
  'workstreams',coalesce((select jsonb_agg(to_jsonb(w)-'scope'-'position' order by w.position)
    from pm_workspace.pm_workstreams w cross join cutover c where w.scope=$1 and (c.mode<>'ENFORCED' or $4::boolean or w."teamId"=any($2::text[]))),'[]'::jsonb),
  'schedules',coalesce((select jsonb_agg(jsonb_build_object('id',d.id,'document',d.document) order by d.position)

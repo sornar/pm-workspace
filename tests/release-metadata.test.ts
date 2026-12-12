@@ -5,7 +5,7 @@ import lock from '../package-lock.json' with {type:'json'};
 import {releaseMetadata} from '../src/lib/release.ts';
 
 test('release metadata uses package semantic version and local build fallback',()=>{
- assert.equal(manifest.version,'2.4.0');
+ assert.equal(manifest.version,'2.4.1');
  assert.equal(lock.version,manifest.version);
  assert.equal(lock.packages[''].version,manifest.version);
  assert.equal(releaseMetadata.version,manifest.version);
@@ -22,9 +22,16 @@ test('2.0 release note describes the approved user-visible capabilities',()=>{
  assert.ok(note.en.some(text=>/SCIM|Google Groups/i.test(text)));
 });
 
-test('the current release describes the Weekly Project Review CSV count in both languages',()=>{
+test('the current release describes operational read improvements in both languages',()=>{
  const note=releaseMetadata.releases[0];
  assert.equal(note.version,manifest.version);
+ assert.ok(note.en.some(text=>/processing time in Action Center and Search/.test(text)));
+ assert.ok(note.th.some(text=>/ลดเวลาประมวลผลงานใน Action Center และ Search/.test(text)));
+});
+
+test('2.4.0 retains the Weekly Project Review CSV count in both languages',()=>{
+ const note=releaseMetadata.releases.find(row=>row.version==='2.4.0');
+ assert.ok(note);
  assert.ok(note.en.some(text=>/without a due date.*Weekly Project Review CSV/.test(text)));
  assert.ok(note.th.some(text=>/ยังไม่มีกำหนดส่งใน CSV ของ Weekly Project Review/.test(text)));
 });

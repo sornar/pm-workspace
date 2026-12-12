@@ -1,6 +1,6 @@
 {
   "name": "pm-workspace",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "private": true,
   "description": "Private PM workspace backed by Supabase PostgreSQL",
   "engines": {

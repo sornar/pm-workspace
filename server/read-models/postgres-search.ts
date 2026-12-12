@@ -21,7 +21,7 @@ type Projection={
 const SQL=`with cutover as (
  select coalesce((select mode from pm_workspace.pm_access_cutover where scope=$1),'COMPATIBILITY') as mode
 )
-select jsonb_build_object(
+select json_build_object(
  'mode',(select mode from cutover),
  'members',coalesce((select jsonb_agg(to_jsonb(m)-'scope'-'position' order by m.position)
    from pm_workspace.pm_members m cross join cutover c
@@ -34,9 +34,13 @@ select jsonb_build_object(
    where p.scope=$1 and (c.mode<>'ENFORCED' or $4::boolean or exists(
     select 1 from pm_workspace.pm_project_teams pt where pt.scope=p.scope and pt.project_id=p.id and pt.team_id=any($2::text[])
    ))),'[]'::jsonb),
- 'tasks',coalesce((select jsonb_agg(to_jsonb(t)-'scope'-'position' order by t.position)
+ 'tasks',coalesce((select json_agg((select task from (
+     select t.id,t.title,t.description,t.workstream,t."projectId",t."ownerId",t.priority,t."dueDate",
+       t.status,t."requiresReview",t.version,t."createdBy",t."createdAt",t."updatedAt",
+       t."workType",t."estimatedHours",t."plannedStartDate"
+   ) task) order by t.position)
    from pm_workspace.pm_tasks t join pm_workspace.pm_workstreams w on w.scope=t.scope and w.id=t.workstream cross join cutover c
-   where t.scope=$1 and (c.mode<>'ENFORCED' or $4::boolean or w."teamId"=any($2::text[]))),'[]'::jsonb),
+   where t.scope=$1 and (c.mode<>'ENFORCED' or $4::boolean or w."teamId"=any($2::text[]))),'[]'::json),
  'workstreams',coalesce((select jsonb_agg(to_jsonb(w)-'scope'-'position' order by w.position)
    from pm_workspace.pm_workstreams w cross join cutover c
    where w.scope=$1 and (c.mode<>'ENFORCED' or $4::boolean or w."teamId"=any($2::text[]))),'[]'::jsonb),
