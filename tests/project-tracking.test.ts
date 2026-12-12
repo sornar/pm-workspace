@@ -20,6 +20,22 @@ test('next task deadline uses open dated work from today onward with stable orde
  assert.equal(view.overdue,1);
 });
 
+test('overdue and next task change together at Bangkok midnight',()=>{
+ const rows=[
+  task('due','alice',{projectId:'p',dueDate:'2026-10-04',status:'BLOCKED'}),
+  task('next','bob',{projectId:'p',dueDate:'2026-10-05'}),
+  task('unscheduled','alice',{projectId:'p',dueDate:''}),
+  task('done','alice',{projectId:'p',dueDate:'2026-10-03',status:'DONE'}),
+  task('cancelled','bob',{projectId:'p',dueDate:'2026-10-03',status:'CANCELLED'}),
+  task('outside','alice',{projectId:'q',dueDate:'2026-10-03'}),
+ ];
+ const before=selectors.projectTracking('p',rows,new Date('2026-10-04T16:59:59.999Z'));
+ const after=selectors.projectTracking('p',rows,new Date('2026-10-04T17:00:00.000Z'));
+ assert.equal(before.overdue,0);
+ assert.equal(before.nextTask?.id,'due');
+ assert.deepEqual(after,{...before,overdue:1,nextTask:rows[1]});
+});
+
 test('no tasks, cancelled-only work and overdue-only work never manufacture progress or future milestones',()=>{
  assert.equal(selectors.projectTracking('p',[],NOW).progress,null);
  assert.equal(selectors.projectTracking('p',[task('c','alice',{projectId:'p',status:'CANCELLED'})],NOW).total,0);
