@@ -1,6 +1,6 @@
 # SmartKPI Backlog
 
-อัปเดต 13 ธันวาคม 2026 หลังตรวจ [2.6.0 บน Production](docs/releases/2.6.0.md) ค่า effort เป็นประมาณการสำหรับจัดลำดับ [Release status](RELEASE_STATUS.md)
+อัปเดต 13 ธันวาคม 2026 หลังตรวจ [2.6.1 บน Production](docs/releases/2.6.1.md) ค่า effort เป็นประมาณการสำหรับจัดลำดับ [Release status](RELEASE_STATUS.md)
 
 | ลำดับ | งาน | Business value และผลกระทบ | Effort / confidence / risk | Dependency และ acceptance | ทรัพยากร / รุ่นเป้าหมาย |
 | --- | --- | --- | --- | --- | --- |
@@ -16,4 +16,5 @@
 | P1 | เก็บหลักฐาน provider และ smoke อัตโนมัติ | ลดเวลารวบรวมหลักฐาน G5/G6 และลดความคลาดเคลื่อนระหว่าง release | M / กลาง / กลาง | มีช่องทาง read-only ที่ตรวจแผน โควตา alias และ health ได้ จัดเก็บหลักฐานที่ผูกกับ SHA และ deployment โดยคงสิทธิ์ระดับต่ำสุด | ใช้ API/runner เดิม / release ถัดไป |
 | Done · 2.3.0 | เปิดคิวงานที่ยังไม่มีกำหนดส่งจาก Weekly Project Review | ให้ PM เห็นงานที่ยังจัดลำดับเวลาส่งไม่ได้ ปัจจุบันรายงานคำนวณจำนวนงานเปิดที่ไม่มี due date แล้ว | S–M / กลาง / ต่ำ | เพิ่มตัวกรองวันที่ว่างใน Task list ให้ยอดตรงกับจำนวนงานเปิดที่ไม่มีกำหนดส่ง คง project/team/owner และสิทธิ์เดิม ทดสอบ TH/EN และมือถือ | ใช้ Task read path และแผนเดิม / 2.3.0 |
 | Done · [2.4.0](docs/releases/2.4.0.md) | เพิ่มยอดงานเปิดที่ยังไม่มีกำหนดส่งใน Weekly Project Review CSV | ให้ PM ส่งต่อและเปรียบเทียบคิวที่ต้องระบุกำหนดส่งได้ | S / กลาง / ต่ำ | `taskUnscheduled` ตรงกับยอด PM ตาม Project, Team และ Owner ผ่าน fixtures และ automated regression TH/EN | ใช้ export และ read path เดิม / 2.4.0 |
-| P2 | วัดเวลาเปิด Weekly Project Review และ Task queue | ระบุจุดที่ PM รอนานก่อนเลือกงาน performance | S / กลาง / ต่ำ | 2.6.0 วัดในหน่วยความจำแล้ว เก็บ p50/p95 จากคำขอจริงบนข้อมูลจำลองและวัดเวลาจากคลิกจนแสดงรายการ เพื่อกำหนดเป้าหมาย | Local fixture / release ถัดไป |
+| Done · [2.6.1](docs/releases/2.6.1.md) | เปิดคิวงานเร็วขึ้น | ลดเวลารอจากคลิกจนเห็นรายการแรก | S / สูง / ต่ำ | วัด p50/p95 ด้วย browser และฐานข้อมูลจำลอง ในคิว Open และ Done เวลามัธยฐานลดลง 36–43% ตรวจผลลัพธ์ตรงกับตัวกรอง 80/80 | ใช้ read path เดิม / 2.6.1 |
+| P2 | ตรวจการเรียก bootstrap ซ้ำขณะเปิด Weekly Project Review | ลดเวลารอก่อนเลือกคิวและลดจำนวนคำขอ | S / กลาง / กลาง | ตรวจสาเหตุด้วย local fixture แยกการเปลี่ยน session ออกจากการเรียกซ้ำใน session เดิม เปรียบเทียบจำนวนคำขอและ p50/p95 ที่ 320 และ 1440 px คงการตรวจสิทธิ์และข้อมูลล่าสุด | Local fixture / รอบถัดไป |

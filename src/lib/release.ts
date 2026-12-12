@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['เปิดรายการงานจาก Weekly Project Review ได้เร็วขึ้นโดยคงโปรเจกต์ ทีม และผู้รับผิดชอบที่เลือกไว้'],
+ en:['Task lists open faster from Weekly Project Review and keep the selected project, team, and assignee.'],
+};
+
+const weeklyCounts:ReleaseNote={
+ version:'2.6.0',
+ date:'2026-12-13',
  th:['กดชื่อหรือจำนวนงานใน Weekly Project Review เพื่อเปิดรายการตามโปรเจกต์ ทีม และผู้รับผิดชอบที่เลือก ระบบคำนวณยอดงานเกินกำหนดได้เร็วขึ้นสำหรับโปรเจกต์ขนาดใหญ่'],
  en:['Select a queue name or task count in Weekly Project Review to see tasks for the selected project, team, and assignee. Overdue totals are faster to calculate for large projects.'],
 };
@@ -104,5 +111,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };

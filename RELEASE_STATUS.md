@@ -1,5 +1,11 @@
 # SmartKPI Release Status
 
+## 13 ธันวาคม 2026 · Production verified 2.6.1
+
+[SmartKPI](https://smartkpi.vercel.app/) ใช้แพ็กเกจ `f142868` แล้ว ผ่าน Stage 29/29, Promote 33/33 และ enforce 36/36 เปิด writer ที่ epoch 8 ไม่มีรายการค้างตอนปิดและเปิดงานเขียน คืน Auto-assign และปลดล็อกแล้ว ตรวจโดเมนซ้ำเวลา 03:29 น. ผ่าน
+
+[ผลทดสอบและวิธีกลับไป 2.6.0](docs/releases/2.6.1.md) · [CI บน main](https://github.com/sornar/pm-workspace/actions/runs/49022590723) · [งบใช้งาน](RESOURCE_BUDGET.md)
+
 ## 13 ธันวาคม 2026 · Production verified 2.6.0
 
 [SmartKPI](https://smartkpi.vercel.app/) ให้กดตัวเลขคิวงานใน Weekly Project Review ได้แล้ว ยืนยันแพ็กเกจ `6d9ff0b` และ writer ที่ epoch 7 หลังพักงานเขียนประมาณ 6 นาที 25 วินาที ไม่พบรายการค้างตอนปิดและเปิดงานเขียน ผ่าน Stage 29/29, Promote 33/33 และ enforce 36/36 คืน Auto-assign และปลดล็อกแล้ว

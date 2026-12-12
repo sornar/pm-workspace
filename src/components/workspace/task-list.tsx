@@ -18,13 +18,29 @@ export function TaskTable({tasks,data,onOpenTask,compact=false}:{tasks:Task[];da
   {!compact&&<td><PriorityBadge priority={t.priority}/></td>}<td><span className={isOverdue(t)?'overdue-text':'date-cell'}>{thaiDate(t.dueDate)}</span>{isOverdue(t)&&<small className="overdue-caption">{tr("เกินกำหนด")}</small>}</td>
   <td><button className="icon-button" aria-label={tr("ดูรายละเอียด {0}",{"0":t.title})} onClick={()=>onOpenTask(t.id)}><ArrowUpRight size={16}/></button></td></tr>)}</tbody></table></div></>;
 }
-export function TaskList({data,session,onOpenTask,mutate,refresh,busy,mine=false,refreshKey,loadAggregate}:ViewProps&{mine?:boolean;refreshKey?:string;loadAggregate?:()=>Promise<WorkspaceData>}){
- const {tr,language,formatDate:thaiDate}=useI18n();
-
+type ListOptions={mine?:boolean;refreshKey?:string;loadAggregate?:()=>Promise<WorkspaceData>};
+function useListFilters(){
  const params=useSearchParams();
- const setParam=(key:string,value:string)=>{const url=new URL(window.location.href);if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);window.history.replaceState(null,'',url.pathname+url.search+url.hash);};
  const queue=params?.get('queue')??'',search=params?.get('search')??'',team=params?.get('team')??'',workstream=params?.get('workstream')??'',owner=params?.get('owner')??'',status=params?.get('status')??'',priority=params?.get('priority')??'',project=params?.get('project')??'',workType=params?.get('workType')??'',from=params?.get('from')??'',to=params?.get('to')??'';
  const requestedMode=params?.get('view'),mode=requestedMode==='board'||requestedMode==='gantt'||requestedMode==='roadmap'?requestedMode:'table';
+ return {queue,search,team,workstream,owner,status,priority,project,workType,from,to,mode} as const;
+}
+export function TaskList({data,mine=false,refreshKey,...props}:Omit<ViewProps,'data'>&ListOptions&{data:WorkspaceData|null}){
+ const filters=useListFilters();
+ const {mode,...query}=filters;
+ const taskQueryParams=new URLSearchParams();for(const [key,value] of Object.entries(query))if(value)taskQueryParams.set(key,value);if(mine)taskQueryParams.set('mine','true');taskQueryParams.set('limit','50');taskQueryParams.set('sort','due');
+ const taskDataRevision=useMemo(()=>data?.tasks.map(task=>`${task.id}:${task.version}`).join('|')??'',[data?.tasks]);
+ const serverTasks=useTaskQuery({enabled:mode==='table',query:taskQueryParams.toString(),refreshKey:refreshKey??taskDataRevision});
+ // Never render task results or mount controls before the matching context is available.
+ if(!data)return null;
+ return <TaskListContent {...props} data={data} mine={mine} filters={filters} taskQueryParams={taskQueryParams} serverTasks={serverTasks}/>;
+}
+function TaskListContent({data,session,onOpenTask,mutate,refresh,busy,mine=false,loadAggregate,filters:selection,taskQueryParams,serverTasks}:ViewProps&ListOptions&{
+ filters:ReturnType<typeof useListFilters>;taskQueryParams:URLSearchParams;serverTasks:ReturnType<typeof useTaskQuery>;
+}){
+ const {tr,language,formatDate:thaiDate}=useI18n();
+ const {queue,search,team,workstream,owner,status,priority,project,workType,from,to,mode}=selection;
+ const setParam=(key:string,value:string)=>{const url=new URL(window.location.href);if(value)url.searchParams.set(key,value);else url.searchParams.delete(key);window.history.replaceState(null,'',url.pathname+url.search+url.hash);};
  const savedParams=Object.fromEntries(Object.entries({queue,search,team,workstream,owner,status,priority,project,workType,from,to,...(mode!=='table'?{view:mode}:{})}).filter(([,value])=>Boolean(value))) as Record<string,string>;
  const applySavedParams=(saved:Record<string,string>)=>{const url=new URL(window.location.href);for(const key of ['queue','search','team','workstream','owner','status','priority','project','workType','from','to','view','task'])url.searchParams.delete(key);for(const [key,value] of Object.entries(saved))if(value)url.searchParams.set(key,value);window.history.replaceState(null,'',url.pathname+url.search+url.hash);};
  const [expanded,setExpanded]=useState(false),[collapsedProjects,setCollapsedProjects]=useState<Set<string>>(()=>new Set());
@@ -32,9 +48,6 @@ export function TaskList({data,session,onOpenTask,mutate,refresh,busy,mine=false
  useEffect(()=>{const media=window.matchMedia('(max-width:767px)'),update=()=>setCompact(media.matches);update();media.addEventListener('change',update);return()=>media.removeEventListener('change',update);},[]);
  const setQueue=(v:string)=>setParam('queue',v),setSearch=(v:string)=>setParam('search',v),setTeam=(v:string)=>{setParam('team',v);if(workstream&&!data.workstreams.some(w=>w.id===workstream&&w.teamId===v))setParam('workstream','');},setWorkstream=(v:string)=>setParam('workstream',v),setOwner=(v:string)=>setParam('owner',v),setStatus=(v:string)=>setParam('status',v),setPriority=(v:string)=>setParam('priority',v),setProject=(v:string)=>setParam('project',v),setWorkType=(v:string)=>setParam('workType',v),setFrom=(v:string)=>setParam('from',v),setTo=(v:string)=>setParam('to',v),setMode=(v:string)=>setParam('view',v==='table'?'':v);
  const tasks=useMemo(()=>data.tasks.filter(t=>matchesTaskQuery(t,data.workstreams,session.actor,{queue,search,team,workstream,owner,status,priority,project,workType,from,to,mine})).sort((a,b)=>(a.dueDate||'9999').localeCompare(b.dueDate||'9999')),[queue,data.tasks,data.workstreams,mine,session.actor,search,team,workstream,owner,status,priority,project,workType,from,to]);
- const taskQueryParams=new URLSearchParams();for(const [key,value] of Object.entries({queue,search,team,workstream,owner,status,priority,project,workType,from,to}))if(value)taskQueryParams.set(key,value);if(mine)taskQueryParams.set('mine','true');taskQueryParams.set('limit','50');taskQueryParams.set('sort','due');
- const taskDataRevision=useMemo(()=>data.tasks.map(task=>`${task.id}:${task.version}`).join('|'),[data.tasks]);
- const serverTasks=useTaskQuery({enabled:mode==='table',query:taskQueryParams.toString(),refreshKey:refreshKey??taskDataRevision});
  const loadTaskRows=async()=>{const rows:Task[]=[];let cursor='';do{const query=new URLSearchParams(taskQueryParams);query.set('limit','100');if(cursor)query.set('cursor',cursor);const page=await api<TaskQueryPage>('/api/tasks?'+query.toString());rows.push(...page.items);cursor=page.nextCursor??'';if(rows.length>20000)throw Error('Task export exceeds 20,000 rows. Narrow the filters and try again.');}while(cursor);return rows;};
  const renderedTasks=mode==='table'?serverTasks.items:tasks,resultTotal=mode==='table'?serverTasks.total:tasks.length;
  const memberGroups=useMemo(()=>operationalMemberGroups({members:data.members,tasks:data.tasks.length?data.tasks:renderedTasks}),[data.members,data.tasks,renderedTasks]);
