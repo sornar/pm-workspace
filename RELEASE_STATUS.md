@@ -1,8 +1,14 @@
 # SmartKPI Release Status
 
-## 11 ธันวาคม 2026 · Candidate 2.3.0
+## 12 ธันวาคม 2026 · Production verified 2.4.0
 
-Weekly Project Review เปิดคิวงานที่ยังไม่มีกำหนดส่งตามโปรเจกต์ ทีม และผู้รับผิดชอบที่เลือก Task list ใช้เงื่อนไขเดียวกันกับยอดในรายงาน Production ตรวจที่ 2.2.0 และจะสลับเมื่อ G1–G6 พร้อมกับสิทธิ์สำหรับรอบ 2.3.0 [ขอบเขตและการตรวจ](docs/releases/2.3.0.md)
+Weekly Project Review CSV ดาวน์โหลดจำนวนงานเปิดที่ยังไม่มีกำหนดส่งตามตัวกรอง Project, Team และ Owner ของรายงาน GitHub `main` และ canonical Production ใช้ commit `2a6f3c6` [Production](https://smartkpi.vercel.app/) · [รายละเอียด release](docs/releases/2.4.0.md) · [CI ของ main](https://github.com/sornar/pm-workspace/actions/runs/48939305518)
+
+G1–G6 ผ่านครบ 36/36 ใน Production enforcement ฐานข้อมูลยืนยัน writer epoch 4 และคืน Auto-assign เป็น ON แล้ว เก็บ 2.3.0 `dd0b65b` ที่ผ่าน Stage ของรอบนี้เป็น Fallback [ทรัพยากรที่ตรวจ](RESOURCE_BUDGET.md)
+
+## 11 ธันวาคม 2026 · การเตรียม 2.3.0
+
+Weekly Project Review เปิดคิวงานที่ยังไม่มีกำหนดส่งตามโปรเจกต์ ทีม และผู้รับผิดชอบที่เลือก Task list ใช้เงื่อนไขเดียวกันกับยอดในรายงาน เริ่มเตรียมรุ่นนี้ขณะ Production ใช้ 2.2.0 แล้วนำ 2.3.0 ขึ้น Production ก่อนรอบ 2.4.0 [ขอบเขตและการตรวจ](docs/releases/2.3.0.md)
 
 ## 11 ธันวาคม 2026 · Production verified 2.2.0
 

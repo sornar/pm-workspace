@@ -1,6 +1,6 @@
 # SmartKPI Backlog
 
-อัปเดต 11 ธันวาคม 2026 หลังตรวจ [2.2.0 บน Production](docs/releases/2.2.0.md) ค่า effort เป็นประมาณการสำหรับจัดลำดับ. [Release status](RELEASE_STATUS.md)
+อัปเดต 12 ธันวาคม 2026 หลังตรวจ [2.4.0 บน Production](docs/releases/2.4.0.md) ค่า effort เป็นประมาณการสำหรับจัดลำดับ. [Release status](RELEASE_STATUS.md)
 
 | ลำดับ | งาน | Business value และผลกระทบ | Effort / confidence / risk | Dependency และ acceptance | ทรัพยากร / รุ่นเป้าหมาย |
 | --- | --- | --- | --- | --- | --- |
@@ -10,6 +10,6 @@
 | Done · 2.2.0 | กรองคิวของ Weekly Project Review ตามผู้รับผิดชอบ | ให้ PM ตรวจงานที่ติดปัญหา เกินกำหนด หรือรอการตรวจของผู้รับผิดชอบแต่ละคนได้จากรายงาน | M / กลาง / กลาง | ใช้ตัวกรอง owner ของ Task list เดิม ยอดในรายงานตรงกับคิวใน fixture ตาม project/team/owner ที่มีสิทธิ์ ตรวจล้างตัวกรองโดยคง project/team/FTE week และตรวจขอบเขต Team A/Team B, TH/EN และ keyboard บน 320 px | ใช้ read path และ provider tier เดิม / 2.2.0 |
 | P1 | ตรวจและอัปเดต minimatch ในเครื่องมือ lint | ลดความเสี่ยงจาก advisory ระดับ Moderate ใน ESLint และ TypeScript ESLint | S / สูง / ต่ำ | ตรวจ dependency ranges อัปเดตเวอร์ชันที่แก้แล้ว และตรวจ lint baseline กับ npm audit ซ้ำ | ใช้ CI เดิม / patch ถัดไป |
 | P1 | เก็บหลักฐาน provider และ smoke อัตโนมัติ | ลดเวลารวบรวมหลักฐาน G5/G6 และลดความคลาดเคลื่อนระหว่าง release | M / กลาง / กลาง | มีช่องทาง read-only ที่ตรวจแผน โควตา alias และ health ได้ จัดเก็บหลักฐานที่ผูกกับ SHA และ deployment โดยคงสิทธิ์ระดับต่ำสุด | ใช้ API/runner เดิม / release ถัดไป |
-| 2.3.0 Candidate | เปิดคิวงานที่ยังไม่มีกำหนดส่งจาก Weekly Project Review | ให้ PM เห็นงานที่ยังจัดลำดับเวลาส่งไม่ได้ ปัจจุบันรายงานคำนวณจำนวนงานเปิดที่ไม่มี due date แล้ว | S–M / กลาง / ต่ำ | เพิ่มตัวกรองวันที่ว่างใน Task list ให้ยอดตรงกับจำนวนงานเปิดที่ไม่มีกำหนดส่ง คง project/team/owner และสิทธิ์เดิม ทดสอบ TH/EN และมือถือ | ใช้ Task read path และแผนเดิม / รุ่นถัดจาก 2.2.0 |
-| P2 · ฟีเจอร์ถัดไป | เพิ่มยอดงานเปิดที่ยังไม่มีกำหนดส่งใน Weekly Project Review CSV | ให้ PM เปรียบเทียบคิวที่ต้องระบุกำหนดส่งจากรายงานที่ส่งต่อได้ | S / กลาง / ต่ำ | เพิ่มคอลัมน์จากยอดสรุปที่รายงานคำนวณอยู่แล้ว ยืนยันทั้ง TH/EN ว่ายอดขึ้นกับ project/team/owner และทำ regression สำหรับผู้อ่าน CSV เดิม | ใช้ export ในเครื่องและข้อมูลที่อ่านอยู่แล้ว / หลัง 2.3.0 |
+| Done · 2.3.0 | เปิดคิวงานที่ยังไม่มีกำหนดส่งจาก Weekly Project Review | ให้ PM เห็นงานที่ยังจัดลำดับเวลาส่งไม่ได้ ปัจจุบันรายงานคำนวณจำนวนงานเปิดที่ไม่มี due date แล้ว | S–M / กลาง / ต่ำ | เพิ่มตัวกรองวันที่ว่างใน Task list ให้ยอดตรงกับจำนวนงานเปิดที่ไม่มีกำหนดส่ง คง project/team/owner และสิทธิ์เดิม ทดสอบ TH/EN และมือถือ | ใช้ Task read path และแผนเดิม / 2.3.0 |
+| Done · [2.4.0](docs/releases/2.4.0.md) | เพิ่มยอดงานเปิดที่ยังไม่มีกำหนดส่งใน Weekly Project Review CSV | ให้ PM ส่งต่อและเปรียบเทียบคิวที่ต้องระบุกำหนดส่งได้ | S / กลาง / ต่ำ | `taskUnscheduled` ตรงกับยอด PM ตาม Project, Team และ Owner ผ่าน fixtures และ automated regression TH/EN | ใช้ export และ read path เดิม / 2.4.0 |
 | P2 | วัดเวลาเปิด Weekly Project Review และ Task queue | ระบุจุดที่ PM รอนานก่อนเลือกงาน performance | S / กลาง / ต่ำ | วัด response time บนข้อมูลสังเคราะห์ representative และกำหนดเป้าหมายจาก baseline ที่วัดได้ | Local fixture / release ถัดไป |
