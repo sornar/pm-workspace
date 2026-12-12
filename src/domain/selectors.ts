@@ -14,7 +14,7 @@ export function projectTracking(projectId:string,tasks:readonly Task[],now=new D
  const active=tasks.filter(task=>task.projectId===projectId&&task.status!=='CANCELLED');
  const open=active.filter(isOpen),today=bangkokDate(now);
  const nextTask=open.filter(task=>task.dueDate&&task.dueDate>=today).sort((a,b)=>a.dueDate.localeCompare(b.dueDate)||a.id.localeCompare(b.id))[0]??null;
- return {total:active.length,done:active.filter(task=>task.status==='DONE').length,open:open.length,blocked:open.filter(task=>task.status==='BLOCKED').length,overdue:open.filter(task=>isOverdue(task,now)).length,review:open.filter(task=>task.status==='IN_REVIEW').length,unscheduled:active.filter(isOpenWithoutDueDate).length,progress:projectProgress(active),nextTask};
+ return {total:active.length,done:active.filter(task=>task.status==='DONE').length,open:open.length,blocked:open.filter(task=>task.status==='BLOCKED').length,overdue:open.filter(task=>!!task.dueDate&&task.dueDate<today).length,review:open.filter(task=>task.status==='IN_REVIEW').length,unscheduled:active.filter(isOpenWithoutDueDate).length,progress:projectProgress(active),nextTask};
 }
 export function thaiDate(value: string): string {return value?new Intl.DateTimeFormat('th-TH',{day:'numeric',month:'short',year:'2-digit',timeZone:'Asia/Bangkok'}).format(new Date(`${value}T00:00:00+07:00`)):'ไม่ระบุกำหนด';}
 export function thaiTimestamp(value: string): string {return new Intl.DateTimeFormat('th-TH',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Bangkok'}).format(new Date(value));}

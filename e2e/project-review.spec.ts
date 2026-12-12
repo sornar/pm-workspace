@@ -30,6 +30,54 @@ async function login(page:Page,member='Pakkad · Demo PM',team?:string) {
 }
 const review=(page:Page)=>page.getByRole('region',{name:'Weekly project review',exact:true});
 
+test('weekly review counts open the same scoped list with one link per active metric',async({page})=>{
+ const snapshot=reviewPage(),team='MASTER_ORDER_ALLOCATION',owner='demo_mali';
+ snapshot.query.teamId=team;
+ await page.route('**/api/project-review?*',route=>{
+  const ownerId=new URL(route.request().url()).searchParams.get('owner');
+  return route.fulfill({json:ownerId?{...snapshot,query:{...snapshot.query,ownerId}}:snapshot});
+ });
+ await login(page,'Mali · Demo',team);
+ const region=review(page);
+ await region.getByRole('combobox',{name:'Owner',exact:true}).selectOption(owner);
+ await expect(region.getByText('Tasks assigned to Mali · Demo',{exact:true})).toBeVisible();
+ const metrics=page.locator('.project-review-metrics');
+ const count=(label:string)=>metrics.locator('div').filter({has:page.getByText(label,{exact:true})}).locator('dd');
+ const digitHit=(number:Locator)=>number.evaluate(el=>{
+  const text=document.createRange();
+  text.selectNodeContents(el);
+  const box=text.getBoundingClientRect(),x=box.x+box.width/2,y=box.y+box.height/2;
+  if(!box.width||!box.height)throw new Error('The task count is not visible');
+  const target=document.elementFromPoint(x,y)?.closest('a');
+  return {x,y,link:!target?'none':target===el.parentElement?.querySelector('a')?'own':'different'};
+ });
+ for(const [label,isLink] of [['Counted tasks',false],['Open tasks',true],['Done tasks',true],['Tasks in review',false]] as const){
+  const number=count(label);
+  await expect(number).toBeVisible();
+  await expect(metrics.getByRole('link',{name:label,exact:true})).toHaveCount(isLink?1:0);
+  await number.scrollIntoViewIfNeeded();
+  expect((await digitHit(number)).link).toBe(isLink?'own':'none');
+ }
+ await page.setViewportSize({width:320,height:844});
+ await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ const number=count('งานที่ยังเปิด');
+ await expect(number).toHaveText('2');
+ await number.scrollIntoViewIfNeeded();
+ const hit=await digitHit(number);
+ expect(hit.link).toBe('own');
+ const loaded=page.waitForRequest(request=>{
+  const url=new URL(request.url());
+  return request.method()==='GET'&&url.pathname==='/api/tasks'&&url.searchParams.get('queue')==='open';
+ });
+ await page.mouse.click(hit.x,hit.y);
+ const expected={project:snapshot.project.id,team,owner,queue:'open'};
+ await expect(page).toHaveURL(url=>url.pathname==='/tasks'&&url.searchParams.get('queue')==='open');
+ expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(expected);
+ const query=new URL((await loaded).url()).searchParams;
+ for(const [key,value] of Object.entries(expected))expect(query.get(key)).toBe(value);
+ expect(query.has('cursor')).toBe(false);
+});
+
 test('weekly review opens task queues with the review project and team filters',async({page})=>{
  const snapshot=reviewPage();
  snapshot.query.teamId='team-fixture';
