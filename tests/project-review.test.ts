@@ -160,6 +160,31 @@ test('download rows whitelist permitted facts and use distinct latest-state/FTE 
  }
 });
 
+test('download reports the scoped count of open tasks without a due date in English and Thai',()=>{
+ const state=scopedFixture();
+ const inScope={projectId:'project1',workstream:'ws-teamA',dueDate:''};
+ const open=task('open-undated','alice',inScope);
+ state.tasks.push(open,
+  task('done-undated','alice',{...inScope,status:'DONE'}),
+  task('cancelled-undated','alice',{...inScope,status:'CANCELLED'}),
+  task('other-team-undated','bob',{...inScope,workstream:'ws-teamB'}),
+  task('other-project-undated','alice',{...inScope,projectId:'other-project'}),
+ );
+ const actor=scope(state,'alice'),selection={projectId:'project1',teamId:'teamA',ownerId:'alice',weekStart:week};
+ const withOpen=projectReview(state,actor,selection,checked);
+ open.status='DONE';
+ const withoutOpen=projectReview(state,actor,selection,checked);
+ for(const [page,expected] of [[withOpen,1],[withoutOpen,0]] as const){
+  assert.equal(page.facts.unscheduled,expected);
+  for(const language of ['en','th'] as const){
+   const [summary,...otherRows]=projectReviewExportRows(page,language);
+   assert.equal(summary.source,'PM');
+   assert.equal(summary.taskUnscheduled,expected);
+   assert.ok(otherRows.every(row=>!Object.hasOwn(row,'taskUnscheduled')));
+  }
+ }
+});
+
 test('Connected Outcomes require both readable targets and KPI Teams and copy only permitted names',()=>{
  const state=scopedFixture();
  state.outcomeLinks=[

@@ -144,6 +144,10 @@ test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sess
      assert.ok(queue.items.every(task=>task.ownerId===owner));
      if(value==='unscheduled')assert.deepEqual(queue.items.map(task=>task.id),actorUndatedTasks(owner));
     }
+    const download=await csv(page,'owner-'+owner);
+    const summary=download.rows.find(row=>row.source==='PM');
+    assert.equal(summary?.taskUnscheduled,String(filtered.facts.unscheduled));
+    assert.ok(download.rows.filter(row=>row.source!=='PM').every(row=>row.taskUnscheduled===''));
     await choice.selectOption('');
     await expect(page).toHaveURL(url=>!url.searchParams.has('owner'));
     assert.deepEqual(Object.fromEntries(new URL(page.url()).searchParams),{project:'cross',team,weekStart:'2026-09-14'});
@@ -193,7 +197,13 @@ test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sess
    const data=await dto(alice),download=await csv(alice,'member-ready');
    assert.doesNotMatch(download.text,/HIDDEN|PRIVATE|bob|synthetic-test-|example\.invalid/);
    const pm=download.rows.find(row=>row.source==='PM'),fte=download.rows.find(row=>row.source==='FTE'),kpi=download.rows.find(row=>row.source==='KPI_SOURCE');
-   assert.equal(pm?.taskTotal,'5');assert.equal(fte?.plannedHours,'8');assert.equal(fte?.actualHours,'2');
+   assert.ok(pm);
+   assert.deepEqual(Object.keys(pm),[
+    'project','view','checkedAt','fteWeek','source','title','reason','owner','requester',
+    'sourceDate','sourceStatus','sourceCheckedAt','plannedHours','actualHours','planEntryCount','actualEntryCount',
+    'taskTotal','taskDone','taskOpen','taskBlocked','taskOverdue','taskReview','canAct','href','taskUnscheduled',
+   ]);
+   assert.equal(pm.taskTotal,'5');assert.equal(fte?.plannedHours,'8');assert.equal(fte?.actualHours,'2');
    assert.equal(pm?.sourceStatus,'ready');assert.ok(pm?.sourceCheckedAt);assert.ok(fte?.sourceCheckedAt);assert.ok(kpi?.sourceCheckedAt);
    assert.ok(download.rows.every(row=>row.checkedAt===download.rows[0].checkedAt));
    await alice.evaluate(()=>{(window as unknown as {testPrintCalls:number}).testPrintCalls=0;window.print=()=>{(window as unknown as {testPrintCalls:number}).testPrintCalls++;};});

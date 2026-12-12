@@ -1,6 +1,7 @@
 import {test,expect,type Locator,type Page} from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import {readFile} from 'node:fs/promises';
+import {parseCsv} from '../src/domain/data-transfer';
 import type {ProjectReviewPage} from '../src/domain/project-review';
 
 const week='2026-09-14';
@@ -120,6 +121,11 @@ test('owner scope follows all review queues and can be cleared with a Thai keybo
  const undated=thai.getByRole('link',{name:'งานเปิดที่ยังไม่มีกำหนดส่ง',exact:true});
  await expect(undated).toHaveAttribute('href',/owner=demo_mali/);
  await expectTouchTarget(undated);
+ const csvDownload=page.waitForEvent('download');
+ await thai.getByRole('button',{name:'ดาวน์โหลดรายงาน CSV',exact:true}).click();
+ const csvFile=await csvDownload;
+ const csvRows=parseCsv(await readFile((await csvFile.path())!,'utf8'));
+ expect(csvRows[0]).toMatchObject({source:'PM',view:'ข้อมูลล่าสุด',owner:'Mali · Demo',taskUnscheduled:'1'});
  const queueRead=page.waitForRequest(request=>{
   const url=new URL(request.url());
   return request.method()==='GET'&&url.pathname==='/api/tasks'&&url.searchParams.get('queue')==='unscheduled';
@@ -162,6 +168,7 @@ test('latest-state review separates the past FTE week, permitted source links an
  expect(await page.evaluate(()=>(window as Window&{__printCount:number}).__printCount)).toBe(1);
  const download=page.waitForEvent('download');await region.getByRole('button',{name:'Download review CSV',exact:true}).click();
  const file=await download,content=await readFile((await file.path())!,'utf8');
+ expect(parseCsv(content)[0]).toMatchObject({source:'PM',view:'Latest state',taskUnscheduled:'0'});
  expect(content).toContain('Latest state');expect(content).toContain(week);expect(content).toContain('2026-10-04T10:00:00.000Z');expect(content).toContain('Current blocked task');expect(content).not.toContain('PRIVATE');
  expect(commands).toBe(0);
 });
