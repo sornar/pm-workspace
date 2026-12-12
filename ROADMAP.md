@@ -9,8 +9,9 @@
 | ส่งมอบแล้ว · [2.3.0](docs/releases/2.3.0.md) | เปิดคิวงานที่ยังไม่มีกำหนดส่ง | PM เปิดงานค้างที่ยังไม่มี due date ตาม project/team/owner และตรวจยอดตรงกับ Task list |
 | ส่งมอบแล้ว · [2.4.0](docs/releases/2.4.0.md) | ส่งออกยอดงานที่ยังไม่มีกำหนดส่ง | PM ดาวน์โหลดจำนวนงานเปิดจาก Weekly Project Review CSV ตาม Project, Team และ Owner ที่เลือก |
 | ส่งมอบแล้ว · [2.4.1](docs/releases/2.4.1.md) | ลดเวลาประมวลผล Action Center และ Search | ยืนยันลำดับและสิทธิ์บนข้อมูลจำลอง 10,000 งาน p50 ต่ำกว่า 250 ms ทั้งสองส่วน และตรวจ Production ผ่าน |
-| ถัดไป | ทำให้การตรวจ Saved view เชื่อถือได้ | ตรวจคำขอที่เกิดหลังคลิกและตัวกรองที่คืนค่าบนชุดทดสอบเต็ม |
+| ส่งมอบแล้ว · [2.5.0](docs/releases/2.5.0.md) | เปิดคิวงานที่ยังเปิดและงานเสร็จจาก Weekly Project Review | ตรวจยอดและ ID ตามโปรเจกต์ ทีม และผู้รับผิดชอบที่เลือก รวมการใช้คีย์บอร์ดและมือถือ |
+| ส่งมอบแล้ว · [2.5.0](docs/releases/2.5.0.md) | ทำให้การตรวจ Saved view เชื่อถือได้ | ตรวจคำขอที่เกิดหลังคลิกและตัวกรองที่คืนค่า ผ่านซ้ำ 10/10 และ E2E ทั้งชุด |
 | ฝั่ง release | ลดเวลาและความคลาดเคลื่อนในการตรวจ release | เก็บ read-only provider and smoke evidence ที่ผูกกับ SHA และ deployment ด้วย API/runner และ free tier เดิม |
-| 3 | ลดเวลาเตรียม weekly review | เก็บ baseline ของเวลาอ่านและการเข้าถึงคิวงาน ใช้ผลวัดจัดลำดับงานใน backlog |
+| ถัดไป | ลดเวลาเตรียม weekly review | วัดเวลาตั้งแต่เปิดรายงานจนเห็นรายการงานบนข้อมูลจำลอง เพื่อระบุขั้นตอนที่ใช้เวลานาน |
 
 ข้อกำหนดเรื่อง Project Tracking และการอ่านรายงานตามสิทธิ์อยู่ใน [Architecture](docs/ARCHITECTURE.md) และ [โครงสร้าง Project และ Task](docs/PROJECT-TASKS-AND-COMPONENTS.md) สถานะ deploy และเงื่อนไขกลับมาทำต่ออยู่ใน [Release status](RELEASE_STATUS.md) และ [Backlog](BACKLOG.md)
