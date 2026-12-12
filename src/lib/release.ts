@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['เมื่อบันทึกภาษาอังกฤษไว้ ระบบจะเปิดพื้นที่ทำงานด้วยภาษาที่เลือกโดยไม่เริ่มโหลดข้อมูลเริ่มต้นซ้ำ'],
+ en:['With English saved, the workspace now opens in your chosen language without starting a second session request.'],
+};
+
+const weeklyTaskList:ReleaseNote={
+ version:'2.6.1',
+ date:'2026-12-13',
  th:['เปิดรายการงานจาก Weekly Project Review ได้เร็วขึ้นโดยคงโปรเจกต์ ทีม และผู้รับผิดชอบที่เลือกไว้'],
  en:['Task lists open faster from Weekly Project Review and keep the selected project, team, and assignee.'],
 };
@@ -111,5 +118,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };

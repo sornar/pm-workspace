@@ -45,7 +45,7 @@ function Navigation({session,path,onLogout,actorScope}:{session:SessionInfo;path
  return <><div className="sidebar-upper"><Link href="/" className="brand-full sidebar-brand" aria-label="PM Workspace"><span className="brand-mark"/><span className="sidebar-reveal"><span className="scd-sidebar-title">PM Workspace<small>SUPPLY CHAIN DEVELOPMENT</small></span></span></Link><div className="sidebar-caption sidebar-reveal">TEAM WORKSPACE</div><nav aria-label={tr("หน้าของพื้นที่ทำงาน")} className="sidebar-nav">{[{title:language==='th'?'งานของฉัน':'My work',paths:['/','/actions','/mine']},{title:language==='th'?'งานของทีม':'Team delivery',paths:['/tasks','/projects','/outcomes','/portfolio','/fte','/kpi']},{title:language==='th'?'การจัดการ':'Management',paths:['/reviews','/governance','/activity','/settings']}].map(group=><div className="nav-section" role="group" aria-label={group.title} key={group.title}><span className="nav-section-label sidebar-reveal">{group.title}</span>{group.paths.map(href=>{const item=NAV.find(n=>n.href===href)!;const Icon=item.icon;return <SidebarLink key={href} link={{href,label:tr(item.label),icon:<Icon size={20} strokeWidth={1.8}/>}} aria-current={path===href||(href==='/kpi'&&path==='/kpi/periods'||href==='/tasks'&&path==='/tasks/recurring')?'page':undefined}/>;})}</div>)}</nav><div className="sidebar-help sidebar-reveal"><details><summary>{language==='th'?'เริ่มใช้งาน':'Getting started'}</summary><p>{manager?(language==='th'?'ดูงานที่ต้องติดตามในภาพรวม ตรวจงานที่ส่งมา และจัดการสมาชิกในการตั้งค่า':'Start with follow-up work on Overview, review submitted work, and manage members in Settings.'):(language==='th'?'เปิดงานของฉันเพื่ออัปเดตความคืบหน้า ส่งตรวจเมื่อพร้อม และดูงานร่วมกันในงานของทีม':'Open My tasks to update progress, submit for review when ready, and find shared work in Team tasks.')}</p><Link className="text-link" href={manager?'/reviews':'/mine'}>{manager?tr('รอการตรวจ'):tr('งานของฉัน')}</Link></details></div></div><div className="sidebar-footer"><div className="sidebar-identity"><Avatar name={session.actor.name}/><div className="sidebar-reveal"><strong>{session.actor.name}</strong><small>{roleLabel}</small></div></div><button className="sidebar-item logout-button" title={tr("ออกจากระบบ")} onClick={onLogout}><LogOut size={19}/><span className="sidebar-reveal">{tr("ออกจากระบบ")}</span></button></div></>;
 }
 export function WorkspaceApp(){
- const {tr,language,formatTime:thaiTimestamp}=useI18n();
+ const {tr,language,languageReady,formatTime:thaiTimestamp}=useI18n();
 
  const path=usePathname()||'/',params=useSearchParams();const [bootstrap,setBootstrap]=useState<WorkspaceBootstrap|null>(null),[data,setData]=useState<WorkspaceData|null>(null),[overview,setOverview]=useState<OverviewPage|null>(null),[scopedTaskDetail,setScopedTaskDetail]=useState<ScopedTaskDetailPage|null>(null),[session,setSession]=useState<SessionInfo|null>(null),[booting,setBooting]=useState(true),[refreshing,setRefreshing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[toast,setToast]=useState(''),[lastSync,setLastSync]=useState(''),[open,setOpen]=useState(false),[dark,setDark]=useState(false),[selected,setSelected]=useState<string|null>(null),[editor,setEditor]=useState<string|null>(null),[uncertain,setUncertain]=useState(false),[searchOpen,setSearchOpen]=useState(false);
  const directTaskId=params?.get('task')??'';
@@ -83,6 +83,8 @@ export function WorkspaceApp(){
  },[aggregateRequired,narrowTaskTable,overviewRequired,directTaskRequired,directTaskId,tr]);
  const routeReadState=useRef<{path:string;mode:string;language:string}|null>(null);
  useEffect(()=>{
+  // Restore the saved locale before the first bootstrap so hydration cannot cancel it.
+  if(!languageReady)return;
   const mode=aggregateRequired?'aggregate':narrowTaskTable?'context':'none';
   const previous=routeReadState.current;routeReadState.current={path,mode,language};
   const sharedNavigation=previous&&previous.path!==path&&previous.mode===mode&&previous.language===language;
@@ -91,7 +93,7 @@ export function WorkspaceApp(){
    generation.current++;controller.current?.abort();setRefreshing(false);setOverview(null);setScopedTaskDetail(null);return;
   }
   void refresh(previous?.path==='/project-review'&&narrowTaskTable);
- },[path,refresh,language,aggregateRequired,narrowTaskTable,overviewRequired,directTaskRequired]);
+ },[path,refresh,language,languageReady,aggregateRequired,narrowTaskTable,overviewRequired,directTaskRequired]);
  useEffect(()=>{
   if(path!=='/tasks')setReviewTableRead(null);
   setSelected(null);setEditor(null);setCreatedTask(null);setTaskFormIssue(null);
