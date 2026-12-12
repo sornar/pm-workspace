@@ -93,8 +93,8 @@ export function ProjectReview({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstr
    {page.query.ownerId&&selectedOwner&&<p className="small">{t('เฉพาะงานของ','Tasks assigned to')} <strong>{selectedOwner.name}</strong></p>}
    <dl className="project-review-metrics">{[
     {label:t('งานทั้งหมดที่นำมาคำนวณ','Counted tasks'),value:page.facts.total},
-    {label:t('งานเสร็จ','Done tasks'),value:page.facts.done},
-    {label:t('งานที่ยังเปิด','Open tasks'),value:page.facts.open},
+    {label:t('งานเสร็จ','Done tasks'),value:page.facts.done,filter:{status:'DONE'}},
+    {label:t('งานที่ยังเปิด','Open tasks'),value:page.facts.open,filter:{queue:'open'}},
     {label:t('ติดปัญหา','Blocked tasks'),value:page.facts.blocked,filter:{status:'BLOCKED'}},
     {label:t('เกินกำหนด','Overdue tasks'),value:page.facts.overdue,filter:{queue:'overdue'}},
     {label:t('รอการตรวจ','Tasks in review'),value:page.facts.review,filter:{status:'IN_REVIEW'}},

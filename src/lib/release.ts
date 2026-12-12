@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['เปิดรายการงานที่ยังเปิดและงานเสร็จจาก Weekly Project Review โดยคงโปรเจกต์ ทีม และผู้รับผิดชอบที่เลือก'],
+ en:['View open and completed tasks from Weekly Project Review with the selected project, team, and assignee.'],
+};
+
+const operationalReads:ReleaseNote={
+ version:'2.4.1',
+ date:'2026-12-12',
  th:['ลดเวลาประมวลผลงานใน Action Center และ Search สำหรับพื้นที่ทำงานที่มีงานจำนวนมาก'],
  en:['Reduce task processing time in Action Center and Search for large workspaces.'],
 };
@@ -90,5 +97,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };

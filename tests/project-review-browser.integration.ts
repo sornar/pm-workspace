@@ -126,12 +126,15 @@ test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sess
     assert.equal(filtered.facts.total,count);
     assert.deepEqual(filtered.weeklyHours,unfiltered.weeklyHours);
     for(const [label,key,value,total] of [
+     ['Open tasks','queue','open',filtered.facts.open],
+     ['Done tasks','status','DONE',filtered.facts.done],
      ['Blocked tasks','status','BLOCKED',filtered.facts.blocked],
      ['Overdue tasks','queue','overdue',filtered.facts.overdue],
      ['Tasks in review','status','IN_REVIEW',filtered.facts.review],
      ['Open tasks without a due date','queue','unscheduled',filtered.facts.unscheduled],
     ] as const){
      const filters=new URLSearchParams({project:'cross',team,owner,[key]:value});
+     await expect(metric(page,label)).toHaveText(String(total));
      const link=page.getByRole('link',{name:label,exact:true});
      if(total){
       await expect(link).toBeVisible();
@@ -154,22 +157,33 @@ test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sess
     assert.deepEqual((await dto(page)).facts,unfiltered.facts);
    }
    await alice.getByRole('combobox',{name:'Owner',exact:true}).selectOption('alice');
-   const undatedLink=alice.getByRole('link',{name:'Open tasks without a due date',exact:true});
-   await expect(undatedLink).toBeVisible();
-   const listed=alice.waitForResponse(response=>{
-    const url=new URL(response.url());
-    return url.pathname==='/api/tasks'&&url.searchParams.get('queue')==='unscheduled';
-   });
-   await undatedLink.click();
-   await expect(alice).toHaveURL(url=>url.pathname==='/tasks'&&url.searchParams.get('queue')==='unscheduled'&&url.searchParams.get('project')==='cross'&&url.searchParams.get('team')===A&&url.searchParams.get('owner')==='alice');
-   const taskResponse=await listed;
-   assert.equal(taskResponse.status(),200);
-   const taskPage=await taskResponse.json() as TaskQueryPage;
-   assert.equal(taskPage.total,1);
-   assert.deepEqual(taskPage.items.map(task=>task.id),['undated']);
-   await expect(alice.locator('.result-count')).toHaveText(/^1\s/);
-   await expect(alice.getByRole('button',{name:'Sample task',exact:true})).toBeVisible();
-   await expect(alice.getByRole('button',{name:'HIDDEN TASK',exact:true})).toHaveCount(0);
+   await expect(alice).toHaveURL(url=>url.searchParams.get('owner')==='alice');
+   const reviewUrl=alice.url();
+   for(const [label,key,value,ids] of [
+    ['Open tasks','queue','open',['blocked','review','returned','undated']],
+    ['Done tasks','status','DONE',['done']],
+    ['Open tasks without a due date','queue','unscheduled',['undated']],
+   ] as const){
+    const link=alice.getByRole('link',{name:label,exact:true});
+    await expect(link).toBeVisible();
+    const inScope=(url:URL)=>url.searchParams.get(key)===value&&url.searchParams.get('project')==='cross'&&
+     url.searchParams.get('team')===A&&url.searchParams.get('owner')==='alice';
+    const listed=alice.waitForResponse(response=>{
+     const url=new URL(response.url());
+     return response.request().method()==='GET'&&url.pathname==='/api/tasks'&&inScope(url);
+    });
+    await link.click();
+    await expect(alice).toHaveURL(url=>url.pathname==='/tasks'&&inScope(url));
+    const taskResponse=await listed;
+    assert.equal(taskResponse.status(),200);
+    const taskPage=await taskResponse.json() as TaskQueryPage;
+    assert.equal(taskPage.total,ids.length);
+    assert.deepEqual(taskPage.items.map(task=>task.id),ids);
+    await expect(alice.locator('.result-count')).toHaveText(new RegExp('^'+ids.length+'\\s'));
+    await expect(alice.getByRole('button',{name:'Sample task',exact:true})).toBeVisible();
+    await expect(alice.getByRole('button',{name:'HIDDEN TASK',exact:true})).toHaveCount(0);
+    if(value!=='unscheduled')await alice.goto(reviewUrl);
+   }
    const deniedUrl=harness.origin+'/project-review?'+new URLSearchParams({project:'cross',team:A,weekStart:'2026-09-14',owner:'bob'});
    await alice.goto(deniedUrl);
    const denied=await alice.request.get(deniedUrl.replace('/project-review?','/api/project-review?'));
@@ -188,6 +202,7 @@ test('Weekly Review browser uses actual isolated PostgreSQL, with simulated sess
   await t.test('Empty and archived projects remain readable; archived actions are read only',async()=>{
    let data=await select(admin,'Project','empty');assert.equal(data.facts.total,0);assert.equal(data.items.length,0);
    await expect(admin.getByText('No items need attention',{exact:true})).toBeVisible();
+   for(const label of ['Open tasks','Done tasks'])await expect(admin.getByRole('link',{name:label,exact:true})).toHaveCount(0);
    data=await select(admin,'Project','archived');assert.equal(data.project.archived,true);assert.ok(data.items.length>0);
    assert.ok(data.items.every(row=>row.canAct===false));await expect(admin.getByText('Archived project',{exact:true})).toBeVisible();
    await expect(admin.getByRole('button',{name:'Print review',exact:true})).toBeEnabled();
