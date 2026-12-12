@@ -30,6 +30,14 @@ async function login(page:Page,member='Pakkad · Demo PM',team?:string) {
 }
 const review=(page:Page)=>page.getByRole('region',{name:'Weekly project review',exact:true});
 
+async function showRefreshedThaiReview(page:Page,snapshot:ProjectReviewPage) {
+ await page.setViewportSize({width:320,height:844});
+ // The previous report gets translated before the language-triggered refresh replaces it.
+ snapshot.latestStateCheckedAt=new Date(Date.parse(snapshot.latestStateCheckedAt)+1000).toISOString();
+ await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ await expect(page.locator('.project-review-windows time')).toHaveAttribute('datetime',snapshot.latestStateCheckedAt);
+}
+
 test('weekly review counts open the same scoped list with one link per active metric',async({page})=>{
  const snapshot=reviewPage(),team='MASTER_ORDER_ALLOCATION',owner='demo_mali';
  snapshot.query.teamId=team;
@@ -58,8 +66,7 @@ test('weekly review counts open the same scoped list with one link per active me
   await number.scrollIntoViewIfNeeded();
   expect((await digitHit(number)).link).toBe(isLink?'own':'none');
  }
- await page.setViewportSize({width:320,height:844});
- await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ await showRefreshedThaiReview(page,snapshot);
  const number=count('งานที่ยังเปิด');
  await expect(number).toHaveText('2');
  await number.scrollIntoViewIfNeeded();
@@ -100,8 +107,7 @@ test('weekly review opens task queues with the review project and team filters',
   expect(target.pathname).toBe('/tasks');
   expect(Object.fromEntries(target.searchParams)).toEqual({project:snapshot.project.id,team:'team-fixture',[parameter]:value});
  }
- await page.setViewportSize({width:320,height:844});
- await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ await showRefreshedThaiReview(page,snapshot);
  const overdue=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์'}).getByRole('link',{name:'เกินกำหนด',exact:true});
  await expect(overdue).toBeVisible();
  await expectTouchTarget(overdue);
@@ -137,8 +143,7 @@ for(const [label,thaiLabel,key,value] of [
  await expect(englishLink).toBeVisible();
  const href=await englishLink.getAttribute('href');
  expect(Object.fromEntries(new URL(href!,page.url()).searchParams)).toEqual(expected);
- await page.setViewportSize({width:320,height:844});
- await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ await showRefreshedThaiReview(page,snapshot);
  const link=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์',exact:true}).getByRole('link',{name:thaiLabel,exact:true});
  await expectTouchTarget(link);
  await link.focus();
@@ -188,8 +193,7 @@ test('owner scope follows all review queues and can be cleared with a Thai keybo
   expect(target.pathname).toBe('/tasks');
   expect(Object.fromEntries(target.searchParams)).toEqual({project:all.project.id,team,owner:ownerId,[parameter]:value});
  }
- await page.setViewportSize({width:320,height:844});
- await page.getByRole('button',{name:'ภาษาไทย',exact:true}).click();
+ await showRefreshedThaiReview(page,scoped);
  const thai=page.getByRole('region',{name:'ทบทวนโปรเจกต์รายสัปดาห์',exact:true});
  const thaiOwner=thai.getByRole('combobox',{name:'ผู้รับผิดชอบ',exact:true});
  await expect(thaiOwner.getByRole('option',{name:'ผู้รับผิดชอบทั้งหมด',exact:true})).toHaveCount(1);
