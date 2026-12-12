@@ -19,8 +19,9 @@ const baseTaskQuery:TaskQuery={queue:'',search:'',team:'',workstream:'',owner:''
 
 function median(values:number[]){const ordered=[...values].sort((a,b)=>a-b);return ordered[Math.floor(ordered.length/2)];}
 async function p50(fn:()=>Promise<unknown>,samples=5){await fn();const values:number[]=[];for(let i=0;i<samples;i++){const start=performance.now();await fn();values.push(performance.now()-start);}return median(values);}
-const plan=(row:any)=>row['QUERY PLAN'][0].Plan;
-const planEvidence=(row:any)=>({cost:Number(plan(row)['Total Cost']),rows:Number(plan(row)['Plan Rows']),node:String(plan(row)['Node Type'])});
+type ExplainRow={'QUERY PLAN':Array<{Plan:{'Total Cost':number;'Plan Rows':number;'Node Type':string}}>};
+const plan=(row:ExplainRow)=>row['QUERY PLAN'][0].Plan;
+const planEvidence=(row:ExplainRow)=>({cost:Number(plan(row)['Total Cost']),rows:Number(plan(row)['Plan Rows']),node:String(plan(row)['Node Type'])});
 
 const actor:Member={id:'alice',name:'Alice',email:'alice@example.invalid',googleSub:'sub-alice',role:'MEMBER',active:true,version:1,createdAt:'2026-09-01T00:00:00.000Z',defaultWeeklyCapacityHours:null};
 const access:AccessState={workspaceRoles:[],teamMemberships:[{id:'tm-alice',memberId:'alice',teamId:TEAM,role:'TEAM_MEMBER',active:true,version:1,createdAt:'2026-09-01T00:00:00.000Z',updatedAt:'2026-09-01T00:00:00.000Z',source:'MANUAL'}],projectTeams:[],cutover:{mode:'ENFORCED',version:2,updatedAt:'2026-09-01T00:00:00.000Z',updatedBy:'pm'}};
@@ -69,6 +70,26 @@ test('database-native operational reads meet 2.0 local rehearsal targets and exp
   assert.ok(timings.actions<250,`Action p50 ${timings.actions.toFixed(1)}ms exceeds 250ms`);
   assert.ok(timings.search<250,`Search p50 ${timings.search.toFixed(1)}ms exceeds 250ms`);
   assert.ok(timings.portfolio<400,`Portfolio p50 ${timings.portfolio.toFixed(1)}ms exceeds 400ms`);
+
+  // Check the real SQL payload outside the timed samples, including team scope and null handling.
+  const taskRows=async(kind:'actions'|'search')=>{
+   const {sql,params}=captured.get(kind)!;
+   return (await f.pool.query(sql,params)).rows[0].projection.tasks as Array<Record<string,unknown>>;
+  };
+  const searchRows=await taskRows('search');
+  const actionRows=await taskRows('actions');
+  const visible=Array.from({length:10000},(_,index)=>index+1).filter(n=>n%3!==0);
+  assert.deepEqual(searchRows.map(row=>row.id),visible.map(n=>'perf-'+n));
+  const overdueOrBlocked=visible.filter(n=>n%17===0||Date.UTC(2026,0,1+n%365)<Date.UTC(2026,8,19));
+  assert.deepEqual(actionRows.map(row=>row.id),overdueOrBlocked.map(n=>'perf-'+n));
+  const original=(await f.pool.query(
+   "select to_jsonb(t)-'scope'-'position' as task from pm_workspace.pm_tasks t where t.scope=$1 and t.id=$2",
+   [WORKSPACE,'perf-1'])).rows[0].task;
+  assert.deepEqual(searchRows[0],original);
+  assert.deepEqual(actionRows[0],{
+   id:original.id,title:original.title,workstream:original.workstream,projectId:'',ownerId:original.ownerId,
+   dueDate:original.dueDate,status:original.status,updatedAt:original.updatedAt
+  });
 
   const plans:Record<string,ReturnType<typeof planEvidence>>={};
   for(const [kind,capture] of captured){
