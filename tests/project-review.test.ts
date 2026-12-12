@@ -85,10 +85,14 @@ test('task facts, queues and exports use the selected assignee without changing 
   assert.equal(page.facts.total,2);
   assert.equal(page.facts.done,ownerId===historical.id?1:0);
   assert.deepEqual(page.items.filter(row=>row.sourceKind==='TASK').map(row=>row.sourceId),[ownerId==='alice'?'blocked':'other-review']);
-  for(const [metric,filter] of [['blocked','status=BLOCKED'],['overdue','queue=overdue'],['review','status=IN_REVIEW']] as const){
+  assert.equal(page.facts.open+page.facts.done,page.facts.total);
+  for(const [metric,filter] of [['open','queue=open'],['done','status=DONE'],['blocked','status=BLOCKED'],['overdue','queue=overdue'],['review','status=IN_REVIEW']] as const){
    const params=new URLSearchParams(filter);
    params.set('project',selection.projectId);params.set('team',selection.teamId);params.set('owner',ownerId);
-   assert.equal(page.facts[metric],queryTasks(state,getWorkstreams(state),actor,normalizeTaskQuery(params),checked,actorScope).total);
+   const queue=queryTasks(state,getWorkstreams(state),actor,normalizeTaskQuery(params),checked,actorScope);
+   assert.equal(page.facts[metric],queue.total);
+   if(metric==='open')assert.deepEqual(queue.items.map(task=>task.id),ownerId==='alice'?['blocked','due-today']:['other-review']);
+   if(metric==='done')assert.deepEqual(queue.items.map(task=>task.id),ownerId==='alice'?[]:['other-done']);
   }
   const summary=projectReviewExportRows(page,'en')[0];
   assert.equal(summary.owner,'alice');assert.equal(summary.taskTotal,2);

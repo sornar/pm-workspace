@@ -72,10 +72,15 @@ test('WR1 scoped PostgreSQL projection: parity, fresh access, optional sources a
     assert.deepEqual(comparable(page),comparable(await memory.queryProjectReview(actorScope,selection)));
     assert.deepEqual(page.ownerOptions,[{id:ownerId,name:ownerId}]);
     assert.equal(page.facts.total,ownerId==='alice'?5:1);
-    for(const [metric,filter] of [['blocked','status=BLOCKED'],['overdue','queue=overdue'],['review','status=IN_REVIEW'],['unscheduled','queue=unscheduled']] as const){
+    assert.equal(page.facts.open+page.facts.done,page.facts.total);
+    for(const [metric,filter] of [['open','queue=open'],['done','status=DONE'],['blocked','status=BLOCKED'],['overdue','queue=overdue'],['review','status=IN_REVIEW'],['unscheduled','queue=unscheduled']] as const){
      const params=new URLSearchParams(filter);
      params.set('project',query.projectId);params.set('team',teamId);params.set('owner',ownerId);
-     assert.equal(page.facts[metric],(await tasks.queryTasks(actorScope,normalizeTaskQuery(params))).total);
+     const queue=await tasks.queryTasks(actorScope,normalizeTaskQuery(params));
+     assert.equal(page.facts[metric],queue.total);
+     assert.ok(queue.items.every(task=>task.ownerId===ownerId&&task.projectId===query.projectId&&task.status!=='CANCELLED'));
+     if(metric==='open')assert.deepEqual(queue.items.map(task=>task.id),ownerId==='alice'?['blocked','review','returned','undated']:['hidden-task']);
+     if(metric==='done')assert.deepEqual(queue.items.map(task=>task.id),ownerId==='alice'?['done']:[]);
     }
    }
   });

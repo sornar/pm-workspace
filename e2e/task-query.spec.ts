@@ -54,11 +54,12 @@ test('superseded task reads are aborted and table errors are retryable without b
  await expect(page.locator('.board').first()).toBeVisible();
 });
 
-test('saved filters reset the first server page while task deep links still open aggregate detail',async({page})=>{
+test('saved filters reset the first server page while task deep links still open aggregate detail',async({page},testInfo)=>{
+ const viewName='Overdue compatibility '+testInfo.repeatEachIndex;
  await login(page);
  await page.goto('/tasks?queue=overdue');
  await page.getByRole('button',{name:'Save current view'}).click();
- await page.getByLabel('View name').fill('Overdue compatibility');
+ await page.getByLabel('View name').fill(viewName);
  await page.getByRole('button',{name:'Save view',exact:true}).click();
  await expect(page.getByRole('dialog',{name:'Save current view'})).toHaveCount(0);
  const workspace=await (await page.request.get('/api/data')).json();
@@ -74,11 +75,14 @@ test('saved filters reset the first server page while task deep links still open
  await detail.locator('.dialog-header .icon-button').click();
  await expect(detail).toHaveCount(0);
  await page.getByLabel('Filter status').selectOption('DONE');
+ await expect.poll(()=>calls.at(-1)??'').toContain('status=DONE');
  await page.getByRole('button',{name:'Saved views'}).click();
- await page.getByRole('button',{name:'Overdue compatibility',exact:true}).click();
+ const beforeRestore=calls.length;
+ await page.getByRole('button',{name:viewName,exact:true}).click();
  await expect(page).toHaveURL(/queue=overdue/);
  await expect(page).not.toHaveURL(/task=/);
- await expect.poll(()=>calls.at(-1)??'').toContain('queue=overdue');
+ await expect(page).not.toHaveURL(/status=/);
+ await expect.poll(()=>calls.slice(beforeRestore).at(-1)??'').toContain('queue=overdue');
  expect(calls.at(-1)).not.toContain('status=');
  expect(calls.at(-1)).not.toContain('cursor=');
  expect(calls.every(value=>!value.includes('task='))).toBe(true);

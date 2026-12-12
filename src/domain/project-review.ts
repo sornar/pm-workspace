@@ -73,7 +73,8 @@ export function projectReview(state:State,scope:ActorScope,query:ProjectReviewQu
  const items:ProjectReviewItem[]=[];
  for(const task of rows){
   if(!isOpen(task))continue;
-  const delivery=taskScheduleDocument(state,task.id)?.deliveries.at(-1),reasons:string[]=[];
+  const schedule=taskScheduleDocument(state,task.id);
+  const delivery=schedule?.deliveries.at(-1),reasons:string[]=[];
   if(task.status==='BLOCKED')reasons.push('BLOCKED');
   if(task.dueDate&&task.dueDate<today)reasons.push('OVERDUE');
   if(task.status==='IN_REVIEW')reasons.push('IN_REVIEW');
@@ -81,7 +82,7 @@ export function projectReview(state:State,scope:ActorScope,query:ProjectReviewQu
   if(reasons.length)items.push({id:'task:'+task.id,sourceKind:'TASK',sourceId:task.id,title:task.title,reasons,...owner(task.ownerId),dueDate:task.dueDate||undefined,sourceUpdatedAt:task.updatedAt,
    canAct:!project.archived&&(task.status==='IN_REVIEW'?canManageTask(state,scope,task,'task.review'):task.ownerId===actor.id||canManageTask(state,scope,task)),
    href:(task.status==='IN_REVIEW'&&canManageTask(state,scope,task,'task.review')?'/reviews?task=':'/tasks?task=')+encodeURIComponent(task.id)});
-  for(const request of taskScheduleDocument(state,task.id)?.dueChanges??[])if(request.status==='REQUESTED')items.push({
+  for(const request of schedule?.dueChanges??[])if(request.status==='REQUESTED')items.push({
    id:'due-change:'+request.id,sourceKind:'DUE_CHANGE',sourceId:request.id,title:task.title,reasons:['DUE_CHANGE_REQUEST'],...owner(task.ownerId),...owner(request.requestedBy,'requester'),dueDate:task.dueDate||undefined,sourceUpdatedAt:request.requestedAt,
    canAct:!project.archived&&canManageTask(state,scope,task,'task.review'),href:'/tasks?task='+encodeURIComponent(task.id)
   });
