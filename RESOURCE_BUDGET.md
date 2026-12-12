@@ -1,5 +1,18 @@
 # SmartKPI Resource Budget
 
+## 12 ธันวาคม 2026 · G6 ของ SmartKPI 2.4.1
+
+ตรวจหลัง Stage เวลา 17:54 ICT ก่อน Promote สำหรับ [82b4597](docs/releases/2.4.1.md) ยอดผู้ให้บริการอาจมีความล่าช้าและยังไม่รวม CI ที่เริ่มภายหลัง
+
+| ผู้ให้บริการ | ยอดที่ตรวจ | งบคงเหลือหรือข้อจำกัด |
+| --- | --- | --- |
+| GitHub Free · 1–31 ธ.ค. | Linux 1,186/2,000 นาที, storage 9.69 GB-hr, billed USD 0 | เหลือ 814 นาทีตามยอดแสดง เผื่อเวลา Verify ของ main และเอกสารไม่เกิน 105 นาทีสำหรับ 3 jobs ก่อนงานอื่น |
+| Vercel Hobby · 30 วัน | CPU 635/14,400 วินาที, memory 0.41/360 GB-hr, 3.8K/1M invocations, transfer 193.87 MB/100 GB, deployment storage 263.85 MB | ใช้แผนเดิม รักษา deployment สำรองและเผื่อพื้นที่ rollback |
+| Supabase Free · 21 พ.ย.–21 ธ.ค. | DB 0.066/0.5 GB, egress 0.02/5 GB, MAU 13/50,000 | ไม่มี overage เก็บข้อมูลและ audit history เดิม |
+| ARSA API | 0 requests, 0 tokens, USD 0 | ยังไม่ยืนยันยอดและวันหมดอายุเครดิต จึงไม่ได้เรียก API |
+
+ค่าใช้จ่ายเพิ่มที่สังเกตได้ USD 0 ตรวจยอดใหม่ก่อนงาน hosted รอบถัดไป
+
 ## 12 ธันวาคม 2026 · G6 ของ SmartKPI 2.4.0
 
 อ่านข้อมูลผู้ให้บริการเวลา 12:24 ICT และผูกหลักฐานกับ candidate `2a6f3c6` สำหรับรอบ `2a6f3c620c31` ยอดผู้ให้บริการอาจอัปเดตล่าช้า [รายละเอียด release](docs/releases/2.4.0.md)

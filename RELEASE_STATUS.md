@@ -1,5 +1,9 @@
 # SmartKPI Release Status
 
+## 12 ธันวาคม 2026 · Production verified 2.4.1
+
+[SmartKPI](https://smartkpi.vercel.app/) และ GitHub `main` ใช้ `82b4597` แล้ว รุ่นนี้ลดเวลาประมวลผลใน Action Center และ Search สำหรับพื้นที่ทำงานขนาดใหญ่ ตรวจ Stage 29/29, Promote 33/33 และ Production 36/36 ผ่าน เปิด writer ที่ epoch 5 และคืน Auto-assign แล้ว [รายละเอียดและแผน rollback](docs/releases/2.4.1.md) · [CI ของ main](https://github.com/sornar/pm-workspace/actions/runs/48968383002)
+
 ## 12 ธันวาคม 2026 · Production verified 2.4.0
 
 Weekly Project Review CSV ดาวน์โหลดจำนวนงานเปิดที่ยังไม่มีกำหนดส่งตามตัวกรอง Project, Team และ Owner ของรายงาน GitHub `main` และ canonical Production ใช้ commit `2a6f3c6` [Production](https://smartkpi.vercel.app/) · [รายละเอียด release](docs/releases/2.4.0.md) · [CI ของ main](https://github.com/sornar/pm-workspace/actions/runs/48939305518)
