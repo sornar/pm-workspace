@@ -63,14 +63,22 @@ export function WorkspaceApp(){
  useEffect(()=>{editorRef.current=editor;},[editor]);
  useEffect(()=>{const preferred=localStorage.getItem('pm-theme');if(preferred==='dark'||preferred==='light')setThemePreference(preferred);},[]);
  useEffect(()=>{const media=window.matchMedia('(prefers-color-scheme: dark)');const apply=()=>{const d=themePreference==='dark'||(themePreference==='system'&&media.matches);setDark(d);document.documentElement.classList.toggle('dark',d);};apply();media.addEventListener('change',apply);return()=>media.removeEventListener('change',apply);},[themePreference]);
- const refresh=useCallback(async()=>{const overviewWeek=bangkokWeekStart(new Date());
+ const [reviewTableRead,setReviewTableRead]=useState<number|null>(null);
+ const refresh=useCallback(async(fromReview=false)=>{const overviewWeek=bangkokWeekStart(new Date());
   const id=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;setRefreshing(true);
   try{const shell=await getBootstrap(abort.signal);if(id!==generation.current)return;const key=recoveryKey(shell.session.workspaceId??shell.session.mode,shell.session.actor.id);journalOwner.current=key;const recovered=readPending(localStorage,key);pending.current=recovered;setUncertain(!!recovered);setBootstrap(shell);setSession(shell.session);
-   if(aggregateRequired){const result=await getWorkspace(abort.signal);if(id!==generation.current)return;setData(result.data);}else if(narrowTaskTable){const context=await getTaskContext(abort.signal);if(id!==generation.current)return;setData({...(context.access?{access:context.access}:{}),governance:[],teams:shell.teams,workstreams:shell.workstreams,members:context.members,projects:context.projects,tasks:[],links:[],updates:[],activity:[]});}else if(!(overviewRequired&&editorRef.current))setData(null);
+   if(aggregateRequired){const result=await getWorkspace(abort.signal);if(id!==generation.current)return;setData(result.data);
+   }else if(narrowTaskTable){
+    // Start the table query only after bootstrap. Keep the same read when context arrives.
+    if(fromReview===true){setData(null);setReviewTableRead(id);}
+    const context=await getTaskContext(abort.signal);
+    if(id!==generation.current)return;
+    setData({...(context.access?{access:context.access}:{}),governance:[],teams:shell.teams,workstreams:shell.workstreams,members:context.members,projects:context.projects,tasks:[],links:[],updates:[],activity:[]});}else if(!(overviewRequired&&editorRef.current))setData(null);
    if(overviewRequired){const scopedOverview=await getOverview({weekStart:overviewWeek},abort.signal);if(id!==generation.current)return;setOverview(scopedOverview);}else setOverview(null);
    if(directTaskRequired){try{const detail=await getTaskDetail(directTaskId,abort.signal);if(id!==generation.current)return;setScopedTaskDetail(detail);setSelected(detail.task.id);}catch(detailError){if(abort.signal.aborted)return;if(detailError instanceof ApiError&&detailError.status===404){setScopedTaskDetail(null);setSelected(null);}else throw detailError;}}else setScopedTaskDetail(null);
+   if(fromReview!==true)setReviewTableRead(null);
    setLastSync(new Date().toISOString());syncedAt.current=Date.now();setError('');}
-  catch(e){if(abort.signal.aborted)return;if(e instanceof ApiError&&(e.status===401||e.status===403)){journalOwner.current=null;taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);clearKpiSessions();setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setError(e.status===403?e.message:'');}else setError(e instanceof Error?e.message:tr("โหลดข้อมูลไม่สำเร็จ"));}
+  catch(e){if(abort.signal.aborted)return;setReviewTableRead(null);if(e instanceof ApiError&&(e.status===401||e.status===403)){journalOwner.current=null;taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);clearKpiSessions();setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setError(e.status===403?e.message:'');}else setError(e instanceof Error?e.message:tr("โหลดข้อมูลไม่สำเร็จ"));}
   finally{if(id===generation.current){setBooting(false);setRefreshing(false);}}
  },[aggregateRequired,narrowTaskTable,overviewRequired,directTaskRequired,directTaskId,tr]);
  const routeReadState=useRef<{path:string;mode:string;language:string}|null>(null);
@@ -82,9 +90,10 @@ export function WorkspaceApp(){
   if(sharedNavigation&&!overviewRequired&&!directTaskRequired&&syncedAt.current&&Date.now()-syncedAt.current<60_000){
    generation.current++;controller.current?.abort();setRefreshing(false);setOverview(null);setScopedTaskDetail(null);return;
   }
-  void refresh();
+  void refresh(previous?.path==='/project-review'&&narrowTaskTable);
  },[path,refresh,language,aggregateRequired,narrowTaskTable,overviewRequired,directTaskRequired]);
  useEffect(()=>{
+  if(path!=='/tasks')setReviewTableRead(null);
   setSelected(null);setEditor(null);setCreatedTask(null);setTaskFormIssue(null);
   return()=>taskFormRead.current?.abort();
  },[path]);
@@ -159,7 +168,7 @@ export function WorkspaceApp(){
   if((pending.current||periodRequest)&&!window.confirm(tr("ยังมีคำขอที่ไม่ทราบผล ควรตรวจสอบคำขอเดิมก่อน ออกจากระบบตอนนี้หรือไม่?")))return;
   const previousOwner=journalOwner.current;journalOwner.current=null;
   generation.current++;controller.current?.abort();taskFormRead.current?.abort();setRefreshing(false);
-  try{await api('/api/auth/logout',{method:'POST',headers:{'X-CSRF-Token':session.csrf},body:'{}'});window.google?.accounts.id.disableAutoSelect();clearKpiSessions();pending.current=null;setUncertain(false);setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setSelected(null);setEditor(null);setSearchOpen(false);setCreatedTask(null);setTaskFormIssue(null);setError('');}
+  try{await api('/api/auth/logout',{method:'POST',headers:{'X-CSRF-Token':session.csrf},body:'{}'});window.google?.accounts.id.disableAutoSelect();clearKpiSessions();pending.current=null;setUncertain(false);setReviewTableRead(null);setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setSelected(null);setEditor(null);setSearchOpen(false);setCreatedTask(null);setTaskFormIssue(null);setError('');}
   catch(e){if(journalOwner.current===null)journalOwner.current=previousOwner;setError(e instanceof Error?e.message:tr("ออกจากระบบไม่สำเร็จ"));}
  }
  function chooseTheme(value:ThemePreference){setThemePreference(value);localStorage.setItem('pm-theme',value);}
@@ -202,7 +211,7 @@ export function WorkspaceApp(){
     {error&&<div className="error-banner global-error" role="alert"><AlertCircle size={18}/><span>{tr(error)}</span></div>}
     {uncertain&&<div className="warning-banner"><strong>{tr("ยังไม่ยืนยันผลคำขอเดิม")}</strong><p>{tr("คำขอเดิมถูกเก็บไว้ในเบราว์เซอร์แล้ว รีเฟรชและลองคำขอเดิมแทนการสร้างซ้ำ")}</p><button className="button secondary small-button" disabled={busy} onClick={()=>{if(pending.current)void mutate(pending.current.command).catch(()=>{});}}>{tr("ลองคำขอเดิมอีกครั้ง")}</button><code className="request-id">{pending.current?.requestId}</code></div>}
     <KpiPeriodPendingRecovery key={kpiPeriodRecoveryKey(session.workspaceId??session.mode,session.actor.id)} session={session}/>
-    {path==='/'&&overview&&<Dashboard {...baseProps} overview={overview} actorScope={bootstrap.actorScope} teams={bootstrap.teams} loadData={loadAggregate}/>} {path==='/actions'&&<ActionCenter session={session} actorScope={bootstrap.actorScope} refreshKey={lastSync}/>} {path==='/mine'&&props&&<TaskList key="mine" {...props} mine/>} {path==='/tasks'&&<TaskSectionNav active="tasks"/>} {path==='/tasks/recurring'&&<RecurringBau bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/tasks'&&props&&<TaskList key="team" {...props} refreshKey={lastSync} loadAggregate={loadAggregate}/>} {path==='/projects'&&props&&<Projects {...props}/>} {path==='/outcomes'&&props&&<Outcomes {...props}/>} {path==='/portfolio'&&<Portfolio bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/project-review'&&<ProjectReview bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/fte'&&props&&<FteWorkspace {...props}/>} {path==='/reviews'&&props&&<Reviews {...props}/>} {path==='/governance'&&props&&<Governance {...props}/>} {path==='/kpi'&&<><KpiSectionNav active="current"/><Kpi dark={dark} language={language}/></>} {path==='/kpi/periods'&&<KpiPeriods bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/activity'&&props&&<ActivityLog {...props}/>} {path==='/settings'&&props&&<Settings {...props}/>} {!page&&<Empty title={tr("ไม่พบหน้านี้")} action={<Link href="/" className="button primary"><LayoutDashboard size={16}/>{tr("กลับภาพรวม")}</Link>}/>}
+    {path==='/'&&overview&&<Dashboard {...baseProps} overview={overview} actorScope={bootstrap.actorScope} teams={bootstrap.teams} loadData={loadAggregate}/>} {path==='/actions'&&<ActionCenter session={session} actorScope={bootstrap.actorScope} refreshKey={lastSync}/>} {path==='/mine'&&props&&<TaskList key="mine" {...props} mine/>} {path==='/tasks'&&<TaskSectionNav active="tasks"/>} {path==='/tasks/recurring'&&<RecurringBau bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/tasks'&&(data||(narrowTaskTable&&reviewTableRead!==null))&&<TaskList key={taskFormScope} {...baseProps} data={data} refreshKey={reviewTableRead===null?lastSync:String(reviewTableRead)} loadAggregate={loadAggregate}/>} {path==='/projects'&&props&&<Projects {...props}/>} {path==='/outcomes'&&props&&<Outcomes {...props}/>} {path==='/portfolio'&&<Portfolio bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/project-review'&&<ProjectReview bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/fte'&&props&&<FteWorkspace {...props}/>} {path==='/reviews'&&props&&<Reviews {...props}/>} {path==='/governance'&&props&&<Governance {...props}/>} {path==='/kpi'&&<><KpiSectionNav active="current"/><Kpi dark={dark} language={language}/></>} {path==='/kpi/periods'&&<KpiPeriods bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/activity'&&props&&<ActivityLog {...props}/>} {path==='/settings'&&props&&<Settings {...props}/>} {!page&&<Empty title={tr("ไม่พบหน้านี้")} action={<Link href="/" className="button primary"><LayoutDashboard size={16}/>{tr("กลับภาพรวม")}</Link>}/>}
     <footer className="workspace-footer"><span><span className="status-dot"/> {session.mode==='demo'?tr("ข้อมูลสาธิตในเครื่อง"):'Supabase'}{tr(" · รีเฟรชตามคำขอ")}</span><span>{lastSync?tr("อัปเดตล่าสุด {0} · เวลาไทย",{"0":thaiTimestamp(lastSync)}):''}</span></footer>
    </main>
   </div>{toast&&<div className="toast" role="status"><CheckCircle2 size={18}/>{tr(toast)}</div>}

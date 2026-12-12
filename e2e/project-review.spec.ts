@@ -381,3 +381,83 @@ test('print retains every source status and independent check time when optional
  await expect(review(page).getByText('Current blocked task',{exact:true})).toBeVisible();
  await page.screenshot({path:testInfo.outputPath('review-print-partial-en.png'),fullPage:true});
 });
+
+test('review starts the filtered task read after bootstrap and before context resolves',async({page})=>{
+ await page.route('**/api/project-review?*',route=>route.fulfill({json:reviewPage()}));
+ await login(page);
+ const link=review(page).getByRole('link',{name:'Open tasks',exact:true});
+ await expect(link).toBeVisible();
+
+ const requests:string[]=[];
+ let releaseContext!:()=>void;
+ const held=new Promise<void>(resolve=>{releaseContext=resolve;});
+ await page.route('**/api/task-context',async route=>{
+  requests.push('context');
+  await held;
+  await route.continue();
+ });
+ await page.route('**/api/tasks?*',route=>{
+  requests.push('tasks');
+  return route.fulfill({json:{items:[],total:0,nextCursor:null}});
+ });
+ try{
+  const [bootstrap,firstPage]=await Promise.all([
+   page.waitForResponse('**/api/bootstrap'),
+   page.waitForResponse('**/api/tasks?*',{timeout:10000}),
+   link.click()
+  ]);
+  expect(bootstrap.status()).toBe(200);
+  expect(Object.fromEntries(new URL(firstPage.url()).searchParams)).toEqual({
+   project:'fixture-project',queue:'open',limit:'50',sort:'due'
+  });
+  await expect(page.getByTestId('route-data-state')).toBeVisible();
+  await expect(page.locator('.result-count')).toHaveCount(0);
+ }finally{releaseContext();}
+ await expect(page.locator('.result-count')).toHaveText(/^0\s/);
+ expect(requests.sort()).toEqual(['context','tasks']);
+});
+
+test('review discards early task results if context fails and reads again on retry',async({page})=>{
+ await page.route('**/api/project-review?*',route=>route.fulfill({json:reviewPage()}));
+ await login(page);
+ const link=review(page).getByRole('link',{name:'Done tasks',exact:true});
+ await expect(link).toBeVisible();
+ let count=0,deny!:()=>void;
+ const held=new Promise<void>(resolve=>{deny=resolve;});
+ await page.route('**/api/tasks?*',route=>{
+  count++;
+  return route.fulfill({json:{items:[],total:count===1?91:0,nextCursor:null}});
+ });
+ await page.route('**/api/task-context',async route=>{
+  await held;
+  await route.fulfill({status:503,json:{error:{code:'UNAVAILABLE',message:'Context unavailable'}}});
+ },{times:1});
+ try{
+  const [early]=await Promise.all([page.waitForResponse('**/api/tasks?*',{timeout:10000}),link.click()]);
+  expect(new URL(early.url()).searchParams.get('status')).toBe('DONE');
+  expect((await early.json()).total).toBe(91);
+ }finally{deny();}
+ const recovery=page.getByTestId('route-data-state');
+ await expect(recovery).toContainText('Context unavailable');
+ await expect(page.locator('.result-count')).toHaveCount(0);
+ await recovery.getByRole('button',{name:'Retry'}).click();
+ await expect.poll(()=>count).toBe(2);
+ await expect(page.locator('.result-count')).toHaveText(/^0\s/);
+});
+
+test('review does not request the task list when bootstrap denies access',async({page})=>{
+ await page.route('**/api/project-review?*',route=>route.fulfill({json:reviewPage()}));
+ await login(page);
+ const link=review(page).getByRole('link',{name:'Open tasks',exact:true});
+ await expect(link).toBeVisible();
+ const reads:string[]=[];
+ page.on('request',request=>{
+  const path=new URL(request.url()).pathname;
+  if(path==='/api/tasks'||path==='/api/task-context')reads.push(path);
+ });
+ await page.route('**/api/bootstrap',route=>route.fulfill({status:403,json:{error:{code:'FORBIDDEN',message:'Review access denied'}}}));
+ await link.click();
+ await expect(page.getByText('Review access denied',{exact:true})).toBeVisible();
+ await expect(page.locator('.result-count')).toHaveCount(0);
+ expect(reads).toEqual([]);
+});
