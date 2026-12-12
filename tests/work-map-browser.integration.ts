@@ -1,3 +1,4 @@
+import {HUMAN_ASSETS} from '../src/components/workspace/skinned-worker-rig.ts';
 import test from 'node:test';import assert from 'node:assert/strict';import {mkdir,writeFile} from 'node:fs/promises';import {join,resolve} from 'node:path';import {chromium,expect as baseExpect} from '@playwright/test';import AxeBuilder from '@axe-core/playwright';import {postgresBrowserHarness} from './support/postgres-browser-harness.ts';
 const expect=baseExpect.configure({timeout:15000}),artifacts=resolve('.data/rigged-human-20261017/browser');
 test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile TH/EN access',{timeout:360000},async t=>{
@@ -52,7 +53,23 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
   const context=await browser.newContext({viewport:{width:1440,height:960},reducedMotion:'reduce'});await context.addInitScript(()=>localStorage.setItem('pm-language','en'));
   try{const page=await context.newPage();await page.goto(harness.origin+'/__test/session/alice');await page.goto(harness.origin+'/');await page.getByRole('button',{name:'3D workspace',exact:true}).click();
    const map=page.locator('.workmap');await expect(map.getByRole('button',{name:'2D list',exact:true})).toHaveAttribute('aria-pressed','true');await expect(map.locator('canvas')).toHaveCount(0);
-   await map.getByRole('button',{name:'3D',exact:true}).click();const canvas=map.locator('canvas');await expect(canvas).toBeVisible();await expect(map.getByRole('button',{name:'Play animation',exact:true})).toBeVisible();
+   // The canvas can be visible while Suspense is still loading the fixture's single worker.
+   const {model,walk}=HUMAN_ASSETS[0];
+   const waitForAsset=async(path:string)=>{
+    const response=await page.waitForResponse(r=>new URL(r.url()).pathname===path);
+    assert.ok(response.ok(),path+' must load');
+    assert.equal(await response.finished(),null,path+' must finish loading');
+   };
+   await Promise.all([waitForAsset(model),waitForAsset(walk),map.getByRole('button',{name:'3D',exact:true}).click()]);
+   const canvas=map.locator('canvas');await expect(canvas).toBeVisible();await expect(map.getByRole('button',{name:'Play animation',exact:true})).toBeVisible();
+   // Wait for the on-demand render to settle before taking the independent stillness samples.
+   let previous=await canvas.screenshot();
+   await expect.poll(async()=>{
+    const frame=await canvas.screenshot();
+    const settled=frame.equals(previous);
+    previous=frame;
+    return settled;
+   },{message:'loaded worker reaches a stable frame before the motion check',timeout:10000}).toBe(true);
    await page.waitForTimeout(300);const still=await canvas.screenshot();await page.waitForTimeout(300);assert.ok((await canvas.screenshot()).equals(still),'reduced motion holds the canvas frame');
    const axe=await new AxeBuilder({page}).include('.workmap').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();assert.deepEqual(axe.violations.map(x=>x.id),[]);
    await map.getByRole('button',{name:'Play animation',exact:true}).click();await page.waitForTimeout(300);assert.ok(!(await canvas.screenshot()).equals(still),'explicit play changes the canvas frame');
