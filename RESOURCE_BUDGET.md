@@ -1,5 +1,18 @@
 # SmartKPI Resource Budget
 
+## 11 ธันวาคม 2026 · รอบ 2.3.0 หลังยืนยัน Production
+
+อ่านยอดระดับบัญชีหลัง Stage เวลา 21:54 น. และหลังยืนยันคืน Auto-assign เวลา 22:48:43 น. ICT ค่าใช้จ่ายเพิ่มเติมที่ตรวจพบเป็น USD 0 รอบนี้ใช้แผนเดิมและแพ็กเกจ prebuilt [Release 2.3.0](docs/releases/2.3.0.md)
+
+| ผู้ให้บริการ | หลัง Stage | หลัง release | โควตาและความหน่วง |
+| --- | --- | --- | --- |
+| GitHub Free | 894 Linux นาที, storage 5.76 GB-hours | 894 นาที, storage 5.90 GB-hours | ใช้ 894/2,000 นาทีและ USD 5.36 ก่อนหักสิทธิ์เทียบวงเงิน USD 12 ยอดเรียกเก็บ compute และ storage เป็น USD 0 วันที่ 11 ธ.ค. ยังเป็นยอดระหว่างวันและอาจยังไม่รวม main CI [Actions usage](https://github.com/settings/billing/usage?group=2&period=3&query=product%3Aactions) |
+| Vercel Hobby | CPU 604 วินาที, memory 0.35 GB-hours, 3,525 invocations, Fast Data Transfer 180.13 MB | CPU 608 วินาที, memory 0.36 GB-hours, ประมาณ 3,600 invocations, Fast Data Transfer 181 MB | โควตาที่ตรวจได้คือ CPU 14,400 วินาที, memory 360 GB-hours, 1,000,000 invocations และ Fast Data Transfer 100 GB ยอดย้อนหลัง 30 วันและหน้า usage ไม่แสดงยอดใบแจ้งหนี้ [Vercel Usage](https://vercel.com/sornar-s-projects/~/usage) |
+| Supabase Free | Database 0.066 GB, uncached egress 0.019 GB, 13 MAU | Database 0.066/0.5 GB, egress 0.019/5 GB, 13/50,000 MAU | อยู่ภายในโควตาที่แสดง แผน Free ไม่มีการเรียกเก็บ overage ยอดสรุปอาจล่าช้าถึง 1 ชั่วโมง [Supabase Usage](https://supabase.com/dashboard/org/rgflxjgzqoeiyawcmjex/usage) |
+| ARSA API | 0 คำขอ, 0 tokens | 0 คำขอ, 0 tokens และ USD 0 ตลอดรอบ | รอบนี้ตรวจยืนยันเครดิตที่เข้าเงื่อนไขไม่ได้ จึงใช้ Codex และเครื่องมือ deterministic |
+
+ตัวชี้วัดที่ตรวจได้และมีโควตาอยู่ในระดับ GREEN ยอดทั้งสองช่วงเป็นยอดระดับบัญชีและอาจล่าช้า เก็บ `resource-post-stage-dd0b65b.json` และ `resource-post-production-dd0b65b7.json` ไว้ใน `.data/smartkpi-2.3.0/` หลักฐานหลัง release ใช้ SHA-256 `65f09cb10d5971598b917e91545930f8f85a3fdceb49d53874cd28121ef48187`
+
 ## 11 ธันวาคม 2026 · หลังยืนยัน Production 2.2.0
 
 อ่านยอดระดับบัญชีเวลา 18:31 น. เวลาไทย หลังคืน Auto-assign เปรียบเทียบกับยอดหลัง Stage เวลา 17:44 น. ไม่มีการเปลี่ยนแผนหรือเปิดบริการที่มีค่าใช้จ่ายในรอบนี้ [Release 2.2.0](docs/releases/2.2.0.md)
