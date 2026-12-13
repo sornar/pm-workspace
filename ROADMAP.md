@@ -14,6 +14,6 @@
 | ส่งมอบแล้ว · [2.6.0](docs/releases/2.6.0.md) | กดตัวเลขเพื่อเปิดคิวงานจาก Weekly Project Review | ชื่อและจำนวนเปิดรายการเดียวกันและคงตัวกรอง ผ่าน E2E 212 รายการและตรวจโดเมนจริงแล้ว |
 | ฝั่ง release | ลดเวลาและความคลาดเคลื่อนในการตรวจ release | เก็บ read-only provider and smoke evidence ที่ผูกกับ SHA และ deployment ด้วย API/runner และ free tier เดิม |
 | ส่งมอบแล้ว · [2.6.1](docs/releases/2.6.1.md) | ลดเวลาจากเลือกคิวจนเห็นรายการ | คิว Open และ Done แสดงรายการแรกเร็วขึ้นตามผลทดสอบทั้งสองขนาดจอ ผ่าน E2E 215 รายการและตรวจโดเมนจริงแล้ว |
-| ถัดไป | ลดเวลารอก่อนเลือกคิวใน Weekly Project Review | ตรวจคำขอ bootstrap ตอนเปิดรายงานด้วยข้อมูลจำลอง และวัดผลโดยคงการตรวจ session และสิทธิ์ |
+| ส่งมอบแล้ว · [2.6.2](docs/releases/2.6.2.md) | ลดคำขอซ้ำตอนเริ่ม Weekly Project Review | เริ่มตรวจ session หนึ่งครั้งต่อการเปิดหน้าเมื่อบันทึกภาษาอังกฤษไว้ คงการอ่านใหม่เมื่อเปลี่ยนภาษา ยังไม่พบว่าเวลารอโดยรวมลดลง |
 
 ข้อกำหนดเรื่อง Project Tracking และการอ่านรายงานตามสิทธิ์อยู่ใน [Architecture](docs/ARCHITECTURE.md) และ [โครงสร้าง Project และ Task](docs/PROJECT-TASKS-AND-COMPONENTS.md) สถานะ deploy และเงื่อนไขกลับมาทำต่ออยู่ใน [Release status](RELEASE_STATUS.md) และ [Backlog](BACKLOG.md)

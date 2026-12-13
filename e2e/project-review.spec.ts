@@ -461,3 +461,20 @@ test('review does not request the task list when bootstrap denies access',async(
  await expect(page.locator('.result-count')).toHaveCount(0);
  expect(reads).toEqual([]);
 });
+
+test('saved English starts one bootstrap and an explicit language switch refreshes the review',async({page})=>{
+ const snapshot=reviewPage();
+ await page.route('**/api/project-review?*',route=>route.fulfill({json:snapshot}));
+ await login(page);
+ await expect(page.locator('.project-review-windows time')).toHaveAttribute('datetime',snapshot.latestStateCheckedAt);
+ const bootstrapCount=()=>page.evaluate(()=>performance.getEntriesByType('resource').filter(entry=>new URL(entry.name).pathname==='/api/bootstrap').length);
+ await page.reload();
+ await expect(page.locator('.project-review-windows time')).toHaveAttribute('datetime',snapshot.latestStateCheckedAt);
+ expect(await bootstrapCount()).toBe(1);
+ await showRefreshedThaiReview(page,snapshot);
+ expect(await bootstrapCount()).toBe(2);
+ await page.reload();
+ await expect(page.locator('html')).toHaveAttribute('lang','th');
+ await expect(page.locator('.project-review-windows time')).toHaveAttribute('datetime',snapshot.latestStateCheckedAt);
+ expect(await bootstrapCount()).toBe(1);
+});
