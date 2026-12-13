@@ -1,8 +1,42 @@
 # SmartKPI Release Status
 
-## 11 ธันวาคม 2026 · Candidate 2.3.0
+## 13 ธันวาคม 2026 · Production verified 2.6.2
 
-Weekly Project Review เปิดคิวงานที่ยังไม่มีกำหนดส่งตามโปรเจกต์ ทีม และผู้รับผิดชอบที่เลือก Task list ใช้เงื่อนไขเดียวกันกับยอดในรายงาน Production ตรวจที่ 2.2.0 และจะสลับเมื่อ G1–G6 พร้อมกับสิทธิ์สำหรับรอบ 2.3.0 [ขอบเขตและการตรวจ](docs/releases/2.3.0.md)
+[SmartKPI](https://smartkpi.vercel.app/) ให้บริการ `57dfb8d` ที่ epoch 9 ผ่าน Stage 29/29, Promote 33/33 และ enforce 36/36 ยืนยันการเปิดงานเขียนเวลา 07:05 น. คืน auto-assignment แล้ว ตรวจโดเมนจริงซ้ำเวลา 07:13 น. ผ่าน
+
+[ผลการทดสอบ ช่วงพักงานเขียน และ Fallback 2.6.1](docs/releases/2.6.2.md) · [CI บน main](https://github.com/sornar/pm-workspace/actions/runs/49044508503) · [การใช้ทรัพยากร](RESOURCE_BUDGET.md)
+
+## 13 ธันวาคม 2026 · Production verified 2.6.1
+
+[SmartKPI](https://smartkpi.vercel.app/) ใช้แพ็กเกจ `f142868` แล้ว ผ่าน Stage 29/29, Promote 33/33 และ enforce 36/36 เปิด writer ที่ epoch 8 ไม่มีรายการค้างตอนปิดและเปิดงานเขียน คืน Auto-assign และปลดล็อกแล้ว ตรวจโดเมนซ้ำเวลา 03:29 น. ผ่าน
+
+[ผลทดสอบและวิธีกลับไป 2.6.0](docs/releases/2.6.1.md) · [CI บน main](https://github.com/sornar/pm-workspace/actions/runs/49022590723) · [งบใช้งาน](RESOURCE_BUDGET.md)
+
+## 13 ธันวาคม 2026 · Production verified 2.6.0
+
+[SmartKPI](https://smartkpi.vercel.app/) ให้กดตัวเลขคิวงานใน Weekly Project Review ได้แล้ว ยืนยันแพ็กเกจ `6d9ff0b` และ writer ที่ epoch 7 หลังพักงานเขียนประมาณ 6 นาที 25 วินาที ไม่พบรายการค้างตอนปิดและเปิดงานเขียน ผ่าน Stage 29/29, Promote 33/33 และ enforce 36/36 คืน Auto-assign และปลดล็อกแล้ว
+
+[หลักฐานและแผน rollback ไปที่ 2.5.0](docs/releases/2.6.0.md) · [CI บน main](https://github.com/sornar/pm-workspace/actions/runs/49005479483) · [งบใช้งาน](RESOURCE_BUDGET.md)
+
+## 12 ธันวาคม 2026 · Production verified 2.5.0
+
+[SmartKPI](https://smartkpi.vercel.app/) ใช้ `8980a55` ที่ writer epoch 6 ผู้ใช้เปิดงานที่ยังเปิดและงานเสร็จจาก Weekly Project Review ได้โดยคงโปรเจกต์ ทีม และผู้รับผิดชอบเดิม ผ่าน Stage preflight 29/29, Promote preflight 33/33 และ Production enforce 36/36 [รายละเอียดและแผน rollback](docs/releases/2.5.0.md) · [งบใช้งาน](RESOURCE_BUDGET.md)
+
+อัปเดต `main` ไปที่ SHA เดียวกับ Production ด้วย fast-forward หลังตรวจการคืน Auto-assign และ smoke ซ้ำผ่านแล้ว [ดูสถานะ CI บน main](https://github.com/sornar/pm-workspace/actions/runs/48983376444)
+
+## 12 ธันวาคม 2026 · Production verified 2.4.1
+
+[SmartKPI](https://smartkpi.vercel.app/) และ GitHub `main` ใช้ `82b4597` แล้ว รุ่นนี้ลดเวลาประมวลผลใน Action Center และ Search สำหรับพื้นที่ทำงานขนาดใหญ่ ตรวจ Stage 29/29, Promote 33/33 และ Production 36/36 ผ่าน เปิด writer ที่ epoch 5 และคืน Auto-assign แล้ว [รายละเอียดและแผน rollback](docs/releases/2.4.1.md) · [CI ของ main](https://github.com/sornar/pm-workspace/actions/runs/48968383002)
+
+## 12 ธันวาคม 2026 · Production verified 2.4.0
+
+Weekly Project Review CSV ดาวน์โหลดจำนวนงานเปิดที่ยังไม่มีกำหนดส่งตามตัวกรอง Project, Team และ Owner ของรายงาน GitHub `main` และ canonical Production ใช้ commit `2a6f3c6` [Production](https://smartkpi.vercel.app/) · [รายละเอียด release](docs/releases/2.4.0.md) · [CI ของ main](https://github.com/sornar/pm-workspace/actions/runs/48939305518)
+
+G1–G6 ผ่านครบ 36/36 ใน Production enforcement ฐานข้อมูลยืนยัน writer epoch 4 และคืน Auto-assign เป็น ON แล้ว เก็บ 2.3.0 `dd0b65b` ที่ผ่าน Stage ของรอบนี้เป็น Fallback [ทรัพยากรที่ตรวจ](RESOURCE_BUDGET.md)
+
+## 11 ธันวาคม 2026 · การเตรียม 2.3.0
+
+Weekly Project Review เปิดคิวงานที่ยังไม่มีกำหนดส่งตามโปรเจกต์ ทีม และผู้รับผิดชอบที่เลือก Task list ใช้เงื่อนไขเดียวกันกับยอดในรายงาน เริ่มเตรียมรุ่นนี้ขณะ Production ใช้ 2.2.0 แล้วนำ 2.3.0 ขึ้น Production ก่อนรอบ 2.4.0 [ขอบเขตและการตรวจ](docs/releases/2.3.0.md)
 
 ## 11 ธันวาคม 2026 · Production verified 2.2.0
 
