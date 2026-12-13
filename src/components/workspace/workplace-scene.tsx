@@ -129,7 +129,9 @@ function Reflections({sky}:{sky:Texture}){
  const cube=useMemo(()=>{
   // A cube map requires six square faces. Reuse a small reflection probe.
   const face=document.createElement('canvas');face.width=face.height=256;
-  face.getContext('2d')?.drawImage(sky.image,0,0,256,256);
+  const image=sky.image,context=face.getContext('2d');
+  if(!(image instanceof HTMLCanvasElement)||!context)throw Error('Reflection canvas unavailable');
+  context.drawImage(image,0,0,256,256);
   const texture=new CubeTexture(Array(6).fill(face));texture.colorSpace=SRGBColorSpace;texture.needsUpdate=true;
   return texture;
  },[sky]);
