@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['สำนักงาน 3D เชื่อม 6 ห้องกับงาน โปรเจกต์ KPI และงานประจำ เปิดข้อมูลได้จากผัง 2D เช่นกัน','เลือกโหมดเดินหรือหมุนดู ปรับแสงและคุณภาพตามอุปกรณ์'],
+ en:['Explore six rooms in the 3D workspace or open the same tasks, projects, KPIs and BAU workflows in 2D.','Walk or orbit, switch lighting and adjust graphics for your device.'],
+};
+
+const savedLanguage:ReleaseNote={
+ version:'2.6.2',
+ date:'2026-12-13',
  th:['เมื่อบันทึกภาษาอังกฤษไว้ ระบบจะเปิดพื้นที่ทำงานด้วยภาษาที่เลือกโดยไม่เริ่มโหลดข้อมูลเริ่มต้นซ้ำ'],
  en:['With English saved, the workspace now opens in your chosen language without starting a second session request.'],
 };
@@ -118,5 +125,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };

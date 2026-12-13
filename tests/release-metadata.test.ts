@@ -5,7 +5,7 @@ import lock from '../package-lock.json' with {type:'json'};
 import {releaseMetadata} from '../src/lib/release.ts';
 
 test('release metadata uses package semantic version and local build fallback',()=>{
- assert.equal(manifest.version,'2.6.2');
+ assert.equal(manifest.version,'2.7.0');
  assert.equal(lock.version,manifest.version);
  assert.equal(lock.packages[''].version,manifest.version);
  assert.equal(releaseMetadata.version,manifest.version);
@@ -22,9 +22,15 @@ test('2.0 release note describes the approved user-visible capabilities',()=>{
  assert.ok(note.en.some(text=>/SCIM|Google Groups/i.test(text)));
 });
 
-test('the current release describes saved language startup in both languages',()=>{
+test('the workspace release includes both languages and access modes',()=>{
  const note=releaseMetadata.releases[0];
  assert.equal(note.version,manifest.version);
+ for(const copy of [note.th,note.en])assert.match(copy.join(' '),/3D.*2D/);
+});
+
+test('2.6.2 retains saved language startup in both languages',()=>{
+ const note=releaseMetadata.releases.find(row=>row.version==='2.6.2');
+ assert.ok(note);
  assert.ok(note.en.some(text=>/English saved.*second session request/i.test(text)));
  assert.ok(note.th.some(text=>/บันทึกภาษาอังกฤษ.*ซ้ำ/.test(text)));
 });

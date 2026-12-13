@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium,expect as baseExpect} from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import {postgresBrowserHarness} from './support/postgres-browser-harness.ts';
+
+const expect=baseExpect.configure({timeout:15000});
+test('Office rooms reuse authorized reads, support direct navigation in 2D and recover from graphics loss',{timeout:240000},async t=>{
+ const harness=await postgresBrowserHarness({kpiPeriods:true});
+ t.after(()=>harness.close());
+ const browser=await chromium.launch({headless:true,args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'],executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE});
+ t.after(()=>browser.close());
+ const ctx=await browser.newContext({viewport:{width:1440,height:960},colorScheme:'dark',reducedMotion:'reduce'});
+ await ctx.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ const page=await ctx.newPage(),errors:string[]=[],external:string[]=[],requests:string[]=[];
+ page.on('pageerror',error=>errors.push(error.message));
+ await ctx.route('**/*',route=>{
+  const u=new URL(route.request().url());
+  if(u.origin===harness.origin||['blob:','data:'].includes(u.protocol)){requests.push(u.pathname);return route.continue()}
+  external.push(u.hostname);return route.abort();
+ });
+ await page.goto(harness.origin+'/__test/session/alice');await page.goto(harness.origin+'/');
+ await page.getByRole('button',{name:'3D workspace',exact:true}).click();
+ const map=page.locator('.workmap'),panel=map.locator('.office-panel'),zone=(name:string)=>map.locator('[data-room="'+name+'"]');
+ const button=(name:string)=>map.getByRole('button',{name,exact:true});
+ await expect(map.locator('.workmap-task')).toHaveCount(1);
+ assert.ok(!requests.includes('/api/kpi-periods'));
+ for(const [room,path] of Object.entries({Projects:'/projects?section=plans',Review:'/project-review',Executive:'/portfolio',Operations:'/tasks/recurring',Team:'/fte',KPI:'/kpi'})){
+  await zone(room).focus();await page.keyboard.press('Enter');
+  await expect(zone(room)).toHaveAttribute('aria-pressed','true');
+  await expect(panel.locator('a[href="'+path+'"]')).toBeVisible();
+  await expect(map.locator('canvas')).toHaveCount(0);
+ }
+ await expect(panel.getByText('Visible KPI',{exact:true})).toBeVisible();
+ await expect(panel).toContainText('Below target');
+ await expect(panel.locator('a[href="/kpi?kpi=1"]')).toBeVisible();
+ await expect(panel.locator('a[href="/kpi/periods?period=period-closed"]')).toBeVisible();
+ await expect(map).not.toContainText(/PRIVATE|HIDDEN|period-hidden/);
+ await zone('Team').click();await expect(panel).not.toContainText('Visible KPI');
+ await button('3D').click();
+ const canvas=map.locator('canvas');
+ await expect(canvas).toBeVisible();await canvas.scrollIntoViewIfNeeded();
+ await button('Expand').click();
+ await expect(button('Compact')).toBeVisible();await page.keyboard.press('Escape');
+ await expect(button('Expand')).toBeVisible();
+ await button('Walk').click();
+ await expect(button('Walk')).toHaveAttribute('aria-pressed','true');
+ // Walk backwards through the central gallery into the facing KPI bay.
+ for(let i=0;i<7;i++)await button('Step back').click();
+ await expect(zone('KPI')).toHaveAttribute('aria-pressed','true');
+ await expect(panel.getByText('Visible KPI',{exact:true})).toBeVisible();
+ await canvas.focus();await page.keyboard.down('ArrowLeft');await page.waitForTimeout(280);await page.keyboard.up('ArrowLeft');
+ await button('Step forward').click();
+ await button('Go to Weekly review').click();await expect(zone('Review')).toHaveAttribute('aria-pressed','true');
+ await button('Night').click();await expect(button('Day')).toBeVisible();
+ await button('Home').click();await expect(zone('Team')).toHaveAttribute('aria-pressed','true');
+ await expect(button('Orbit')).toHaveAttribute('aria-pressed','true');
+ const quality=map.getByRole('combobox',{name:'Quality'});
+ for(const q of ['Low','Medium','High','Ultra','Auto']){
+  await quality.selectOption(q);await expect(canvas).toBeVisible();
+  await canvas.scrollIntoViewIfNeeded();
+  await expect.poll(()=>canvas.evaluate(el=>(el as HTMLCanvasElement).width)).toBeGreaterThan(100);
+  if(q!=='Auto')await expect(map.locator('.office-quality')).toHaveText(q.toUpperCase());
+ }
+ const axe=await new AxeBuilder({page}).include('.workmap').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+ assert.deepEqual(axe.violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),[]);
+ const loss=await canvas.evaluate(el=>{
+  const ext=(el as HTMLCanvasElement).getContext('webgl2')?.getExtension('WEBGL_lose_context');
+  if(!ext)return false;ext.loseContext();return true;
+ });
+ assert.equal(loss,true);await button('Open 2D list').click();
+ await expect(map.locator('.workmap-board')).toContainText('Returned task');
+ await button('3D').click();await expect(canvas).toBeVisible();
+ await zone('Review').click();await panel.locator('a[href="/project-review"]').click();
+ await expect(page).toHaveURL(harness.origin+'/project-review');
+ assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+ assert.equal(harness.metrics.browserMutations,0);assert.ok(!requests.includes('/api/data'));
+});

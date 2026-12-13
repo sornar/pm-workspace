@@ -1,5 +1,10 @@
 # SmartKPI Backlog
 
+## 13 ธันวาคม 2026 · งานที่กำลังทำ
+
+- P2 · [2.7.0 Immersive workspace](docs/releases/2.7.0.md) วัดผล desktop/mobile TH/EN ตรวจการเดินและเปิดงาน การเปลี่ยนระดับกราฟิก การกู้คืนเมื่อ WebGL ขัดข้อง และการแสดงข้อมูลเฉพาะที่มีสิทธิ์
+- P1 · เมื่อควบคุมโควตาได้ ให้ตรวจสอบชุดหลักฐานผู้ให้บริการกับ smoke แบบอ่านอย่างเดียวสำหรับ release ต่อไป รักษา pipeline และการตรวจเดิม
+
 อัปเดต 11 ธันวาคม 2026 หลังตรวจ [2.2.0 บน Production](docs/releases/2.2.0.md) ค่า effort เป็นประมาณการสำหรับจัดลำดับ. [Release status](RELEASE_STATUS.md)
 
 | ลำดับ | งาน | Business value และผลกระทบ | Effort / confidence / risk | Dependency และ acceptance | ทรัพยากร / รุ่นเป้าหมาย |
