@@ -11,7 +11,16 @@ test('Office rooms reuse authorized reads, support direct navigation in 2D and r
  const browser=await chromium.launch({headless:true,args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'],executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE});
  t.after(()=>browser.close());
  const ctx=await browser.newContext({viewport:{width:1440,height:960},colorScheme:'dark',reducedMotion:'reduce'});
- await ctx.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ await ctx.addInitScript(()=>{
+  localStorage.setItem('pm-language','en');
+  // Exercise Auto even on small CI runners. Slow only the interval under test.
+  Object.defineProperty(navigator,'hardwareConcurrency',{value:8});
+  const frame=window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame=callback=>frame(time=>{
+   if(document.documentElement.hasAttribute('data-test-slow'))window.setTimeout(()=>callback(performance.now()),55);
+   else callback(time);
+  });
+ });
  const page=await ctx.newPage(),errors:string[]=[],external:string[]=[],requests:string[]=[];
  page.on('pageerror',error=>errors.push(error.message));
  await ctx.route('**/*',route=>{
@@ -62,6 +71,17 @@ test('Office rooms reuse authorized reads, support direct navigation in 2D and r
   await expect.poll(()=>canvas.evaluate(el=>(el as HTMLCanvasElement).width)).toBeGreaterThan(100);
   if(q!=='Auto')await expect(map.locator('.office-quality')).toHaveText(q.toUpperCase());
  }
+ await expect(map.locator('.office-quality')).toHaveText('MEDIUM');
+ await canvas.evaluate(el=>{
+  el.setAttribute('data-test-current','yes');
+  document.documentElement.setAttribute('data-test-slow','');
+ });
+ await button('Play animation').click();
+ await canvas.scrollIntoViewIfNeeded();
+ await expect(map.locator('.office-quality')).toHaveText('LOW',{timeout:45000});
+ await expect(canvas).toHaveAttribute('data-test-current','yes');
+ await canvas.evaluate(()=>document.documentElement.removeAttribute('data-test-slow'));
+ await button('Pause animation').click();
  const axe=await new AxeBuilder({page}).include('.workmap').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
  assert.deepEqual(axe.violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),[]);
  const loss=await canvas.evaluate(el=>{

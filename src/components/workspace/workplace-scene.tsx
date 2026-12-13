@@ -90,7 +90,7 @@ function Bay({room,wood,sky,night,detail,display,onRoom}:{room:Room;wood:Texture
    <planeGeometry args={[6.805,6.81]}/><meshStandardMaterial map={floor} roughness={.74}/>
   </mesh>
   <mesh position={[0,1.68,-6.87]}><planeGeometry args={[7.39,3.68]}/><meshBasicMaterial map={sky} toneMapped={false}/></mesh>
-  <mesh position={[0,2.06,-6.306]} onClick={e=>{e.stopPropagation();if(e.delta<6)onRoom(room)}}
+  <mesh position={[0,2.06,-6.296]} onClick={e=>{e.stopPropagation();if(e.delta<6)onRoom(room)}}
    onPointerOver={e=>{e.stopPropagation();(e.nativeEvent.target as HTMLElement).style.cursor='pointer'}}
    onPointerOut={e=>{(e.nativeEvent.target as HTMLElement).style.cursor='grab'}}>
    <planeGeometry args={[3.04,1.52]}/><meshBasicMaterial map={sign} toneMapped={false}/>
@@ -180,9 +180,9 @@ function AdaptiveOffice(props:Props){
  const fallback=<div className="workplace-unavailable" role="status"><p>{props.th?'ไม่สามารถแสดงสำนักงาน 3D ได้':'The 3D scene is unavailable on this device.'}</p><button className="button secondary" onClick={props.onFallback}>{props.th?'เปิดรายการ 2D':'Open 2D list'}</button></div>;
  return <div className="office-renderer" ref={node}>
   <SceneBoundary fallback={fallback}>{lost?fallback:
-   <Canvas key={level} className="workplace-canvas" role="group" aria-label={props.th?'สำนักงาน 3D':'3D office'} frameloop={!active?'never':playing?'always':'demand'}
+   <Canvas className="workplace-canvas" role="group" aria-label={props.th?'สำนักงาน 3D':'3D office'} frameloop={!active?'never':playing?'always':'demand'}
     dpr={Math.min(Math.max(1,window.devicePixelRatio||1)*(level==='Ultra'?1.5:1),limit)} shadows={profile.shadow?'percentage':false}
-    camera={{fov:54,near:.055,far:48}} gl={{antialias:!!profile.samples,alpha:false,powerPreference:'default'}}>
+    camera={{fov:54,near:.055,far:48}} gl={{antialias:props.quality!=='Auto'&&!!profile.samples,alpha:false,powerPreference:'default'}}>
     <ContextGuard th={props.th} lost={()=>setLost(true)}/>
     <FrameBudget level={level} active={playing&&props.quality==='Auto'} lower={setAuto}/>
     <Interior {...props} level={level} playing={playing}/>
