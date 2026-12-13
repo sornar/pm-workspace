@@ -1,5 +1,5 @@
 'use client';
-import {useRef,useState,useSyncExternalStore} from 'react';
+import {useCallback,useRef,useState,useSyncExternalStore} from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {RotateCcw,RotateCw,Layers3,List,ArrowUpRight,Pause,Play} from 'lucide-react';
@@ -7,7 +7,9 @@ import type {OverviewPage} from '@/domain/overview-view';
 import type {TeamDefinition} from '@/domain/model';
 import {groupWorkMap,workplaceWorkers} from '@/domain/work-map';
 import {useI18n} from '@/lib/i18n/provider';
-import {useTaskQuery} from './use-task-query';
+import type {TaskQueryPage} from '@/domain/task-query';
+import {api} from '@/lib/client';
+import {useScopedRead} from './use-scoped-read';
 import {Empty,StatusBadge} from './shared';
 import {rooms,roomTitles,type Room,type Quality} from './office-layout';
 import {OfficePanel,useOffice} from './office-panel';
@@ -45,12 +47,16 @@ export function WorkMapOverview({capacity,overview,teams,onOpenTask}:Props){
    <label className="form-field"><span>{th?'โปรเจกต์':'Project'}</span><select aria-label={th?'โปรเจกต์ในผัง':'Map project'} value={project} onChange={event=>setProject(event.target.value)}><option value="">{th?'ทุกโปรเจกต์และงานประจำ':'All projects and routine work'}</option>{overview.projects.map(row=><option key={row.project.id} value={row.project.id}>{row.project.title}</option>)}</select></label>
    <label className="form-field"><span>{th?'สถานะ':'Status'}</span><select aria-label={th?'สถานะในผัง':'Map status'} value={status} onChange={event=>setStatus(event.target.value)}><option value="">{th?'งานที่ยังเปิดทั้งหมด':'All open work'}</option><option value="IN_PROGRESS">{th?'กำลังทำ':'In progress'}</option><option value="BLOCKED">{th?'ติดปัญหา':'Blocked'}</option><option value="IN_REVIEW">{th?'รอตรวจ':'In review'}</option><option value="NOT_STARTED">{th?'ยังไม่เริ่ม':'Not started'}</option></select></label>
   </div>
-  <WorkMapTasks quality={quality} setQuality={setQuality} capacity={capacity} reduced={reduced} key={JSON.stringify([query,overview.checkedAt])} query={query} overview={overview} teams={teams} onOpenTask={onOpenTask} flat={flat} turn={turn} onFlat={setManualFlat} onTurn={setTurn} playing={playing} onPlaying={setManualPlaying} resetId={resetId} onReset={()=>{setTurn(0);setResetId(value=>value+1);}} selected={selected} onSelect={setSelected}/>
+  <WorkMapTasks quality={quality} setQuality={setQuality} capacity={capacity} reduced={reduced} query={query} overview={overview} teams={teams} onOpenTask={onOpenTask} flat={flat} turn={turn} onFlat={setManualFlat} onTurn={setTurn} playing={playing} onPlaying={setManualPlaying} resetId={resetId} onReset={()=>{setTurn(0);setResetId(value=>value+1);}} selected={selected} onSelect={setSelected}/>
  </section>;
 }
 function WorkMapTasks({quality,setQuality,capacity,reduced,query,overview,teams,onOpenTask,flat,turn,onFlat,onTurn,playing,onPlaying,resetId,onReset,selected,onSelect}:Props&{quality:Quality;setQuality:(q:Quality)=>void;reduced:boolean;query:string;flat:boolean;turn:number;onFlat:(flat:boolean)=>void;onTurn:(turn:number)=>void;playing:boolean;onPlaying:(playing:boolean)=>void;resetId:number;onReset:()=>void;selected:string;onSelect:(key:string)=>void}){
  const {language,formatDate}=useI18n(),th=language==='th';
- const {items,total,loading,error,reset}=useTaskQuery({enabled:true,query,refreshKey:overview.checkedAt});
+ // Keep the renderer inside the actor-scoped dashboard. A new page or refresh
+ // invalidates the previous rows synchronously, without recreating WebGL.
+ const read=useCallback((signal:AbortSignal)=>api<TaskQueryPage>('/api/tasks?'+query,{signal}),[query]);
+ const {data,loading,error,retry}=useScopedRead(query,read,overview.checkedAt,'Tasks unavailable');
+ const items=data?.items??[],total=data?.total??0;
  const groups=groupWorkMap(overview,items,teams),workers=workplaceWorkers(groups,overview.members),chosen=workers.find(worker=>worker.key===selected)??workers[0];
  const owner=(id:string)=>overview.members.find(row=>row.id===id)?.name??(th?'ไม่มีชื่อในขอบเขตนี้':'Name unavailable in this scope');
  const projectName=(name:string|null,kind:string)=>kind==='routine'?(th?'งานประจำ / ไม่ผูกโปรเจกต์':'Routine / no project'):name??(th?'ข้อมูลโปรเจกต์ไม่พร้อมใช้งาน':'Project details unavailable');
@@ -68,9 +74,10 @@ function WorkMapTasks({quality,setQuality,capacity,reduced,query,overview,teams,
  };
  const focusView=()=>stage.current?.querySelector('canvas')?.focus({preventScroll:true});
  const step=(dir:string)=>{const canvas=stage.current?.querySelector('canvas');canvas?.dispatchEvent(new CustomEvent('office-step',{detail:dir}));focusView()};
- if(loading)return <p className="workmap-message" role="status">{th?'กำลังอ่านงานตามสิทธิ์…':'Loading accessible work…'}</p>;
- if(error)return <div className="error-banner" role="alert"><span>{th?'ยังอ่านงานไม่ได้ กรุณาลองอีกครั้ง':'Work is unavailable. Please try again.'}</span><button type="button" className="button secondary" onClick={reset}>{th?'ลองอีกครั้ง':'Retry'}</button></div>;
+ if(error)return <div className="error-banner" role="alert"><span>{th?'ยังอ่านงานไม่ได้ กรุณาลองอีกครั้ง':'Work is unavailable. Please try again.'}</span><button type="button" className="button secondary" onClick={retry}>{th?'ลองอีกครั้ง':'Retry'}</button></div>;
  return <>
+  {loading&&<p className="workmap-message" role="status">{th?'กำลังอ่านงานตามสิทธิ์…':'Loading accessible work…'}</p>}
+  <div inert={loading} style={{visibility:loading?'hidden':undefined}}>
   <div className="workmap-tools"><span role="status">{th?'แสดง':'Showing'} {items.length} / {total} {th?'งาน':'tasks'}</span><div className="workmap-view-controls" role="group" aria-label={th?'รูปแบบผัง':'Map view'}>
    <button type="button" className="button secondary" aria-pressed={!flat} onClick={()=>onFlat(false)}><Layers3 size={16}/>3D</button>
    <button type="button" className="button secondary" aria-pressed={flat} onClick={()=>{setExpanded(false);onFlat(true)}}><List size={16}/>{th?'รายการ 2D':'2D list'}</button>
@@ -126,5 +133,6 @@ function WorkMapTasks({quality,setQuality,capacity,reduced,query,overview,teams,
    </>}
   </div>
   <p className="workmap-footnote">{th?'ฉากจำลองแสดงผู้รับผิดชอบที่เลือกเท่านั้น ตัวละครและการเคลื่อนไหวไม่บอกตำแหน่ง การเข้างาน หรือประสิทธิภาพของบุคคล':'The scene illustrates the selected assignee. Animation does not indicate attendance, location or productivity.'}</p>
+  </div>
  </>;
 }

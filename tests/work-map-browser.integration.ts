@@ -31,9 +31,14 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
    await page.evaluate(()=>window.scrollTo(0,0));
    await page.screenshot({path:join(artifacts,'map-'+language+'-'+width+'.png'),fullPage:true});
+   await canvas.evaluate(el=>el.setAttribute('data-before-filter','yes'));
    await map.getByRole('combobox',{name:th?'สถานะในผัง':'Map status',exact:true}).selectOption('BLOCKED');
    const task=map.locator('.workmap-task').filter({hasText:'Blocked task'});await expect(task).toBeVisible();await expect(map).not.toContainText('HIDDEN TASK');
+   await expect(canvas).toHaveAttribute('data-before-filter','yes');
+   await expect(map).not.toContainText('Returned task');
    await task.focus();await page.keyboard.press('Enter');const detail=page.getByRole('dialog');await expect(detail).toContainText('Blocked task');await page.keyboard.press('Escape');await expect(detail).not.toBeVisible();
+   await expect(task).toBeVisible();
+   await expect(canvas).toHaveAttribute('data-before-filter','yes');
    await map.getByRole('button',{name:th?'รายการ 2D':'2D list',exact:true}).click();await expect(map.locator('.workmap-board')).toHaveCSS('transform','none');
    const refreshedTasks=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/tasks'&&response.ok());
    await page.getByRole('button',{name:th?'รีเฟรช':'Refresh',exact:true}).click();await refreshedTasks;
