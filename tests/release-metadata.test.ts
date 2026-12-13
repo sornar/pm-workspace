@@ -5,7 +5,7 @@ import lock from '../package-lock.json' with {type:'json'};
 import {releaseMetadata} from '../src/lib/release.ts';
 
 test('release metadata uses package semantic version and local build fallback',()=>{
- assert.equal(manifest.version,'2.7.0');
+ assert.equal(manifest.version,'2.7.1');
  assert.equal(lock.version,manifest.version);
  assert.equal(lock.packages[''].version,manifest.version);
  assert.equal(releaseMetadata.version,manifest.version);
@@ -20,6 +20,17 @@ test('2.0 release note describes the approved user-visible capabilities',()=>{
  assert.ok(note.en.some(text=>/Connected Outcomes/i.test(text)));
  assert.ok(note.en.some(text=>/Workflow Automation/i.test(text)));
  assert.ok(note.en.some(text=>/SCIM|Google Groups/i.test(text)));
+});
+
+test('the filter patch describes keyboard access and retains the six-room release',()=>{
+ const [patch,office]=releaseMetadata.releases;
+ assert.equal(patch.version,'2.7.1');
+ for(const copy of [patch.th,patch.en])assert.match(copy.join(' '),/Enter/);
+ assert.equal(office.version,'2.7.0');
+ assert.equal(office.date,'2026-12-13');
+ assert.match(office.th.join(' '),/6 ห้อง/);
+ assert.match(office.en.join(' '),/six rooms/);
+ for(const copy of [office.th,office.en])assert.match(copy.join(' '),/3D.*2D/);
 });
 
 test('the workspace release includes both languages and access modes',()=>{

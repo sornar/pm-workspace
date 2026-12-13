@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['เมื่อเปลี่ยนตัวกรองในสำนักงาน 3D ระบบจะเก็บฉากเดิมไว้และซ่อนงานชุดเก่าจนกว่าจะโหลดเสร็จ ใช้ Enter เพื่อเปิดงานจากฉากหรือรายการ 2D ได้'],
+ en:['Changing filters in the 3D workspace keeps the scene open and clears the previous tasks while the next list loads. Press Enter to open a task in the scene or the 2D list.'],
+};
+
+const immersiveOffice:ReleaseNote={
+ version:'2.7.0',
+ date:'2026-12-13',
  th:['สำนักงาน 3D เชื่อม 6 ห้องกับงาน โปรเจกต์ KPI และงานประจำ เปิดข้อมูลได้จากผัง 2D เช่นกัน','เลือกโหมดเดินหรือหมุนดู ปรับแสงและคุณภาพตามอุปกรณ์'],
  en:['Explore six rooms in the 3D workspace or open the same tasks, projects, KPIs and BAU workflows in 2D.','Walk or orbit, switch lighting and adjust graphics for your device.'],
 };
@@ -125,5 +132,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };

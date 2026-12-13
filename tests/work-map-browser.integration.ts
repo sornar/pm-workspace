@@ -39,6 +39,21 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
    await task.focus();await page.keyboard.press('Enter');const detail=page.getByRole('dialog');await expect(detail).toContainText('Blocked task');await page.keyboard.press('Escape');await expect(detail).not.toBeVisible();
    await expect(task).toBeVisible();
    await expect(canvas).toHaveAttribute('data-before-filter','yes');
+   // Hold a second filter response so the preceding keyboard test runs at its original speed.
+   let releaseTasks!:()=>void;
+   const pendingTasks=new Promise<void>(resolve=>{releaseTasks=resolve;});
+   await page.route('**/api/tasks?*',async route=>{await pendingTasks;await route.continue();},{times:1});
+   try{
+    await map.getByRole('combobox',{name:th?'สถานะในผัง':'Map status',exact:true}).selectOption('IN_PROGRESS');
+    await expect(map.getByText(th?'กำลังอ่านงานตามสิทธิ์…':'Loading accessible work…',{exact:true})).toBeVisible();
+    await expect(map.locator('.workmap-task')).toHaveCount(0);
+    await expect(map.locator('.workplace-member')).toHaveCount(0);
+    await expect(map.locator('[inert] canvas')).toHaveAttribute('data-before-filter','yes');
+    await expect(canvas).toBeHidden();
+   }finally{releaseTasks();}
+   await expect(map.locator('.workmap-task')).toHaveText(/Returned task/);
+   await expect(canvas).toBeVisible();
+   await expect(canvas).toHaveAttribute('data-before-filter','yes');
    await map.getByRole('button',{name:th?'รายการ 2D':'2D list',exact:true}).click();await expect(map.locator('.workmap-board')).toHaveCSS('transform','none');
    const refreshedTasks=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/tasks'&&response.ok());
    await page.getByRole('button',{name:th?'รีเฟรช':'Refresh',exact:true}).click();await refreshedTasks;
@@ -50,7 +65,7 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
    await map.getByRole('combobox',{name:th?'สถานะในผัง':'Map status',exact:true}).selectOption('IN_PROGRESS');await expect(map.getByRole('alert')).toBeVisible();await expect(map.locator('.workmap-task')).toHaveCount(0);await page.unroute(pattern);
    await map.getByRole('button',{name:th?'ลองอีกครั้ง':'Retry',exact:true}).click();await expect(map.locator('.workmap-task')).toHaveCount(1);
    await expect(map).not.toContainText(/HIDDEN|PRIVATE task|PRIVATE project/);assert.equal(harness.metrics.browserMutations,0);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-   matrix.push({width,language,passed:true,checks:['real WebGL scene','animated pixels','pause holds frame','camera rotate/reset','member selector','scoped data','no aggregate read','no writes','status filtering','keyboard Task Detail','3D rotation/reset','2D fallback','bounded-page disclosure','dependency fail-closed/retry','axe','no page errors','no external requests']});
+   matrix.push({width,language,passed:true,checks:['real WebGL scene','animated pixels','pause holds frame','camera rotate/reset','member selector','scoped data','no aggregate read','no writes','status filtering','in-flight task isolation','canvas continuity','keyboard Task Detail','3D rotation/reset','2D fallback','bounded-page disclosure','dependency fail-closed/retry','axe','no page errors','no external requests']});
   }catch(error){await page.screenshot({path:join(artifacts,'failure-'+language+'-'+width+'.png'),fullPage:true}).catch(()=>{});throw error;}finally{await context.close();}
  });
 
