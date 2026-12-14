@@ -5,7 +5,7 @@ import lock from '../package-lock.json' with {type:'json'};
 import {releaseMetadata} from '../src/lib/release.ts';
 
 test('release metadata uses package semantic version and local build fallback',()=>{
- assert.equal(manifest.version,'2.7.1');
+ assert.equal(manifest.version,'2.7.2');
  assert.equal(lock.version,manifest.version);
  assert.equal(lock.packages[''].version,manifest.version);
  assert.equal(releaseMetadata.version,manifest.version);
@@ -23,7 +23,10 @@ test('2.0 release note describes the approved user-visible capabilities',()=>{
 });
 
 test('the filter patch describes keyboard access and retains the six-room release',()=>{
- const [patch,office]=releaseMetadata.releases;
+ const [startup,patch,office]=releaseMetadata.releases;
+ assert.equal(startup.version,'2.7.2');
+ assert.match(startup.th.join(' '),/ลายพื้น/);
+ assert.match(startup.en.join(' '),/floor patterns/);
  assert.equal(patch.version,'2.7.1');
  for(const copy of [patch.th,patch.en])assert.match(copy.join(' '),/Enter/);
  assert.equal(office.version,'2.7.0');

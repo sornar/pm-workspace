@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['สำนักงาน 3D ใช้ลายพื้นร่วมกันเพื่อลดงานวาดตอนเปิดฉาก โดยยังคงเงาของเฟอร์นิเจอร์ในแต่ละห้องและรายการ 2D ไว้'],
+ en:['The 3D office reuses floor patterns to reduce drawing work on startup. Each room keeps its furniture shadows, and the 2D list remains available.'],
+};
+
+const officeFilters:ReleaseNote={
+ version:'2.7.1',
+ date:'2026-12-13',
  th:['เมื่อเปลี่ยนตัวกรองในสำนักงาน 3D ระบบจะเก็บฉากเดิมไว้และซ่อนงานชุดเก่าจนกว่าจะโหลดเสร็จ ใช้ Enter เพื่อเปิดงานจากฉากหรือรายการ 2D ได้'],
  en:['Changing filters in the 3D workspace keeps the scene open and clears the previous tasks while the next list loads. Press Enter to open a task in the scene or the 2D list.'],
 };
@@ -132,5 +139,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };

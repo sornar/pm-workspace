@@ -75,14 +75,12 @@ function Representative({worker,onSelect,playing}:Pick<Props,'worker'|'onSelect'
   {worker&&<Suspense fallback={null}><Person worker={worker} seed={0} playing={playing} aisleDirection={1} chair={chair}/></Suspense>}
  </group>;
 }
-function Bay({room,wood,sky,night,detail,display,onRoom}:{room:Room;wood:Texture;sky:Texture;night:boolean;detail:boolean;display:Display;onRoom:Props['onRoom']}){
+function Bay({room,wood,sky,floor,night,detail,display,onRoom}:{room:Room;wood:Texture;sky:Texture;floor:Texture;night:boolean;detail:boolean;display:Display;onRoom:Props['onRoom']}){
  const {x,side}=locationOf(room);
  const outfit=useMemo(()=>fitOut(room,wood,night,detail),[room,wood,night,detail]);
- const floor=useMemo(()=>flooring(night,room),[night,room]);
  const {title,stat,caption,alert,basis,secondary,ratio}=display;
  const sign=useMemo(()=>signage(room,{title,stat,caption,alert,basis,secondary,ratio}),[room,title,stat,caption,alert,basis,secondary,ratio]);
  useEffect(()=>()=>outfit.dispose(),[outfit]);
- useEffect(()=>()=>floor.dispose(),[floor]);
  useEffect(()=>()=>sign.dispose(),[sign]);
  return <group position={[x,0,0]} rotation={[0,side===1?0:Math.PI,0]}>
   <primitive object={outfit.group} dispose={null}/>
@@ -141,6 +139,8 @@ function Reflections({sky}:{sky:Texture}){
 function Interior(props:Props&{level:Level}){
  const {night,displays,onRoom,level}=props;
  const wood=useMemo(grain,[]),sky=useMemo(()=>skyline(night),[night]);
+ const floors=useMemo(()=>flooring(night),[night]);
+ useEffect(()=>()=>floors.forEach(floor=>floor.dispose()),[floors]);
  useEffect(()=>()=>wood.dispose(),[wood]);
  useEffect(()=>()=>sky.dispose(),[sky]);
  const shadows=profiles[level].shadow;
@@ -153,7 +153,7 @@ function Interior(props:Props&{level:Level}){
   <pointLight position={[locationOf(props.room).x,2.63,-3.78*locationOf(props.room).side]} intensity={night?9:3.5} distance={7} color="#ffcd94"/>
   {!!shadows&&<Reflections sky={sky}/>}
   <CameraRig {...props}/>
-  {rooms.map(room=><Bay key={room} room={room} wood={wood} sky={sky} night={night} detail={level!=='Low'} display={displays[room]} onRoom={onRoom}/>)}
+  {rooms.map((room,i)=><Bay key={room} room={room} floor={floors[i]} wood={wood} sky={sky} night={night} detail={level!=='Low'} display={displays[room]} onRoom={onRoom}/>)}
   {[-1,1].map(s=><mesh key={s} rotation={[0,-s*Math.PI/2,0]} position={[s*10.24,1.7,0]}><planeGeometry args={[13.8,3.54]}/><meshBasicMaterial map={sky} toneMapped={false}/></mesh>)}
   <Representative {...props}/>
  </>;

@@ -1,10 +1,14 @@
 import {CanvasTexture,SRGBColorSpace,RepeatWrapping} from 'three';
-import type {Room} from './office-layout';
+import {rooms,type Room} from './office-layout';
 
-function surface(w:number,h:number,draw:(c:CanvasRenderingContext2D)=>void){
+function paint(w:number,h:number,draw:(c:CanvasRenderingContext2D)=>void){
  const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
  const c=canvas.getContext('2d');if(!c)throw Error('Canvas unavailable');
- draw(c);const texture=new CanvasTexture(canvas);texture.colorSpace=SRGBColorSpace;
+ draw(c);
+ return canvas;
+}
+function surface(w:number,h:number,draw:(c:CanvasRenderingContext2D)=>void){
+ const texture=new CanvasTexture(paint(w,h,draw));texture.colorSpace=SRGBColorSpace;
  return texture;
 }
 function randomSequence(){
@@ -24,9 +28,8 @@ export function grain(){
  });
  map.wrapS=map.wrapT=RepeatWrapping;return map;
 }
-export function flooring(night:boolean,room:Room){
- const rand=randomSequence();
- return surface(768,768,c=>{
+function floorPattern(c:CanvasRenderingContext2D,night:boolean,team:boolean){
+  const rand=randomSequence();
   c.fillStyle=night?'#7d7063':'#d9d2bf';c.fillRect(0,0,768,768);
   for(let y=0;y<768;y+=32){
    for(let x=-Math.floor(rand()*275);x<768;x+=275){
@@ -37,11 +40,18 @@ export function flooring(night:boolean,room:Room){
   for(let i=0;i<24000;i++){
    c.fillStyle=rand()>.5?'#fff1':'#0001';c.fillRect(rand()*768,rand()*768,rand()*55,.9);
   }
-  // The floor UV origin is at the rear left. Bake soft contact and window falloff.
-  c.fillStyle=room==='Team'?'#646767':'#575d62';c.fillRect(72,145,624,358);
+  c.fillStyle=team?'#646767':'#575d62';c.fillRect(72,145,624,358);
   for(let i=0;i<65000;i++){
    c.fillStyle=rand()>.5?'#eee2':'#0002';c.fillRect(72+rand()*621,145+rand()*355,2,2.5);
   }
+}
+// Five rooms share the same seeded boards and rug. Copy the opaque pixels
+// before adding room-specific contact shadows. Only Team has a different rug.
+export function flooring(night:boolean){
+ const standard=paint(768,768,c=>floorPattern(c,night,false));
+ return rooms.map(room=>surface(768,768,c=>{
+  if(room==='Team')floorPattern(c,night,true);
+  else c.drawImage(standard,0,0);
   const shade=(x:number,y:number,w:number,h:number,alpha:number)=>{
    c.save();c.translate(x,y);c.scale(w,h);const g=c.createRadialGradient(0,0,0,0,0,1);
    g.addColorStop(0,'rgba(20,12,9,'+alpha+')');g.addColorStop(1,'rgba(23,14,10,0)');
@@ -62,7 +72,7 @@ export function flooring(night:boolean,room:Room){
    c.fillStyle='rgba(255,237,186,.28)';
    for(let i=0;i<4;i++){const x=552+i*65;c.beginPath();c.moveTo(x,0);c.lineTo(x+58,0);c.lineTo(x-170,670);c.lineTo(x-229,670);c.fill()}
   }
- });
+ }));
 }
 export function skyline(night:boolean){
  const rand=randomSequence();
