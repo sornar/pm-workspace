@@ -106,7 +106,38 @@ test('Office rooms reuse authorized reads, support direct navigation in 2D and r
  await button('Home').click();await expect(zone('Team')).toHaveAttribute('aria-pressed','true');
  await expect(button('Orbit')).toHaveAttribute('aria-pressed','true');
  const quality=map.getByRole('combobox',{name:'Quality'});
- for(const q of ['Low','Medium','High','Ultra','Auto']){
+ // The Low canvas must have queued multiple shaders by its first use.
+ // Count only the new WebGL context and restore both methods after the probe.
+ const batch=await page.evaluateHandle(()=>{
+  const proto=WebGL2RenderingContext.prototype,link=proto.linkProgram,use=proto.useProgram;
+  const previous=document.querySelector('.workmap canvas');
+  const counts=new WeakMap<WebGL2RenderingContext,number>();
+  let first:number|undefined;
+  proto.linkProgram=function(program){
+   counts.set(this,(counts.get(this)??0)+1);
+   return link.call(this,program);
+  };
+  proto.useProgram=function(program){
+   if(program&&this.canvas!==previous&&this.canvas instanceof HTMLCanvasElement&&this.canvas.closest('.workmap')){
+    first??=counts.get(this)??0;
+   }
+   return use.call(this,program);
+  };
+  return {read:()=>first,restore:()=>{proto.linkProgram=link;proto.useProgram=use}};
+ });
+ try{
+  await quality.selectOption('Low');
+  await expect(canvas).toBeVisible();
+  await canvas.scrollIntoViewIfNeeded();
+  await expect(map.locator('.office-quality')).toHaveText('LOW');
+  await expect.poll(()=>canvas.evaluate(el=>(el as HTMLCanvasElement).width)).toBeGreaterThan(100);
+  await expect.poll(()=>batch.evaluate(probe=>probe.read())).toBeDefined();
+  assert.ok((await batch.evaluate(probe=>probe.read())??0)>1,'Queue Low shader programs before first use');
+ }finally{
+  await batch.evaluate(probe=>probe.restore());
+  await batch.dispose();
+ }
+ for(const q of ['Medium','High','Ultra','Auto']){
   await quality.selectOption(q);await expect(canvas).toBeVisible();
   await canvas.scrollIntoViewIfNeeded();
   await expect.poll(()=>canvas.evaluate(el=>(el as HTMLCanvasElement).width)).toBeGreaterThan(100);

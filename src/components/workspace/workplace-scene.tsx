@@ -118,7 +118,14 @@ function Bay({room,wood,sky,floor,night,detail,shadows,display,onRoom}:{room:Roo
 }
 function FrameBudget({level,active,lower}:{level:Level;active:boolean;lower:(level:Level)=>void}){
  const samples=useRef({skip:6,count:0,seconds:0});
- useFrame((_,delta)=>{
+ const firstFrame=useRef(true);
+ useFrame(({gl,scene,camera},delta)=>{
+  // Queue the compact room's shaders together before the first draw queries
+  // each linked program. Keep adaptive downgrades and shadow passes unchanged.
+  if(firstFrame.current){
+   firstFrame.current=false;
+   if(level==='Low')gl.compile(scene,camera);
+  }
   const m=samples.current;
   if(!active||level==='Low'||delta>.35||delta<=0||m.skip-- > 0)return;
   m.seconds+=delta;
