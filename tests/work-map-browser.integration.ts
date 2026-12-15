@@ -39,18 +39,23 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
    await task.focus();await page.keyboard.press('Enter');const detail=page.getByRole('dialog');await expect(detail).toContainText('Blocked task');await page.keyboard.press('Escape');await expect(detail).not.toBeVisible();
    await expect(task).toBeVisible();
    await expect(canvas).toHaveAttribute('data-before-filter','yes');
-   // Hold a second filter response so the preceding keyboard test runs at its original speed.
    let releaseTasks!:()=>void;
    const pendingTasks=new Promise<void>(resolve=>{releaseTasks=resolve;});
-   await page.route('**/api/tasks?*',async route=>{await pendingTasks;await route.continue();},{times:1});
+   // Another task read may arrive first. Hold every matching request,
+   // including retries, until the pending-state checks finish.
+   const matchesFilter=(url:URL)=>url.origin===harness.origin&&url.pathname==='/api/tasks'&&
+    url.searchParams.get('queue')==='open'&&url.searchParams.get('status')==='IN_PROGRESS';
+   let held=0;
+   await page.route(matchesFilter,async route=>{held++;await pendingTasks;await route.continue();});
    try{
     await map.getByRole('combobox',{name:th?'สถานะในผัง':'Map status',exact:true}).selectOption('IN_PROGRESS');
+    await expect.poll(()=>held).toBeGreaterThan(0);
     await expect(map.getByText(th?'กำลังอ่านงานตามสิทธิ์…':'Loading accessible work…',{exact:true})).toBeVisible();
     await expect(map.locator('.workmap-task')).toHaveCount(0);
     await expect(map.locator('.workplace-member')).toHaveCount(0);
     await expect(map.locator('[inert] canvas')).toHaveAttribute('data-before-filter','yes');
     await expect(canvas).toBeHidden();
-   }finally{releaseTasks();}
+   }finally{releaseTasks();await page.unroute(matchesFilter);}
    await expect(map.locator('.workmap-task')).toHaveText(/Returned task/);
    await expect(canvas).toBeVisible();
    await expect(canvas).toHaveAttribute('data-before-filter','yes');
