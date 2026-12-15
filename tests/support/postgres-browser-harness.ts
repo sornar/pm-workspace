@@ -20,7 +20,7 @@ import {fixture,member,NOW} from '../fixtures.ts';
 const scope='wr1-browser',port=3105,origin='http://127.0.0.1:'+port;
 const connectorEnv=/^(NEXT_PUBLIC_)?(SUPABASE|GOOGLE_|SESSION_SECRET$|DATABASE_URL$|PM_DATABASE_URL$|CRON_SECRET$|INTEGRATION_ENCRYPTION_KEY$|WORKSPACE_SCOPE_ID$|APP_)/;
 const assertEnvironmentIsolated=()=>{if(Object.keys(process.env).some(key=>connectorEnv.test(key)))throw Error('Connector/session env appeared inside the isolated test process.');};
-export async function postgresBrowserHarness(options:{kpiPeriods?:boolean;allowKpiPeriodWrites?:boolean;recurringBau?:boolean;allowBauWrites?:boolean}={}){
+export async function postgresBrowserHarness(options:{kpiPeriods?:boolean;allowKpiPeriodWrites?:boolean;recurringBau?:boolean;allowBauWrites?:boolean;beforeTaskRead?:(url:URL)=>Promise<void>|undefined}={}){
  // Keep production connector/session variables out of this fixture process.
  for(const key of Object.keys(process.env))if(connectorEnv.test(key))delete process.env[key];
  const f=await postgresFixture();
@@ -145,6 +145,7 @@ export async function postgresBrowserHarness(options:{kpiPeriods?:boolean;allowK
      }
     }
     if(url.pathname==='/api/data')metrics.aggregateRequests++;
+    if(options.beforeTaskRead&&req.method==='GET'&&url.pathname==='/api/tasks')await options.beforeTaskRead(url);
     if(await api(req,res))return;await frontend(req,res);assertEnvironmentIsolated();
    }catch{if(!res.headersSent){res.writeHead(500,{'Content-Type':'text/plain'});res.end('Isolated test request failed');}else res.end();}
   });

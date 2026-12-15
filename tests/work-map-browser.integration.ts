@@ -2,7 +2,8 @@ import {HUMAN_ASSETS} from '../src/components/workspace/skinned-worker-rig.ts';
 import test from 'node:test';import assert from 'node:assert/strict';import {mkdir,writeFile} from 'node:fs/promises';import {join,resolve} from 'node:path';import {chromium,expect as baseExpect} from '@playwright/test';import AxeBuilder from '@axe-core/playwright';import {postgresBrowserHarness} from './support/postgres-browser-harness.ts';
 const expect=baseExpect.configure({timeout:15000}),artifacts=resolve('.data/rigged-human-20261017/browser');
 test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile TH/EN access',{timeout:360000},async t=>{
- const harness=await postgresBrowserHarness(),browser=await chromium.launch({headless:true,args:['--use-gl=angle','--use-angle=swiftshader'],executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE});
+ let beforeRead:((url:URL)=>Promise<void>|undefined)|undefined;
+ const harness=await postgresBrowserHarness({beforeTaskRead:url=>beforeRead?.(url)}),browser=await chromium.launch({headless:true,args:['--use-gl=angle','--use-angle=swiftshader'],executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE});
  await mkdir(artifacts,{recursive:true});const matrix:unknown[]=[];
  t.after(async()=>{try{await browser.close();}finally{await harness.close();}});
  for(const width of [1440,390])for(const language of ['en','th'])await t.test(language+' '+width+'px',async()=>{
@@ -41,12 +42,14 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
    await expect(canvas).toHaveAttribute('data-before-filter','yes');
    let releaseTasks!:()=>void;
    const pendingTasks=new Promise<void>(resolve=>{releaseTasks=resolve;});
-   // Another task read may arrive first. Hold every matching request,
-   // including retries, until the pending-state checks finish.
-   const matchesFilter=(url:URL)=>url.origin===harness.origin&&url.pathname==='/api/tasks'&&
-    url.searchParams.get('queue')==='open'&&url.searchParams.get('status')==='IN_PROGRESS';
+   // Delay the matching GETs in the fixture, including retries. A browser
+   // route may already be handled when the client cancels a pending read.
    let held=0;
-   await page.route(matchesFilter,async route=>{held++;await pendingTasks;await route.continue();});
+   beforeRead=url=>{
+    if(url.origin!==harness.origin||url.searchParams.get('queue')!=='open'||url.searchParams.get('status')!=='IN_PROGRESS')return;
+    held++;
+    return pendingTasks;
+   };
    try{
     await map.getByRole('combobox',{name:th?'สถานะในผัง':'Map status',exact:true}).selectOption('IN_PROGRESS');
     await expect.poll(()=>held).toBeGreaterThan(0);
@@ -55,7 +58,7 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
     await expect(map.locator('.workplace-member')).toHaveCount(0);
     await expect(map.locator('[inert] canvas')).toHaveAttribute('data-before-filter','yes');
     await expect(canvas).toBeHidden();
-   }finally{releaseTasks();await page.unroute(matchesFilter);}
+   }finally{beforeRead=undefined;releaseTasks();}
    await expect(map.locator('.workmap-task')).toHaveText(/Returned task/);
    await expect(canvas).toBeVisible();
    await expect(canvas).toHaveAttribute('data-before-filter','yes');
