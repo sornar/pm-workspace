@@ -50,8 +50,23 @@ test('Office rooms reuse authorized reads, support direct navigation in 2D and r
  // native methods before testing animation, navigation and quality changes.
  const probe=await page.evaluateHandle(()=>{
   const proto=CanvasRenderingContext2D.prototype,fill=proto.fillRect;
-  const gradient=proto.createLinearGradient;
-  let count=0,daylightPasses=0;
+  const gradient=proto.createLinearGradient,put=proto.putImageData;
+  let count=0,daylightPasses=0,layers=0,boards=0,rug=0;
+  proto.putImageData=new Proxy(put,{
+   apply(target,context,args){
+    const image=args[0] as ImageData;
+    if(image.width===768&&image.height===768){
+     layers++;
+     // Sample two strips away from the rug boundary. A flat fill would
+     // also satisfy the draw budget, but would erase the seeded texture.
+     for(let y=0;y<96;y++)for(let x=96;x<672;x++){
+      if(image.data[(y*768+x)*4+3])boards++;
+      if(image.data[((y+200)*768+x)*4+3])rug++;
+     }
+    }
+    return Reflect.apply(target,context,args);
+   }
+  });
   proto.createLinearGradient=function(x0,y0,x1,y1){
    if(this.canvas.width===768&&this.canvas.height===768&&this.globalCompositeOperation==='screen')daylightPasses++;
    return gradient.call(this,x0,y0,x1,y1);
@@ -60,16 +75,21 @@ test('Office rooms reuse authorized reads, support direct navigation in 2D and r
    if(this.canvas.width===768&&this.canvas.height===768)count++;
    fill.call(this,x,y,w,h);
   };
-  return ()=>{proto.fillRect=fill;proto.createLinearGradient=gradient;return {fills:count,daylightPasses};};
+  return ()=>{
+   proto.fillRect=fill;proto.createLinearGradient=gradient;proto.putImageData=put;
+   return {fills:count,daylightPasses,layers,boards,rug};
+  };
  });
  await button('3D').click();
  const canvas=map.locator('canvas');
  await expect(canvas).toBeVisible();await canvas.scrollIntoViewIfNeeded();
  await expect(canvas).toHaveAttribute('aria-label','Explore the office with the arrow keys');
- const {fills,daylightPasses}=await probe.evaluate(finish=>finish());
+ const {fills,daylightPasses,layers,boards,rug}=await probe.evaluate(finish=>finish());
  await probe.dispose();
  assert.equal(daylightPasses,2,'Paint the sunlight once for Team and once for the five shared floors');
- assert.ok(fills>0&&fills<200000,`Expected at most two floor patterns across six rooms, got ${fills} fills`);
+ assert.ok(fills>0&&fills<400,`Expected batched floor detail, got ${fills} fills`);
+ assert.equal(layers,1,'Share the grain layer across the six rooms');
+ for(const coverage of [boards,rug])assert.ok(coverage>0&&coverage<96*576,'Keep both texture and gaps');
  await button('Expand').click();
  await expect(button('Compact')).toBeVisible();await page.keyboard.press('Escape');
  await expect(button('Expand')).toBeVisible();

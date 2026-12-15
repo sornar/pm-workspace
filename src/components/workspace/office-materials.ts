@@ -28,22 +28,66 @@ export function grain(){
  });
  map.wrapS=map.wrapT=RepeatWrapping;return map;
 }
-function floorPattern(c:CanvasRenderingContext2D,night:boolean,team:boolean){
-  const rand=randomSequence();
-  c.fillStyle=night?'#7d7063':'#d9d2bf';c.fillRect(0,0,768,768);
-  for(let y=0;y<768;y+=32){
-   for(let x=-Math.floor(rand()*275);x<768;x+=275){
+
+const floorSize=768;
+const rug={x:72,y:145,width:624,height:358};
+
+// Rasterize the seeded wood streaks and rug fibres once for both palettes.
+// Accumulate a premultiplied grey value and coverage until the final RGBA pass.
+function floorGrain(rand:()=>number){
+ return paint(floorSize,floorSize,c=>{
+  const layer=c.createImageData(floorSize,floorSize),pixels=layer.data;
+  function mark(x:number,y:number,w:number,h:number,tone:number){
+   const right=Math.min(floorSize,x+w),bottom=Math.min(floorSize,y+h);
+   for(let row=Math.floor(y);row<bottom;row++){
+    const height=Math.min(row+1,bottom)-Math.max(row,y);
+    for(let col=Math.floor(x);col<right;col++){
+     const i=(row*floorSize+col)*4;
+     // Fractional pixel coverage times the original 0x11 / 255 opacity.
+     const alpha=height*(Math.min(col+1,right)-Math.max(col,x))/15;
+     pixels[i]+=(tone-pixels[i])*alpha;
+     pixels[i+3]+=(255-pixels[i+3])*alpha;
+    }
+   }
+  }
+  for(let i=0;i<24000;i++){
+   const tone=rand()>.5?255:0;
+   mark(rand()*floorSize,rand()*floorSize,rand()*55,.9,tone);
+  }
+  // The opaque rug covers the grain beneath it.
+  for(let y=rug.y;y<rug.y+rug.height;y++){
+   const start=(y*floorSize+rug.x)*4;
+   pixels.fill(0,start,start+rug.width*4);
+  }
+  for(let i=0;i<65000;i++){
+   const tone=rand()>.5?238:0;
+   mark(rug.x+rand()*(rug.width-3),rug.y+rand()*(rug.height-3),2,2.5,tone);
+  }
+  for(let i=0;i<pixels.length;i+=4){
+   const alpha=pixels[i+3];
+   if(!alpha)continue;
+   const grey=pixels[i]*255/alpha;
+   pixels[i]=grey;pixels[i+1]=grey;pixels[i+2]=grey;
+  }
+  c.putImageData(layer,0,0);
+ });
+}
+function makeFloorPainter(night:boolean){
+ const rand=randomSequence();
+ const boards=paint(floorSize,floorSize,c=>{
+  c.fillStyle=night?'#7d7063':'#d9d2bf';c.fillRect(0,0,floorSize,floorSize);
+  for(let y=0;y<floorSize;y+=32){
+   for(let x=-Math.floor(rand()*275);x<floorSize;x+=275){
     c.fillStyle='rgba(109,75,37,'+rand()*.16+')';c.fillRect(x,y,275,32);
     c.strokeStyle='rgba(50,34,24,.18)';c.lineWidth=.8;c.strokeRect(x,y,275,32);
    }
   }
-  for(let i=0;i<24000;i++){
-   c.fillStyle=rand()>.5?'#fff1':'#0001';c.fillRect(rand()*768,rand()*768,rand()*55,.9);
-  }
-  c.fillStyle=team?'#565e60':'#555251';c.fillRect(72,145,624,358);
-  for(let i=0;i<65000;i++){
-   c.fillStyle=rand()>.5?'#eee1':'#0001';c.fillRect(72+rand()*621,145+rand()*355,2,2.5);
-  }
+ });
+ const grainLayer=floorGrain(rand);
+ return (c:CanvasRenderingContext2D,team:boolean)=>{
+  c.drawImage(boards,0,0);
+  c.fillStyle=team?'#565e60':'#555251';c.fillRect(rug.x,rug.y,rug.width,rug.height);
+  c.drawImage(grainLayer,0,0);
   // Bake sunlight and penumbra before contact occlusion. No extra GPU pass.
   if(!night){
    c.save();c.globalCompositeOperation='screen';
@@ -56,13 +100,15 @@ function floorPattern(c:CanvasRenderingContext2D,night:boolean,team:boolean){
    }
    c.restore();
   }
+ };
 }
 // Five rooms share the same seeded boards, rug and sunlight. Copy the opaque pixels
 // before adding room-specific contact shadows. Only Team has a different rug.
 export function flooring(night:boolean){
- const standard=paint(768,768,c=>floorPattern(c,night,false));
- return rooms.map(room=>surface(768,768,c=>{
-  if(room==='Team')floorPattern(c,night,true);
+ const pattern=makeFloorPainter(night);
+ const standard=paint(floorSize,floorSize,c=>pattern(c,false));
+ return rooms.map(room=>surface(floorSize,floorSize,c=>{
+  if(room==='Team')pattern(c,true);
   else c.drawImage(standard,0,0);
   const shade=(x:number,y:number,w:number,h:number,alpha:number)=>{
    c.save();c.translate(x,y);c.scale(w,h);const g=c.createRadialGradient(0,0,0,0,0,1);
