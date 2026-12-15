@@ -47,22 +47,28 @@ test('Office rooms reuse authorized reads, support direct navigation in 2D and r
  await expect(map).not.toContainText(/PRIVATE|HIDDEN|period-hidden/);
  await zone('Team').click();await expect(panel).not.toContainText('Visible KPI');
  // Count procedural paint work independently of runner speed. Restore the
- // native method before testing animation, navigation and quality changes.
+ // native methods before testing animation, navigation and quality changes.
  const probe=await page.evaluateHandle(()=>{
   const proto=CanvasRenderingContext2D.prototype,fill=proto.fillRect;
-  let count=0;
+  const gradient=proto.createLinearGradient;
+  let count=0,daylightPasses=0;
+  proto.createLinearGradient=function(x0,y0,x1,y1){
+   if(this.canvas.width===768&&this.canvas.height===768&&this.globalCompositeOperation==='screen')daylightPasses++;
+   return gradient.call(this,x0,y0,x1,y1);
+  };
   proto.fillRect=function(x,y,w,h){
    if(this.canvas.width===768&&this.canvas.height===768)count++;
    fill.call(this,x,y,w,h);
   };
-  return ()=>{proto.fillRect=fill;return count;};
+  return ()=>{proto.fillRect=fill;proto.createLinearGradient=gradient;return {fills:count,daylightPasses};};
  });
  await button('3D').click();
  const canvas=map.locator('canvas');
  await expect(canvas).toBeVisible();await canvas.scrollIntoViewIfNeeded();
  await expect(canvas).toHaveAttribute('aria-label','Explore the office with the arrow keys');
- const fills=await probe.evaluate(finish=>finish());
+ const {fills,daylightPasses}=await probe.evaluate(finish=>finish());
  await probe.dispose();
+ assert.equal(daylightPasses,2,'Paint the sunlight once for Team and once for the five shared floors');
  assert.ok(fills>0&&fills<200000,`Expected at most two floor patterns across six rooms, got ${fills} fills`);
  await button('Expand').click();
  await expect(button('Compact')).toBeVisible();await page.keyboard.press('Escape');

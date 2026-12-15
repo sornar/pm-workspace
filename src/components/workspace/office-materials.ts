@@ -40,12 +40,24 @@ function floorPattern(c:CanvasRenderingContext2D,night:boolean,team:boolean){
   for(let i=0;i<24000;i++){
    c.fillStyle=rand()>.5?'#fff1':'#0001';c.fillRect(rand()*768,rand()*768,rand()*55,.9);
   }
-  c.fillStyle=team?'#646767':'#575d62';c.fillRect(72,145,624,358);
+  c.fillStyle=team?'#565e60':'#555251';c.fillRect(72,145,624,358);
   for(let i=0;i<65000;i++){
-   c.fillStyle=rand()>.5?'#eee2':'#0002';c.fillRect(72+rand()*621,145+rand()*355,2,2.5);
+   c.fillStyle=rand()>.5?'#eee1':'#0001';c.fillRect(72+rand()*621,145+rand()*355,2,2.5);
+  }
+  // Bake sunlight and penumbra before contact occlusion. No extra GPU pass.
+  if(!night){
+   c.save();c.globalCompositeOperation='screen';
+   const light=c.createLinearGradient(0,0,0,680);
+   light.addColorStop(0,'rgba(255,220,158,.45)');light.addColorStop(1,'rgba(255,241,207,0)');
+   c.fillStyle=light;c.shadowColor='rgba(255,219,144,.42)';c.shadowBlur=13;
+   for(let i=0;i<3;i++){
+    const x=586+i*68;
+    c.beginPath();c.moveTo(x,0);c.lineTo(x+60,0);c.lineTo(x-276,680);c.lineTo(x-336,680);c.fill();
+   }
+   c.restore();
   }
 }
-// Five rooms share the same seeded boards and rug. Copy the opaque pixels
+// Five rooms share the same seeded boards, rug and sunlight. Copy the opaque pixels
 // before adding room-specific contact shadows. Only Team has a different rug.
 export function flooring(night:boolean){
  const standard=paint(768,768,c=>floorPattern(c,night,false));
@@ -67,11 +79,12 @@ export function flooring(night:boolean){
    for(const x of room==='Review'?[-1.17,0,1.17]:[-.57,.57])for(const z of [-4.9,-3.02])contact(x,z,58,57);
   }else if(room==='Operations')contact(-1.87,-4.21,126,51);
   else for(let x=-1;x<=1;x++)contact(x,-3.1,50,54);
-  shade(88,140,65,53,.88);shade(673,167,59,57,.84);
-  if(!night){
-   c.fillStyle='rgba(255,237,186,.28)';
-   for(let i=0;i<4;i++){const x=552+i*65;c.beginPath();c.moveTo(x,0);c.lineTo(x+58,0);c.lineTo(x-170,670);c.lineTo(x-229,670);c.fill()}
+  for(const [x,z] of [[-2.62,-5.51],[2.57,-5.31]]){
+   contact(x,z,65,54);contact(x,z,35,31);
   }
+  const half=room==='Executive'?1.07:room==='Review'?1.57:room==='Team'?1.66:room==='Operations'?1.14:1.44;
+  for(const side of [-1,1])contact((room==='Operations'?1.22:0)+side*half,room==='Team'?-3.64:-3.96,17,room==='Executive'||room==='Review'?86:65);
+  contact(0,-6.08,277,75);
  }));
 }
 export function skyline(night:boolean){
@@ -98,9 +111,18 @@ export type Display={title:string;stat:string;caption:string;alert:boolean;ratio
 export function signage(room:Room,display:Display){
  return surface(768,384,c=>{
   const bg=c.createLinearGradient(0,0,768,384);bg.addColorStop(0,'#092532');bg.addColorStop(1,'#13494d');c.fillStyle=bg;c.fillRect(0,0,768,384);
-  c.fillStyle='#7de3ca';c.font='600 24px system-ui';c.fillText('SmartKPI     /     '+room.toUpperCase(),42,57);
-  c.fillStyle='#f3fcfc';c.font='600 56px system-ui';c.fillText(display.title,40,142,462);
-  c.fillStyle=display.alert?'#ffbd83':'#97ead0';c.font='600 104px system-ui';c.fillText(display.stat,42,268,420);
+  // The smoked glass fascia carries only values from the scoped display.
+  const rim=c.createLinearGradient(0,0,0,384);
+  rim.addColorStop(0,'#cdeeff1c');rim.addColorStop(.55,'#d7f3ff00');rim.addColorStop(1,'#0217225c');
+  c.fillStyle=rim;c.fillRect(0,0,768,384);
+  c.fillStyle=display.alert?'#fdbb81':'#78e6cd';c.fillRect(0,0,9,384);
+  c.fillStyle='#a4d6d629';c.fillRect(43,78,408,2);c.fillRect(43,288,675,2);
+  if(display.secondary&&display.ratio===undefined){
+   c.fillStyle='#b4efe811';c.beginPath();c.roundRect(486,66,250,191,22);c.fill();
+  }
+  c.fillStyle='#91f7d8';c.font='600 24px system-ui';c.fillText('SmartKPI     /     '+room.toUpperCase(),42,57);
+  c.fillStyle='#f3fcfc';c.font='600 56px system-ui';c.fillText(display.title,40,146,429);
+  c.fillStyle=display.alert?'#ffbd83':'#97ead0';c.font='600 104px system-ui';c.fillText(display.stat,42,260,420);
   if(display.ratio!==undefined){
    const arc=(to:number,color:string)=>{
     c.strokeStyle=color;c.lineWidth=14;c.beginPath();c.arc(614,149,84,-Math.PI/2,Math.PI*(to*2-.5));c.stroke();
@@ -111,7 +133,7 @@ export function signage(room:Room,display:Display){
    c.font='600 94px system-ui';c.fillStyle='#a7eddc';c.textAlign='center';c.fillText(display.secondary,614,177);
   }
   if(display.basis){
-   c.font='500 30px system-ui';c.fillStyle='#ddf8f4';c.textAlign='center';c.fillText(display.basis,614,278,250);
+   c.font='500 30px system-ui';c.fillStyle='#ddf8f4';c.textAlign='center';c.fillText(display.basis,614,display.ratio===undefined?234:279,240);
   }
   c.textAlign='left';
   c.fillStyle='#e4f4f8';c.font='500 36px system-ui';c.fillText(display.caption,44,334,670);

@@ -6,7 +6,7 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
  await mkdir(artifacts,{recursive:true});const matrix:unknown[]=[];
  t.after(async()=>{try{await browser.close();}finally{await harness.close();}});
  for(const width of [1440,390])for(const language of ['en','th'])await t.test(language+' '+width+'px',async()=>{
-  const th=language==='th',context=await browser.newContext({viewport:{width,height:width===390?844:960},reducedMotion:'no-preference'});
+  const th=language==='th',context=await browser.newContext({viewport:{width,height:width===390?844:960},hasTouch:width===390,reducedMotion:'no-preference'});
   await context.addInitScript(language=>localStorage.setItem('pm-language',language),language);
   const page=await context.newPage(),errors:string[]=[],external:string[]=[],requests:string[]=[];
   page.on('pageerror',error=>errors.push(error.message));page.on('request',r=>requests.push(new URL(r.url()).pathname));
@@ -55,6 +55,14 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
    await expect(canvas).toBeVisible();
    await expect(canvas).toHaveAttribute('data-before-filter','yes');
    await map.getByRole('button',{name:th?'รายการ 2D':'2D list',exact:true}).click();await expect(map.locator('.workmap-board')).toHaveCSS('transform','none');
+   // Reopen only the new result after the in-flight filter and 3D -> 2D handoff.
+   const returned=map.locator('.workmap-task').filter({hasText:'Returned task'});
+   await expect(returned).toHaveCount(1);
+   if(width===390)await returned.tap();
+   else await returned.press('Enter');
+   await expect(detail).toContainText('Returned task');
+   await expect(detail).not.toContainText(/Blocked task|HIDDEN TASK/);
+   await page.keyboard.press('Escape');await expect(detail).not.toBeVisible();
    const refreshedTasks=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/tasks'&&response.ok());
    await page.getByRole('button',{name:th?'รีเฟรช':'Refresh',exact:true}).click();await refreshedTasks;
    await expect(map.getByRole('button',{name:th?'รายการ 2D':'2D list',exact:true})).toHaveAttribute('aria-pressed','true');await expect(map.locator('.workmap-board')).toHaveCSS('transform','none');
@@ -65,7 +73,7 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
    await map.getByRole('combobox',{name:th?'สถานะในผัง':'Map status',exact:true}).selectOption('IN_PROGRESS');await expect(map.getByRole('alert')).toBeVisible();await expect(map.locator('.workmap-task')).toHaveCount(0);await page.unroute(pattern);
    await map.getByRole('button',{name:th?'ลองอีกครั้ง':'Retry',exact:true}).click();await expect(map.locator('.workmap-task')).toHaveCount(1);
    await expect(map).not.toContainText(/HIDDEN|PRIVATE task|PRIVATE project/);assert.equal(harness.metrics.browserMutations,0);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
-   matrix.push({width,language,passed:true,checks:['real WebGL scene','animated pixels','pause holds frame','camera rotate/reset','member selector','scoped data','no aggregate read','no writes','status filtering','in-flight task isolation','canvas continuity','keyboard Task Detail','3D rotation/reset','2D fallback','bounded-page disclosure','dependency fail-closed/retry','axe','no page errors','no external requests']});
+   matrix.push({width,language,passed:true,checks:['real WebGL scene','animated pixels','pause holds frame','camera rotate/reset','member selector','scoped data','no aggregate read','no writes','status filtering','in-flight task isolation','canvas continuity','keyboard Task Detail','filtered 2D task via touch or keyboard','3D rotation/reset','2D fallback','bounded-page disclosure','dependency fail-closed/retry','axe','no page errors','no external requests']});
   }catch(error){await page.screenshot({path:join(artifacts,'failure-'+language+'-'+width+'.png'),fullPage:true}).catch(()=>{});throw error;}finally{await context.close();}
  });
 

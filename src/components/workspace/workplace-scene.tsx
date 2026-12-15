@@ -1,7 +1,7 @@
 'use client';
 import {Component,useEffect,useMemo,useRef,useState,Suspense,type ReactNode} from 'react';
 import {Canvas,useFrame,useThree,useLoader} from '@react-three/fiber';
-import {CubeTexture,Group,LoadingManager,TextureLoader,SRGBColorSpace,DoubleSide,type Texture} from 'three';
+import {Frustum,Matrix4,CubeTexture,Group,LoadingManager,TextureLoader,SRGBColorSpace,DoubleSide,type Texture} from 'three';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type {WorkplaceWorker} from '@/domain/work-map';
 import {CameraRig,type Navigation} from './office-camera';
@@ -26,7 +26,7 @@ interface Props extends Navigation {
 type V3=[number,number,number];
 const statusColor={IN_PROGRESS:'#3387c4',BLOCKED:'#d45858',IN_REVIEW:'#9268b8',NOT_STARTED:'#82939b',DONE:'#338769',CANCELLED:'#82939b'};
 function Block({size,position=[0,0,0],color,rotation=[0,0,0],radius=.04}:{size:V3;position?:V3;color:string;rotation?:V3;radius?:number}){
- const [width,height,depth]=size,geometry=useMemo(()=>new RoundedBoxGeometry(width,height,depth,2,radius),[width,height,depth,radius]);
+ const [width,height,depth]=size,geometry=useMemo(()=>new RoundedBoxGeometry(width,height,depth,1,radius),[width,height,depth,radius]);
  useEffect(()=>()=>geometry.dispose(),[geometry]);
  return <mesh position={position} rotation={rotation} geometry={geometry} castShadow receiveShadow><meshStandardMaterial color={color} roughness={.7}/></mesh>;
 }
@@ -75,9 +75,27 @@ function Representative({worker,onSelect,playing}:Pick<Props,'worker'|'onSelect'
   {worker&&<Suspense fallback={null}><Person worker={worker} seed={0} playing={playing} aisleDirection={1} chair={chair}/></Suspense>}
  </group>;
 }
-function Bay({room,wood,sky,floor,night,detail,display,onRoom}:{room:Room;wood:Texture;sky:Texture;floor:Texture;night:boolean;detail:boolean;display:Display;onRoom:Props['onRoom']}){
+function Bay({room,wood,sky,floor,night,detail,shadows,display,onRoom}:{room:Room;shadows:boolean;wood:Texture;sky:Texture;floor:Texture;night:boolean;detail:boolean;display:Display;onRoom:Props['onRoom']}){
  const {x,side}=locationOf(room);
  const outfit=useMemo(()=>fitOut(room,wood,night,detail),[room,wood,night,detail]);
+ // Three's sphere test retains long, thin batches in the opposite row of rooms.
+ // Test their local bounds only when the view changes. Off-camera casters
+ // are still required for High and Ultra. Never hide an interactive surface.
+ const clip=useMemo(()=>({view:new Matrix4(),previous:new Matrix4(),frustum:new Frustum(),group:null as Group|null}),[]);
+ useFrame(({camera})=>{
+  if(shadows){
+   if(clip.group){for(const mesh of outfit.batches)mesh.visible=true;clip.group=null}
+   return;
+  }
+  camera.updateMatrixWorld();
+  outfit.group.updateWorldMatrix(true,false);
+  clip.view.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(outfit.group.matrixWorld);
+  if(clip.group===outfit.group&&clip.view.equals(clip.previous))return;
+  clip.group=outfit.group;
+  clip.previous.copy(clip.view);
+  clip.frustum.setFromProjectionMatrix(clip.view);
+  for(const mesh of outfit.batches)mesh.visible=!mesh.boundingBox||clip.frustum.intersectsBox(mesh.boundingBox);
+ });
  const {title,stat,caption,alert,basis,secondary,ratio}=display;
  const sign=useMemo(()=>signage(room,{title,stat,caption,alert,basis,secondary,ratio}),[room,title,stat,caption,alert,basis,secondary,ratio]);
  useEffect(()=>()=>outfit.dispose(),[outfit]);
@@ -85,16 +103,16 @@ function Bay({room,wood,sky,floor,night,detail,display,onRoom}:{room:Room;wood:T
  return <group position={[x,0,0]} rotation={[0,side===1?0:Math.PI,0]}>
   <primitive object={outfit.group} dispose={null}/>
   <mesh position={[0,0,-3.4]} rotation={[-Math.PI/2,0,0]} receiveShadow onClick={e=>{if(e.delta<6){e.stopPropagation();onRoom(room)}}}>
-   <planeGeometry args={[6.805,6.81]}/><meshStandardMaterial map={floor} roughness={.74}/>
+   <planeGeometry args={[6.805,6.81]}/><meshStandardMaterial map={floor} roughness={.62}/>
   </mesh>
   <mesh position={[0,1.68,-6.87]}><planeGeometry args={[7.39,3.68]}/><meshBasicMaterial map={sky} toneMapped={false}/></mesh>
-  <mesh position={[0,2.06,-6.296]} onClick={e=>{e.stopPropagation();if(e.delta<6)onRoom(room)}}
+  <mesh position={[0,2.06,-6.237]} onClick={e=>{e.stopPropagation();if(e.delta<6)onRoom(room)}}
    onPointerOver={e=>{e.stopPropagation();(e.nativeEvent.target as HTMLElement).style.cursor='pointer'}}
    onPointerOut={e=>{(e.nativeEvent.target as HTMLElement).style.cursor='grab'}}>
-   <planeGeometry args={[3.04,1.52]}/><meshBasicMaterial map={sign} toneMapped={false}/>
+   <planeGeometry args={[3.04,1.52]}/><meshBasicMaterial map={sign} polygonOffset polygonOffsetFactor={-1} polygonOffsetUnits={-4} toneMapped={false}/>
   </mesh>
   <mesh position={[-3.36,1.68,-4.02]} rotation={[0,Math.PI/2,0]}>
-   <planeGeometry args={[5.29,3.3]}/><meshStandardMaterial transparent opacity={.14} depthWrite={false} color="#92ccdd" metalness={.22} roughness={.09} side={DoubleSide}/>
+   <planeGeometry args={[5.29,3.3]}/><meshStandardMaterial transparent opacity={night?.27:.19} depthWrite={false} color="#92ccdd" metalness={.35} roughness={.16} side={DoubleSide}/>
   </mesh>
  </group>;
 }
@@ -146,14 +164,14 @@ function Interior(props:Props&{level:Level}){
  const shadows=profiles[level].shadow;
  return <>
   <color attach="background" args={[night?'#172331':'#c2d7de']}/>
-  <hemisphereLight args={[night?'#c5d5f6':'#fff9f0',night?'#9d7254':'#cfb8a0',night?.94:1.84]}/>
-  <directionalLight position={[-5,9,-5]} color={night?'#ffbd82':'#ffecd1'} intensity={night?.65:2.04} castShadow={!!shadows}
+  <hemisphereLight args={[night?'#c5d5f6':'#e2efff',night?'#9d7254':'#caa785',night?.72:1.43]}/>
+  <directionalLight position={[6,7,-8]} color={night?'#ffbd82':'#ffecd1'} intensity={night?.64:2.39} castShadow={!!shadows}
    shadow-mapSize={[shadows||512,shadows||512]} shadow-camera-left={-12} shadow-camera-right={12} shadow-camera-top={10} shadow-camera-bottom={-10} shadow-bias={-.00045}/>
-  <directionalLight position={[3,4,5]} color={night?'#86a5e3':'#e3f5ff'} intensity={night?.57:1.14}/>
-  <pointLight position={[locationOf(props.room).x,2.63,-3.78*locationOf(props.room).side]} intensity={night?9:3.5} distance={7} color="#ffcd94"/>
+  <directionalLight position={[3,4,5]} color={night?'#86a5e3':'#e3f5ff'} intensity={night?.46:1.04}/>
+  <pointLight position={[locationOf(props.room).x,2.6,-3.85*locationOf(props.room).side]} intensity={night?11:4.5} distance={7} color="#ffcd94"/>
   {!!shadows&&<Reflections sky={sky}/>}
   <CameraRig {...props}/>
-  {rooms.map((room,i)=><Bay key={room} room={room} floor={floors[i]} wood={wood} sky={sky} night={night} detail={level!=='Low'} display={displays[room]} onRoom={onRoom}/>)}
+  {rooms.map((room,i)=><Bay key={room} room={room} floor={floors[i]} wood={wood} sky={sky} night={night} detail={level!=='Low'} shadows={!!shadows} display={displays[room]} onRoom={onRoom}/>)}
   {[-1,1].map(s=><mesh key={s} rotation={[0,-s*Math.PI/2,0]} position={[s*10.24,1.7,0]}><planeGeometry args={[13.8,3.54]}/><meshBasicMaterial map={sky} toneMapped={false}/></mesh>)}
   <Representative {...props}/>
  </>;
@@ -182,7 +200,7 @@ function AdaptiveOffice(props:Props){
   <SceneBoundary fallback={fallback}>{lost?fallback:
    <Canvas className="workplace-canvas" role="group" aria-label={props.th?'สำนักงาน 3D':'3D office'} frameloop={!active?'never':playing?'always':'demand'}
     dpr={Math.min(Math.max(1,window.devicePixelRatio||1)*(level==='Ultra'?1.5:1),limit)} shadows={profile.shadow?'percentage':false}
-    camera={{fov:54,near:.055,far:48}} gl={{antialias:props.quality!=='Auto'&&!!profile.samples,alpha:false,powerPreference:'default'}}>
+    camera={{fov:54,near:.12,far:48}} gl={{antialias:props.quality!=='Auto'&&!!profile.samples,alpha:false,powerPreference:'default'}}>
     <ContextGuard th={props.th} lost={()=>setLost(true)}/>
     <FrameBudget level={level} active={playing&&props.quality==='Auto'} lower={setAuto}/>
     <Interior {...props} level={level} playing={playing}/>

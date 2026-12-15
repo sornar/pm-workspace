@@ -1,43 +1,88 @@
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
-import {BoxGeometry,CylinderGeometry,SphereGeometry,InstancedMesh,Group,Matrix4,Vector3,Euler,Quaternion,Color,MeshBasicMaterial,MeshStandardMaterial,type Texture} from 'three';
+import {BoxGeometry,CylinderGeometry,BufferGeometry,Float32BufferAttribute,DoubleSide,InstancedMesh,Group,Matrix4,Vector3,Euler,Quaternion,Color,MeshBasicMaterial,MeshStandardMaterial,type Texture} from 'three';
 import type {Room} from './office-layout';
 
 type Point=[number,number,number];
 type Part={matrix:Matrix4;color:Color};
+// A creased blade with a centre vein. Each instance grows from its stem.
+// Five cross sections share vertices in place of a closed 100-triangle ellipsoid.
+export function leafBlade(){
+ const geometry=new BufferGeometry(),vertices:number[]=[],indices:number[]=[],colors:number[]=[];
+ const sections=[.016,.75,1,.68,.008];
+ for(const [i,width] of sections.entries()){
+  const t=i/(sections.length-1);
+  for(const edge of [-1,0,1]){
+   vertices.push(edge*width,t,.9*t*t+Math.abs(edge)*width*.25);
+   const value=(.48+t*.52)*(edge===0?1:edge<0?.72:.86);
+   colors.push(value,value,value);
+  }
+  if(i===0)continue;
+  const v=(i-1)*3;
+  for(const j of [v,v+1])indices.push(j,j+1,j+3,j+3,j+1,j+4);
+ }
+ geometry.setAttribute('position',new Float32BufferAttribute(vertices,3));
+ geometry.setAttribute('color',new Float32BufferAttribute(colors,3));
+ geometry.setIndex(indices);geometry.computeVertexNormals();
+ return geometry;
+}
+
 export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
- const group=new Group();
+ const group=new Group(),meshes:InstancedMesh[]=[];
  const finishes={
   stone:new MeshStandardMaterial({roughness:.83}),
   oak:new MeshStandardMaterial({map:wood,roughness:.48}),
   bronze:new MeshStandardMaterial({metalness:.55,roughness:.31}),
   glow:new MeshBasicMaterial({toneMapped:false}),
   textile:new MeshStandardMaterial({roughness:.94}),
-  leaf:new MeshStandardMaterial({roughness:.51}),
+  leaf:new MeshStandardMaterial({roughness:.46,side:DoubleSide,vertexColors:true}),
   pot:new MeshStandardMaterial({roughness:.54})
  };
  type Finish=keyof typeof finishes;
  const batches=new Map<Finish,Part[]>();
  const solid=(finish:Finish,position:Point,size:Point,color:string,rotation:Point=[0,0,0])=>{
-  const matrix=new Matrix4().compose(new Vector3(...position),new Quaternion().setFromEuler(new Euler(...rotation)),new Vector3(...size));
+  const matrix=new Matrix4().compose(new Vector3(...position),new Quaternion().setFromEuler(new Euler(...rotation,finish==='leaf'?'YXZ':'XYZ')),new Vector3(...size));
   const parts=batches.get(finish)??[];parts.push({matrix,color:new Color(color)});batches.set(finish,parts);
  };
  const dark='#202a2e',warm=night?'#ffcb87':'#fff4dc',metal='#718085';
  const plant=(x:number,z:number,h:number)=>{
-  solid('pot',[x,.29,z],[.56,.58,.56],'#dcd8ce');
+  solid('pot',[x,.28,z],[.56,.56,.56],'#aca18d');
+  solid('pot',[x,.055,z],[.51,.105,.51],dark);
+  solid('pot',[x,.56,z],[.568,.04,.568],'#dfd4c3');
   solid('pot',[x,.58,z],[.51,.025,.51],'#372b21');
   for(let i=0;i<(detail?28:16);i++){
-   const a=i*2.4,r=.25+Math.sin(i*3.17)*.16,reach=h*(.49+(i%9)*.061);
-   const dx=Math.cos(a)*r,dz=Math.sin(a)*r;
-   solid('stone',[x+dx*.5,.56+reach*.33,z+dz*.5],[.012,reach*.69,.012],'#475937',[dz/1.2,0,-dx/1.2]);
-   solid('leaf',[x+dx,.59+reach*.69,z+dz],[.094,.303,.02],['#164233','#487448','#779d54','#24402d'][i%4],[dz*3.55,a*.65,-dx*3.55]);
+   const a=i*2.4,r=.124+Math.sin(i*3.17)*.097,reach=h*(.40+(i%9)*.046+.078*Math.sin(a*4));
+   const dx=Math.sin(a)*r,dz=Math.cos(a)*r;
+   const stem=reach*.73;
+   solid('stone',[x+dx*.5,.585+stem*.5,z+dz*.5],[.012,Math.hypot(r,stem),.012],'#405738',[Math.atan2(dz,stem),0,-Math.atan2(dx,Math.hypot(stem,dz))]);
+   solid('leaf',[x+dx,.585+stem,z+dz],[.092,reach*.59,.19],['#286e49','#57833e','#9ab458','#21553a'][i%4],
+    [.18+.84*(1-i%9/8),a,.22*Math.sin(i)]);
   }
  };
  // Rear wall, glazed side lights, oak acoustic battens and recessed lighting.
  solid('stone',[0,3.42,-3.42],[6.8,.14,6.84],night?'#92887a':'#f4f5f4');
+ // A floating inset canopy and a warm indirect reveal, open over the gallery.
+ solid('bronze',[0,3.328,-4.25],[3.71,.046,5.06],dark);
+ solid('glow',[0,3.301,-4.25],[3.59,.012,4.98],warm);
+ solid('stone',[0,3.274,-4.25],[3.5,.052,4.88],night?'#ac937e':'#f4eee2');
  solid('stone',[0,.15,-6.75],[6.8,.3,.15],'#bac4c8');
  solid('stone',[0,1.78,-6.63],[3.45,3.45,.2],'#3a2921');
- for(let i=-17;i<=17;i++)solid('oak',[i*.098,1.75,-6.48],[.074,3.46,.13],i%3===0?'#d5c4ac':'#eee0ce');
+ // Recess the display in the wall. Full-height batten edges behind its
+ // opaque face can bleed through on multisampled WebGL renderers.
+ const panelY=2.062,panelHeight=1.641;
+ const bottom=panelY-panelHeight/2,top=panelY+panelHeight/2;
+ for(let i=-17;i<=17;i++){
+  const x=i*.098,color=i%3===0?'#d5c4ac':'#eee0ce';
+  const batten=(from:number,to:number)=>solid('oak',[x,(from+to)/2,-6.48],[.074,to-from,.13],color);
+  if(Math.abs(x)-.074/2>=1.52)batten(.02,3.48);
+  else{
+   batten(.02,bottom);
+   batten(top,3.48);
+  }
+ }
  for(const side of [-1,1]){
+  solid('bronze',[side*2.57,3.19,-6.61],[1.56,.18,.18],'#474843');
+  for(let i=0;i<5;i++)solid('oak',[side*2.57,3.04-i*.095,-6.55],[1.54,.026,.134],'#e9dacc',[-.35,0,0]);
+  solid('bronze',[side*2.57,.35,-6.62],[1.56,.032,.28],dark);
   solid('bronze',[side*1.77,1.7,-6.56],[.06,3.4,.15],dark);
   solid('glow',[side*1.73,1.7,-6.43],[.018,3.33,.018],warm);
   for(let i=0;i<3;i++)solid('bronze',[side*(1.85+i*.74),1.7,-6.7],[.047,3.4,.09],dark);
@@ -54,16 +99,18 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
    solid('glow',[side*2.67,3.19,z],[.12,.012,.12],warm);
   }
  }
- for(let i=0;i<9;i++)solid('stone',[0,3.343,-i*.81],[6.8,.018,.009],'#b4b5ae');
+ for(let i=0;i<3;i++)solid('stone',[0,3.343,-i*.81],[6.8,.018,.009],'#b4b5ae');
  solid('oak',[0,.41,-6.08],[3.57,.56,.67],'#dbcaba');
  solid('stone',[0,.707,-6.08],[3.63,.042,.7],'#efece4');
  solid('bronze',[0,.104,-6.09],[3.38,.205,.47],dark);
  for(let i=-2;i<=2;i++)solid('bronze',[i*.596,.43,-5.739],[.008,.55,.007],dark);
  solid('glow',[0,.131,-5.77],[3.4,.027,.02],warm);
- solid('stone',[0,2.062,-6.37],[3.13,1.6,.105],'#111a20');
+ solid('glow',[0,panelY,-6.40],[3.166,panelHeight,.04],night?'#ffbd71':'#f7deb2');
+ solid('stone',[0,panelY,-6.37],[3.13,1.6,.105],'#111a20');
  plant(-2.62,-5.51,1.94);plant(2.57,-5.31,1.64);
  const seat=(x:number,z:number,dir:number,color:string)=>{
   solid('textile',[x,.475,z],[.31,.078,.29],color);
+  solid('textile',[x,.814,z+.302*dir],[.292,.338,.036],room==='Executive'?'#81472e':'#384c4f',[-.12*dir,0,0]);
   solid('textile',[x,.809,z+.247*dir],[.306,.348,.073],color,[-.12*dir,0,0]);
   solid('pot',[x,.23,z],[.07,.43,.07],metal);
   solid('bronze',[x,.53,z+.24*dir],[.062,.51,.043],dark);
@@ -71,7 +118,9 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
    solid('bronze',[x+s*.32,.56,z],[.029,.33,.032],dark);
    solid('textile',[x+s*.32,.71,z],[.031,.026,.17],'#333639');
   }
-  for(let i=0;i<5;i++){const a=i*Math.PI*.4;solid('bronze',[x+Math.sin(a)*.145,.084,z+Math.cos(a)*.145],[.04,.045,.31],dark,[0,a,0]);}
+  for(let i=0;i<5;i++){const a=i*Math.PI*.4;solid('bronze',[x+Math.sin(a)*.145,.084,z+Math.cos(a)*.145],[.04,.045,.31],dark,[0,a,0]);
+   solid('pot',[x+Math.sin(a)*.29,.049,z+Math.cos(a)*.29],[.098,.059,.098],dark,[Math.PI/2,a,0]);
+  }
  };
  const desk=(x:number,z:number,w:number,d:number,height:number)=>{
   solid('oak',[x,height,z],[w,.063,d],'#fff7e9');
@@ -91,8 +140,11 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
   solid('bronze',[x,y+.025,z],[.33,.027,.18],metal);
   solid('bronze',[x,y+.19,z],[.052,.33,.049],metal);
   solid('stone',[x,y+.38,z],[.76,.435,.045],dark);
-  solid('stone',[x,y+.38,z+.022],[.73,.40,.007],'#33474e');
-  solid('stone',[x,y+.38,z+.03],[.066,.028,.008],'#9aa9ac');
+  solid('stone',[x,y+.38,z+.022],[.73,.40,.007],'#3f5054');
+  solid('bronze',[x,y+.30,z+.055],[.139,.24,.064],metal);
+  solid('bronze',[x,y+.155,z+.076],[.092,.24,.034],metal);
+  solid('bronze',[x,y+.025,z+.062],[.346,.022,.147],dark);
+  solid('stone',[x,y+.37,z+.088],[.049,.012,.008],'#b1ad9c');
   for(let i=-4;i<=4;i++)solid('stone',[x+.034*i,y+.549,z+.03],[.018,.004,.006],'#142023');
   solid('stone',[x,y+.05,z-.29],[.48,.028,.16],'#2f373b');
   if(detail)for(let i=0;i<12;i++)solid('stone',[x+i*.037-.20,y+.068,z-.29],[.026,.01,.12],'#50585a');
@@ -100,6 +152,10 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
  light(-3.97);
  if(room==='Team'){
   desk(0,-3.64,3.64,.89,.895);
+  solid('bronze',[0,.793,-3.49],[2.94,.094,.205],dark);
+  solid('oak',[0,.693,-3.427],[2.89,.231,.039],'#8f8173');
+  solid('bronze',[0,.578,-3.403],[2.89,.017,.023],'#a37c4d');
+  for(const x of [-1.08,.89])solid('stone',[x,.93,-3.57],[.87,.012,.455],'#444642');
   for(const x of [-1.08,.89])monitor(x,-3.32,.93);
   seat(.89,-4.31,-1,'#384b51');
   solid('pot',[.29,1.024,-3.65],[.13,.18,.13],'#d4b397');
@@ -132,13 +188,13 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
  }
  for(const [finish,parts] of batches){
   const geometry=finish==='pot'?new CylinderGeometry(.5,.44,1,16):
-   finish==='textile'?new RoundedBoxGeometry(2,2,2,2,.43):finish==='leaf'?new SphereGeometry(1,10,6):new BoxGeometry();
+   finish==='textile'?new RoundedBoxGeometry(2,2,2,1,.34):finish==='leaf'?leafBlade():new BoxGeometry();
   const mesh=new InstancedMesh(geometry,finishes[finish],parts.length);
   parts.forEach((p,i)=>{mesh.setMatrixAt(i,p.matrix);mesh.setColorAt(i,p.color)});
   mesh.castShadow=finish!=='glow'&&finish!=='stone';mesh.receiveShadow=true;
-  mesh.computeBoundingSphere();group.add(mesh);
+  mesh.computeBoundingBox();mesh.computeBoundingSphere();group.add(mesh);meshes.push(mesh);
  }
- return {group,dispose(){
+ return {group,batches:meshes,dispose(){
   for(const m of group.children)if(m instanceof InstancedMesh){m.dispose();m.geometry.dispose()}
   Object.values(finishes).forEach(m=>m.dispose());
  }};

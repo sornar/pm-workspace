@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['สำนักงาน 3D ปรับแสงกลางวัน เงา และวัสดุของแต่ละห้อง จอแนวตั้งเห็นโต๊ะทำงานได้ทั่วขึ้น และสลับไปใช้รายการ 2D ได้โดยคงตัวกรองงานเดิม'],
+ en:['The 3D office has new daylight, shadows and materials. A wider portrait view keeps more of each desk in sight. Switch to the 2D list without losing your task filter.'],
+};
+
+const officeStartup:ReleaseNote={
+ version:'2.7.2',
+ date:'2026-12-15',
  th:['สำนักงาน 3D ใช้ลายพื้นร่วมกันเพื่อลดงานวาดตอนเปิดฉาก โดยยังคงเงาของเฟอร์นิเจอร์ในแต่ละห้องและรายการ 2D ไว้'],
  en:['The 3D office reuses floor patterns to reduce drawing work on startup. Each room keeps its furniture shadows, and the 2D list remains available.'],
 };
@@ -139,5 +146,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };

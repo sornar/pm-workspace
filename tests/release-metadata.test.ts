@@ -5,7 +5,7 @@ import lock from '../package-lock.json' with {type:'json'};
 import {releaseMetadata} from '../src/lib/release.ts';
 
 test('release metadata uses package semantic version and local build fallback',()=>{
- assert.equal(manifest.version,'2.7.2');
+ assert.equal(manifest.version,'2.8.0');
  assert.equal(lock.version,manifest.version);
  assert.equal(lock.packages[''].version,manifest.version);
  assert.equal(releaseMetadata.version,manifest.version);
@@ -22,8 +22,21 @@ test('2.0 release note describes the approved user-visible capabilities',()=>{
  assert.ok(note.en.some(text=>/SCIM|Google Groups/i.test(text)));
 });
 
+test('the daylight release describes both layouts and preserves the dated startup release',()=>{
+ const [daylight,startup]=releaseMetadata.releases;
+ assert.equal(daylight.version,'2.8.0');
+ assert.equal(daylight.th.length,daylight.en.length);
+ assert.match(daylight.th.join(' '),/แสง.*แนวตั้ง/);
+ assert.match(daylight.en.join(' '),/daylight.*portrait/);
+ for(const note of [daylight,startup]){
+  for(const copy of [note.th,note.en])assert.match(copy.join(' '),/3D.*2D/);
+  assert.equal(releaseMetadata.releases.filter(row=>row.version===note.version).length,1);
+ }
+ assert.equal(startup.date,'2026-12-15');
+});
+
 test('the filter patch describes keyboard access and retains the six-room release',()=>{
- const [startup,patch,office]=releaseMetadata.releases;
+ const [,startup,patch,office]=releaseMetadata.releases;
  assert.equal(startup.version,'2.7.2');
  assert.match(startup.th.join(' '),/ลายพื้น/);
  assert.match(startup.en.join(' '),/floor patterns/);
