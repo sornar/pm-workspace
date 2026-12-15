@@ -183,11 +183,13 @@ test('CD-03 transport fixes API origin, uses GET, withholds credentials on CDN a
  const fetcher:typeof fetch=async(input,init)=>{
   const url=String(input);calls.push({url,init});
   if(url.endsWith('/zip'))return new Response(null,{status:302,headers:{location:'https://fixture.blob.core.windows.net/artifact?private=do-not-log'}});
-  if(url.includes('.blob.core.windows.net'))return new Response(new Uint8Array([1,2,3]));
+  if(new URL(url).origin==='https://fixture.blob.core.windows.net')return new Response(new Uint8Array([1,2,3]));
   return Response.json({ok:true});
  };
  const reader=createGitHubReader('secret-token-canary',fetcher);
- await reader.json('/repos/fixture/repo');await reader.archive('fixture/repo',19);
+ // A blob hostname in an API path is still a JSON request, never a CDN download.
+ assert.deepEqual(await reader.json('/repos/fixture/fixture.blob.core.windows.net'),{ok:true});
+ assert.deepEqual(Array.from(await reader.archive('fixture/repo',19)),[1,2,3]);
  assert.ok(calls.every(call=>(call.init?.method??'GET')==='GET'));
  assert.equal(new Headers(calls[0].init?.headers).get('authorization'),'Bearer secret-token-canary');
  assert.equal(new Headers(calls.at(-1)!.init?.headers).get('authorization'),null);

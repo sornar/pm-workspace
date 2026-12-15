@@ -3168,7 +3168,7 @@ function updateEvaluationContextPanel() {
     const achievement = hasPerformanceData ? calculateProgress(actual, target) : null;
     const status = hasPerformanceData ? getStatus(achievement) : 'Pending';
     const statusMarkup = hasPerformanceData
-        ? `<span class="evaluation-context-status badge badge-${status.toLowerCase().replace('-', '-')}">${escapeHtml(status)}</span>`
+        ? `<span class="evaluation-context-status badge badge-${status.toLowerCase()}">${escapeHtml(status)}</span>`
         : '<span class="evaluation-context-status evaluation-context-status-pending">Pending</span>';
     const smartCount = getSmartCompletionCount({
         specific: document.getElementById('smartSpecific')?.value,
@@ -4126,7 +4126,7 @@ function renderKpiTable() {
                         <span>${Math.round(progress)}%</span>
                     </div>
                 </td>
-                <td data-label="Status"><span class="badge badge-${status.toLowerCase().replace('-', '-')}">${status}</span></td>
+                <td data-label="Status"><span class="badge badge-${status.toLowerCase()}">${status}</span></td>
                 <td data-label="Rating">
                     ${renderCompactRatingCell(kpi, ratingComparison)}
                 </td>
@@ -4290,7 +4290,7 @@ function viewKpiDetails(id) {
             </div>
             <div class="detail-row">
                 <span class="detail-label">Status:</span>
-                <span class="detail-value"><span class="badge badge-${status.toLowerCase().replace('-', '-')}">${status}</span></span>
+                <span class="detail-value"><span class="badge badge-${status.toLowerCase()}">${status}</span></span>
             </div>
             <div class="detail-row">
                 <span class="detail-label">Progress:</span>
