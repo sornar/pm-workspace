@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['สำนักงาน 3D ระดับ Low เตรียมแสงและวัสดุพร้อมกันเพื่อให้เปิดห้องได้เร็วขึ้น รายการ 2D ยังคงตัวกรองงานเดิม'],
+ en:['The 3D office prepares lighting and materials together on Low quality to open rooms faster. Your task filter stays in place in the 2D list.'],
+};
+
+const officeDaylight:ReleaseNote={
+ version:'2.8.0',
+ date:'2026-12-15',
  th:['สำนักงาน 3D ปรับแสงกลางวัน เงา และวัสดุของแต่ละห้อง จอแนวตั้งเห็นโต๊ะทำงานได้ทั่วขึ้น และสลับไปใช้รายการ 2D ได้โดยคงตัวกรองงานเดิม'],
  en:['The 3D office has new daylight, shadows and materials. A wider portrait view keeps more of each desk in sight. Switch to the 2D list without losing your task filter.'],
 };
@@ -146,5 +153,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };
