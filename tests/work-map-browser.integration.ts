@@ -7,6 +7,7 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
  await mkdir(artifacts,{recursive:true});const matrix:unknown[]=[];
  t.after(async()=>{try{await browser.close();}finally{await harness.close();}});
  for(const width of [1440,390])for(const language of ['en','th'])await t.test(language+' '+width+'px',async()=>{
+  let releaseCloseRead=()=>{};
   const th=language==='th',context=await browser.newContext({viewport:{width,height:width===390?844:960},hasTouch:width===390,reducedMotion:'no-preference'});
   await context.addInitScript(language=>localStorage.setItem('pm-language',language),language);
   const page=await context.newPage(),errors:string[]=[],external:string[]=[],requests:string[]=[];
@@ -37,7 +38,20 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
    const task=map.locator('.workmap-task').filter({hasText:'Blocked task'});await expect(task).toBeVisible();await expect(map).not.toContainText('HIDDEN TASK');
    await expect(canvas).toHaveAttribute('data-before-filter','yes');
    await expect(map).not.toContainText('Returned task');
-   await task.focus();await page.keyboard.press('Enter');const detail=page.getByRole('dialog');await expect(detail).toContainText('Blocked task');await page.keyboard.press('Escape');await expect(detail).not.toBeVisible();
+   await task.focus();await page.keyboard.press('Enter');const detail=page.getByRole('dialog');await expect(detail).toContainText('Blocked task');
+   // Keep the previous drawer's refresh pending in one pass per viewport.
+   // Opening the next task must supersede it without losing the new return target.
+   let closeReadStarted=false;
+   if(th){
+    const pendingClose=new Promise<void>(resolve=>{releaseCloseRead=resolve;});
+    await page.route(harness.origin+'/api/bootstrap*',async route=>{
+     closeReadStarted=true;
+     await pendingClose;
+     await route.continue();
+    },{times:1});
+   }
+   await page.keyboard.press('Escape');await expect(detail).not.toBeVisible();
+   if(th)await expect.poll(()=>closeReadStarted).toBe(true);
    await expect(task).toBeVisible();
    await expect(canvas).toHaveAttribute('data-before-filter','yes');
    let releaseTasks!:()=>void;
@@ -69,6 +83,7 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
    if(width===390)await returned.tap();
    else await returned.press('Enter');
    await expect(detail).toContainText('Returned task');
+   releaseCloseRead();
    await expect(detail).not.toContainText(/Blocked task|HIDDEN TASK/);
    await page.keyboard.press('Escape');await expect(detail).not.toBeVisible();
    await expect(returned).toBeFocused();
@@ -84,7 +99,7 @@ test('Animated workspace preserves scoped reads, Task Detail and Desktop/Mobile 
    await map.getByRole('button',{name:th?'ลองอีกครั้ง':'Retry',exact:true}).click();await expect(map.locator('.workmap-task')).toHaveCount(1);
    await expect(map).not.toContainText(/HIDDEN|PRIVATE task|PRIVATE project/);assert.equal(harness.metrics.browserMutations,0);assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
    matrix.push({width,language,passed:true,checks:['real WebGL scene','animated pixels','pause holds frame','camera rotate/reset','member selector','scoped data','no aggregate read','no writes','status filtering','in-flight task isolation','canvas continuity','keyboard Task Detail','filtered 2D task via touch or keyboard','focus returns to the filtered row','3D rotation/reset','2D fallback','bounded-page disclosure','dependency fail-closed/retry','axe','no page errors','no external requests']});
-  }catch(error){await page.screenshot({path:join(artifacts,'failure-'+language+'-'+width+'.png'),fullPage:true}).catch(()=>{});throw error;}finally{await context.close();}
+  }catch(error){await page.screenshot({path:join(artifacts,'failure-'+language+'-'+width+'.png'),fullPage:true}).catch(()=>{});throw error;}finally{releaseCloseRead();await context.close();}
  });
 
  await t.test('reduced motion defaults to a still 2D list and honors explicit play',async()=>{

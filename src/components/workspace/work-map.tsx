@@ -60,11 +60,14 @@ function WorkMapTasks({detailTaskId,quality,setQuality,capacity,reduced,query,ov
  // The detail refresh replaces the original row. Return only after the
  // scoped drawer has closed and the current filter has finished reading.
  const board=useRef<HTMLDivElement>(null);
- const returnRow=useRef<{id:string;query:string;opened:boolean}|null>(null);
+ const returnRow=useRef<{id:string;query:string;opened:boolean;previousDetailId?:string}|null>(null);
  useEffect(()=>{
   const row=returnRow.current;
   if(!row)return;
-  if(!flat||row.query!==query||error||(detailTaskId&&detailTaskId!==row.id)){
+  // The previous drawer may still be refreshing when a new row opens.
+  // Ignore its cached detail only until the requested task arrives.
+  const previousPending=!row.opened&&detailTaskId===row.previousDetailId;
+  if(!flat||row.query!==query||error||(detailTaskId&&detailTaskId!==row.id&&!previousPending)){
    returnRow.current=null;
    return;
   }
@@ -75,7 +78,7 @@ function WorkMapTasks({detailTaskId,quality,setQuality,capacity,reduced,query,ov
   board.current?.querySelector<HTMLButtonElement>(`button[data-task-id="${CSS.escape(row.id)}"]`)?.focus();
  },[detailTaskId,flat,query,error,loading]);
  function openRow(id:string){
-  returnRow.current={id,query,opened:false};
+  returnRow.current={id,query,opened:false,previousDetailId:detailTaskId};
   onOpenTask(id);
  }
  const groups=groupWorkMap(overview,items,teams),workers=workplaceWorkers(groups,overview.members),chosen=workers.find(worker=>worker.key===selected)??workers[0];
