@@ -7,7 +7,7 @@ import {hostname} from 'node:os';
 import {isAbsolute,join,relative,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {checkedPackaging,checkedRuntime,checkedStagedDeployment,deploymentHost,deploymentId,dispatchRecorded,isStage,matchingRuntimeObservation,need,promotionIsTerminal,protectedStageProbeRequest,readPermit,routeCommand,selectExistingProjectStageCredential,sha256,slotFor,stageCommand,stageProbeNeedsDispatch,utc,validateDatabaseWitness,validateOpenedDatabaseWitness,verdict,
- type Authority,type Binding,type EvidenceFile,type Immutable,type Journal,type Packaging,type Permit,type Provider,type Slot} from '../server/production-host.ts';
+ type Authority,type Binding,type EvidenceFile,type Immutable,type Journal,type Packaging,type Permit,type Provider,type RouteHealthFailure,type Slot} from '../server/production-host.ts';
 
 const sourceRoot=fileURLToPath(new URL('../',import.meta.url));
 const routeNames=['stage-fallback','stage-primary','promote','rollback'] as const;
@@ -212,17 +212,50 @@ export function verifyServing(cli:Cli,host:Host,remote:Remote,expected:{deployme
 }
 
 const publicFetch=(url:string,headers:Record<string,string>={})=>fetch(url,{method:'GET',headers,cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10_000)});
-export async function probeHealth(host:Host,request=publicFetch){
+// Synchronous provider calls can block Node from noticing idle sockets closed by the peer.
+const canonicalFetch=(url:string)=>publicFetch(url,{connection:'close'});
+type ProbeTarget={provider:Pick<Provider,'domain'>};
+type RouteProbe={status:'ROUTE_VERIFIED'}|{status:'ROUTED_UNHEALTHY';routeHealthFailures:RouteHealthFailure[]};
+
+// Keep the two original GETs and fail on either endpoint. Persist no bodies, URLs, headers or error text.
+export async function probeRouteHealth(host:ProbeTarget,request:typeof publicFetch=canonicalFetch):Promise<RouteProbe>{
  const origin='https://'+host.provider.domain;
- const results=await Promise.all(['/api/health','/api/ready'].map(async path=>{
+ const paths=['/api/health','/api/ready'] as const;
+ const results=await Promise.all(paths.map(async (path):Promise<RouteHealthFailure|null>=>{
+  let response:Response;
   try{
-   const response=await request(origin+path);
-   if(response.status!==200||!response.headers.get('content-type')?.includes('application/json')){await response.body?.cancel();return false;}
-   const data=await response.json() as {ok?:boolean;mode?:string};
-   return data.ok===true&&(path!=='/api/health'||data.mode==='google');
-  }catch{return false;}
+   response=await request(origin+path);
+  }catch(error){
+   return {path,reason:error instanceof Error&&error.name==='TimeoutError'?'TIMEOUT':'TRANSPORT'};
+  }
+  const httpStatus=response.status;
+  if(httpStatus!==200||!response.headers.get('content-type')?.includes('application/json')){
+   try{await response.body?.cancel();}catch{/* The HTTP failure already determines the outcome. */}
+   return {path,reason:httpStatus===200?'CONTENT_TYPE':'HTTP_STATUS',httpStatus};
+  }
+  try{
+   const data=await response.json() as {ok?:boolean;mode?:string}|null;
+   if(data?.ok!==true)return {path,reason:'NOT_OK',httpStatus};
+   if(path==='/api/health'&&data.mode!=='google')return {path,reason:'HEALTH_MODE',httpStatus};
+   return null;
+  }catch(error){
+   const reason=error instanceof SyntaxError?'INVALID_JSON':
+    error instanceof Error&&error.name==='TimeoutError'?'TIMEOUT':'BODY_READ';
+   return {path,reason,httpStatus};
+  }
  }));
- return results.every(Boolean);
+ const routeHealthFailures=results.filter(result=>result!==null);
+ return routeHealthFailures.length?{status:'ROUTED_UNHEALTHY',routeHealthFailures}:{status:'ROUTE_VERIFIED'};
+}
+
+export function routeProbeJournal(entry:Journal,probe:RouteProbe,deployment:string,verifiedAt:string):Journal{
+ const updated:Journal={...entry,...probe,deployment,verifiedAt};
+ if(probe.status==='ROUTE_VERIFIED')delete updated.routeHealthFailures;
+ return updated;
+}
+
+export async function probeHealth(host:ProbeTarget,request:typeof publicFetch=canonicalFetch){
+ return (await probeRouteHealth(host,request)).status==='ROUTE_VERIFIED';
 }
 
 async function health(host:Host){
@@ -496,13 +529,13 @@ async function reconcile(cli:Cli,host:Host,plan:Permit,directory:string,file:str
  const current=remote.alias.deploymentId??remote.alias.deployment?.id;
  if(current===plan.predecessor.deployment)return {status:'ROUTE_OUTCOME_UNCONFIRMED',deployment:target.deployment};
  verifyServing(cli,host,remote,target);
- const servingHealthy=await probeHealth(host);
+ const probe=await probeRouteHealth(host);
  const final=inspectRoute(cli,host,plan);
  ensureExclusiveInventory(final,directory,plan);
  verifyServing(cli,host,final,target);
- const status=servingHealthy?'ROUTE_VERIFIED':'ROUTED_UNHEALTHY';
- journalSave(file,{...entry,status,deployment:target.deployment,verifiedAt:new Date().toISOString()});
- return {status:servingHealthy?'ROUTE_VERIFIED_AWAITING_NATIVE_REOPEN':status,deployment:target.deployment};
+ const {status}=probe;
+ journalSave(file,routeProbeJournal(entry,probe,target.deployment,new Date().toISOString()));
+ return {status:status==='ROUTE_VERIFIED'?'ROUTE_VERIFIED_AWAITING_NATIVE_REOPEN':status,deployment:target.deployment};
 }
 
 type StageRetirementIo = {cli:Cli;request:typeof publicFetch};

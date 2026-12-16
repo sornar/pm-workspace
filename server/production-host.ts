@@ -20,11 +20,16 @@ export type Permit={
 export type PermitScope=Pick<Permit,'releaseId'|'provider'|'pair'|'predecessor'|'lease'|'verification'|'databaseWitness'>;
 export type Authority={keyId:string;publicKeyPem:string;operations:string[]};
 export type Binding={deployment:string;candidate:string;archiveSha256:string;writers:Writer[];host?:string};
+export type RouteHealthFailure={
+ path:'/api/health'|'/api/ready';
+ reason:'TIMEOUT'|'TRANSPORT'|'HTTP_STATUS'|'CONTENT_TYPE'|'INVALID_JSON'|'NOT_OK'|'HEALTH_MODE'|'BODY_READ';
+ httpStatus?:number;
+};
 export type Journal={
  releaseId:string;operation:Operation;permitSha256:string;project:string;pair:Record<Slot,string>;predecessor:Immutable;requestedAt:string;
  status:'REQUESTED'|'READY_AWAITING_BINDING'|'STAGED_AND_BOUND'|'ROUTED_UNHEALTHY'|'ROUTE_VERIFIED'|'PRODUCTION_VERIFIED'|'ROLLBACK_VERIFIED';nonce?:string;deployment?:string;
  archiveSha256?:string;inputSha256?:string;verifiedAt?:string;expiresAt?:string;databaseEpoch?:number;packaging?:Pick<Packaging,'run'|'artifactId'>;
- leaseReference?:string;leaseExpiresAt?:string;probeAttemptedAt?:string;
+ leaseReference?:string;leaseExpiresAt?:string;probeAttemptedAt?:string;routeHealthFailures?:RouteHealthFailure[];
 };
 
 const slots=['fallback','primary'] as const;
