@@ -1,8 +1,12 @@
 # SmartKPI Release Status
 
-## 15 ธันวาคม 2026 · 2.8.1 · TESTING
+## 16 ธันวาคม 2026 · 2.8.1 · PRODUCTION_VERIFIED
 
-[รุ่นทดสอบ](docs/releases/2.8.1.md) ปรับการเตรียมโปรแกรมวาดภาพเฉพาะเมื่อเปิดฉากในระดับ Low ผลวัดต้นแบบแยกจากหลักฐานที่ต้องตรวจสำหรับรุ่นเผยแพร่ [2.8.0](docs/releases/2.8.0.md) ยังเป็นรุ่นที่ยืนยันบน Production
+[SmartKPI](https://smartkpi.vercel.app/) และ main ตรงกับ [90d0316](https://github.com/sornar/pm-workspace/commit/90d03167e219d0ac92e837c1820db6bf98be52b7) ของ [2.8.1](docs/releases/2.8.1.md) ผ่าน G1–G6 ครบทั้ง Stage 29/29, Promote 33/33 และ enforce 36/36 ใช้ [2.8.0](docs/releases/2.8.0.md) เป็นรุ่นสำรอง
+
+ตรวจไฟล์ที่ให้บริการทั้งเวลา 09:35:38 และ 09:45:41 น. ตามเวลาไทย รหัสรุ่นตรงกัน ผล health และ readiness เป็น HTTP 200 การขอข้อมูลโดยไม่เข้าสู่ระบบถูกปฏิเสธด้วย HTTP 401 เปิดรับงานเขียนและคืนค่าการกำหนดโดเมนแล้ว
+
+[Verify บน main](https://github.com/sornar/pm-workspace/actions/runs/49705834420) และ [CodeQL ทั้งสามงาน](https://github.com/sornar/pm-workspace/actions/runs/49705832748) ผ่านครั้งแรก ตรวจพื้นที่หลังเผยแพร่เสร็จแล้ว เก็บหลักฐานและชุดกู้คืนตามระยะเวลาที่กำหนด
 
 ## 15 ธันวาคม 2026 · 2.8.0 · PRODUCTION_VERIFIED
 
