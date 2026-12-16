@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ th:['ในสำนักงาน 3D เมื่อเปิดงานจากรายการ 2D แล้วกด Escape โฟกัสจะกลับไปยังงานเดิมหากยังอยู่ในรายการที่กรองไว้ กด Enter เพื่อเปิดอีกครั้งได้ทันที'],
+ en:['In the 3D workspace, open a task from the 2D list and press Escape. Focus returns to the same row if it still matches your filters. Press Enter to reopen it.'],
+};
+
+const officeGpu:ReleaseNote={
+ version:'2.8.1',
+ date:'2026-12-16',
  th:['สำนักงาน 3D ระดับ Low เตรียมแสงและวัสดุพร้อมกันเพื่อให้เปิดห้องได้เร็วขึ้น รายการ 2D ยังคงตัวกรองงานเดิม'],
  en:['The 3D office prepares lighting and materials together on Low quality to open rooms faster. Your task filter stays in place in the 2D list.'],
 };
@@ -153,5 +160,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,officeGpu,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };
