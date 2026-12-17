@@ -1,5 +1,5 @@
 'use client';
-import {useCallback,useRef,useState,useSyncExternalStore} from 'react';
+import {useCallback,useEffect,useRef,useState,useSyncExternalStore} from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import {RotateCcw,RotateCw,Layers3,List,ArrowUpRight,Pause,Play} from 'lucide-react';
@@ -26,8 +26,8 @@ const flatQuery='(max-width: 767px), (prefers-reduced-motion: reduce)';
 const subscribe=(notify:()=>void)=>{const media=window.matchMedia(flatQuery);media.addEventListener('change',notify);return()=>media.removeEventListener('change',notify);};
 const flatSnapshot=()=>window.matchMedia(flatQuery).matches;
 const serverFlatSnapshot=()=>true;
-interface Props {capacity?:number;overview:OverviewPage;teams:Pick<TeamDefinition,'id'|'name'>[];onOpenTask:(id:string)=>void;}
-export function WorkMapOverview({capacity,overview,teams,onOpenTask}:Props){
+interface Props {detailTaskId?:string;capacity?:number;overview:OverviewPage;teams:Pick<TeamDefinition,'id'|'name'>[];onOpenTask:(id:string)=>void;}
+export function WorkMapOverview({detailTaskId,capacity,overview,teams,onOpenTask}:Props){
  const {language}=useI18n(),th=language==='th';
  const [team,setTeam]=useState(overview.query.teamId??''),[project,setProject]=useState(overview.query.projectId??''),[status,setStatus]=useState('IN_PROGRESS');
  const preferredFlat=useSyncExternalStore(subscribe,flatSnapshot,serverFlatSnapshot);
@@ -47,16 +47,40 @@ export function WorkMapOverview({capacity,overview,teams,onOpenTask}:Props){
    <label className="form-field"><span>{th?'โปรเจกต์':'Project'}</span><select aria-label={th?'โปรเจกต์ในผัง':'Map project'} value={project} onChange={event=>setProject(event.target.value)}><option value="">{th?'ทุกโปรเจกต์และงานประจำ':'All projects and routine work'}</option>{overview.projects.map(row=><option key={row.project.id} value={row.project.id}>{row.project.title}</option>)}</select></label>
    <label className="form-field"><span>{th?'สถานะ':'Status'}</span><select aria-label={th?'สถานะในผัง':'Map status'} value={status} onChange={event=>setStatus(event.target.value)}><option value="">{th?'งานที่ยังเปิดทั้งหมด':'All open work'}</option><option value="IN_PROGRESS">{th?'กำลังทำ':'In progress'}</option><option value="BLOCKED">{th?'ติดปัญหา':'Blocked'}</option><option value="IN_REVIEW">{th?'รอตรวจ':'In review'}</option><option value="NOT_STARTED">{th?'ยังไม่เริ่ม':'Not started'}</option></select></label>
   </div>
-  <WorkMapTasks quality={quality} setQuality={setQuality} capacity={capacity} reduced={reduced} query={query} overview={overview} teams={teams} onOpenTask={onOpenTask} flat={flat} turn={turn} onFlat={setManualFlat} onTurn={setTurn} playing={playing} onPlaying={setManualPlaying} resetId={resetId} onReset={()=>{setTurn(0);setResetId(value=>value+1);}} selected={selected} onSelect={setSelected}/>
+  <WorkMapTasks detailTaskId={detailTaskId} quality={quality} setQuality={setQuality} capacity={capacity} reduced={reduced} query={query} overview={overview} teams={teams} onOpenTask={onOpenTask} flat={flat} turn={turn} onFlat={setManualFlat} onTurn={setTurn} playing={playing} onPlaying={setManualPlaying} resetId={resetId} onReset={()=>{setTurn(0);setResetId(value=>value+1);}} selected={selected} onSelect={setSelected}/>
  </section>;
 }
-function WorkMapTasks({quality,setQuality,capacity,reduced,query,overview,teams,onOpenTask,flat,turn,onFlat,onTurn,playing,onPlaying,resetId,onReset,selected,onSelect}:Props&{quality:Quality;setQuality:(q:Quality)=>void;reduced:boolean;query:string;flat:boolean;turn:number;onFlat:(flat:boolean)=>void;onTurn:(turn:number)=>void;playing:boolean;onPlaying:(playing:boolean)=>void;resetId:number;onReset:()=>void;selected:string;onSelect:(key:string)=>void}){
+function WorkMapTasks({detailTaskId,quality,setQuality,capacity,reduced,query,overview,teams,onOpenTask,flat,turn,onFlat,onTurn,playing,onPlaying,resetId,onReset,selected,onSelect}:Props&{quality:Quality;setQuality:(q:Quality)=>void;reduced:boolean;query:string;flat:boolean;turn:number;onFlat:(flat:boolean)=>void;onTurn:(turn:number)=>void;playing:boolean;onPlaying:(playing:boolean)=>void;resetId:number;onReset:()=>void;selected:string;onSelect:(key:string)=>void}){
  const {language,formatDate}=useI18n(),th=language==='th';
  // Keep the renderer inside the actor-scoped dashboard. A new page or refresh
  // invalidates the previous rows synchronously, without recreating WebGL.
  const read=useCallback((signal:AbortSignal)=>api<TaskQueryPage>('/api/tasks?'+query,{signal}),[query]);
  const {data,loading,error,retry}=useScopedRead(query,read,overview.checkedAt,'Tasks unavailable');
  const items=data?.items??[],total=data?.total??0;
+ // The detail refresh replaces the original row. Return only after the
+ // scoped drawer has closed and the current filter has finished reading.
+ const board=useRef<HTMLDivElement>(null);
+ const returnRow=useRef<{id:string;query:string;opened:boolean;previousDetailId?:string}|null>(null);
+ useEffect(()=>{
+  const row=returnRow.current;
+  if(!row)return;
+  // The previous drawer may still be refreshing when a new row opens.
+  // Ignore its cached detail only until the requested task arrives.
+  const previousPending=!row.opened&&detailTaskId===row.previousDetailId;
+  if(!flat||row.query!==query||error||(detailTaskId&&detailTaskId!==row.id&&!previousPending)){
+   returnRow.current=null;
+   return;
+  }
+  if(detailTaskId===row.id){row.opened=true;return;}
+  if(!row.opened||loading)return;
+  returnRow.current=null;
+  if(document.activeElement!==document.body||document.querySelector('dialog[open]'))return;
+  board.current?.querySelector<HTMLButtonElement>(`button[data-task-id="${CSS.escape(row.id)}"]`)?.focus();
+ },[detailTaskId,flat,query,error,loading]);
+ function openRow(id:string){
+  returnRow.current={id,query,opened:false,previousDetailId:detailTaskId};
+  onOpenTask(id);
+ }
  const groups=groupWorkMap(overview,items,teams),workers=workplaceWorkers(groups,overview.members),chosen=workers.find(worker=>worker.key===selected)??workers[0];
  const owner=(id:string)=>overview.members.find(row=>row.id===id)?.name??(th?'ไม่มีชื่อในขอบเขตนี้':'Name unavailable in this scope');
  const projectName=(name:string|null,kind:string)=>kind==='routine'?(th?'งานประจำ / ไม่ผูกโปรเจกต์':'Routine / no project'):name??(th?'ข้อมูลโปรเจกต์ไม่พร้อมใช้งาน':'Project details unavailable');
@@ -92,10 +116,10 @@ function WorkMapTasks({quality,setQuality,capacity,reduced,query,overview,teams,
    {flat?<div className="office-list">
     <div className="workmap-legend" aria-label={th?'คำอธิบายสถานะ':'Status legend'}>{(['IN_PROGRESS','BLOCKED','IN_REVIEW','NOT_STARTED'] as const).map(status=><StatusBadge key={status} status={status}/>)}</div>
     {!groups.length?<Empty title={th?'ไม่มีงานตรงกับตัวกรองนี้':'No work matches these filters'} description={th?'ลองเปลี่ยนทีม โปรเจกต์ หรือสถานะ':'Change the team, project or status.'}/>:<div className="workmap-scene workmap-flat" tabIndex={0} role="region" aria-label={th?'ผังทีม โปรเจกต์ และงาน':'Team, project and task map'}>
-   <div className="workmap-board" style={{transform:'none'}}>{groups.map(team=><section className="workmap-team" key={team.id}>
+   <div ref={board} className="workmap-board" style={{transform:'none'}}>{groups.map(team=><section className="workmap-team" key={team.id}>
     <header><span className="eyebrow">{th?'ทีม':'TEAM'}</span><h3>{team.name}</h3><span>{team.projects.reduce((n,row)=>n+row.tasks.length,0)} {th?'งานในหน้านี้':'tasks on this page'}</span></header>
     <div className="workmap-projects">{team.projects.map(project=><section className="workmap-project" key={project.id}>
-     <h4>{projectName(project.name,project.kind)}</h4><div className="workmap-task-list">{project.tasks.map(task=><button type="button" className={'workmap-task workmap-status-'+task.status.toLowerCase()} key={task.id} onClick={()=>onOpenTask(task.id)}>
+     <h4>{projectName(project.name,project.kind)}</h4><div className="workmap-task-list">{project.tasks.map(task=><button type="button" className={'workmap-task workmap-status-'+task.status.toLowerCase()} key={task.id} data-task-id={task.id} onClick={()=>openRow(task.id)}>
       <strong>{task.title}</strong><StatusBadge status={task.status}/><span>{owner(task.ownerId)}</span><small>{formatDate(task.dueDate)}</small>
      </button>)}</div>
     </section>)}</div>

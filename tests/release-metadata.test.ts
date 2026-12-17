@@ -5,7 +5,7 @@ import lock from '../package-lock.json' with {type:'json'};
 import {releaseMetadata} from '../src/lib/release.ts';
 
 test('release metadata uses package semantic version and local build fallback',()=>{
- assert.equal(manifest.version,'2.8.1');
+ assert.equal(manifest.version,'2.8.2');
  assert.equal(lock.version,manifest.version);
  assert.equal(lock.packages[''].version,manifest.version);
  assert.equal(releaseMetadata.version,manifest.version);
@@ -23,7 +23,7 @@ test('2.0 release note describes the approved user-visible capabilities',()=>{
 });
 
 test('the daylight release describes both layouts and preserves the dated startup release',()=>{
- const [,daylight,startup]=releaseMetadata.releases;
+ const [,,daylight,startup]=releaseMetadata.releases;
  assert.equal(daylight.date,'2026-12-15');
  assert.equal(daylight.version,'2.8.0');
  assert.equal(daylight.th.length,daylight.en.length);
@@ -37,7 +37,7 @@ test('the daylight release describes both layouts and preserves the dated startu
 });
 
 test('the filter patch describes keyboard access and retains the six-room release',()=>{
- const [,,startup,patch,office]=releaseMetadata.releases;
+ const [,,,startup,patch,office]=releaseMetadata.releases;
  assert.equal(startup.version,'2.7.2');
  assert.match(startup.th.join(' '),/ลายพื้น/);
  assert.match(startup.en.join(' '),/floor patterns/);
@@ -50,9 +50,18 @@ test('the filter patch describes keyboard access and retains the six-room releas
  for(const copy of [office.th,office.en])assert.match(copy.join(' '),/3D.*2D/);
 });
 
-test('the workspace release includes both languages and access modes',()=>{
+test('the focus patch describes the keyboard round trip in both languages',()=>{
  const note=releaseMetadata.releases[0];
  assert.equal(note.version,manifest.version);
+ assert.equal(releaseMetadata.releases.filter(row=>row.version===note.version).length,1);
+ assert.equal(note.th.length,note.en.length);
+ for(const copy of [note.th,note.en])assert.match(copy.join(' '),/3D.*2D.*Escape.*Enter/);
+});
+
+test('the Low quality release keeps its original date and both access modes',()=>{
+ const note=releaseMetadata.releases[1];
+ assert.equal(note.version,'2.8.1');
+ assert.equal(note.date,'2026-12-16');
  assert.equal(releaseMetadata.releases.filter(row=>row.version===note.version).length,1);
  assert.equal(note.th.length,note.en.length);
  assert.match(note.th.join(' '),/Low.*ตัวกรอง/);
