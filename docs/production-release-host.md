@@ -96,6 +96,20 @@ node --experimental-strip-types scripts/operate-production-release.ts verify <ab
 
 ถ้า process หยุดและทิ้ง lock ใช้ `inspect` เพื่ออ่าน release ID, operation และ digest ของ lock ให้ authority ที่มี `recover-lock` ลงนาม payload `smartkpi.production-host-lock-recovery.v1` พร้อม `operation: 'recover-lock'`, `project`, `releaseId`, `lockedOperation`, `lockSha256`, `approvalReference`, `startsAt` และ `expiresAt` หลังตรวจว่า PID บน host เดิมจบจริง เครื่องมือจะเก็บ lock เดิมไว้ใน archive และรักษา intent สำหรับ reconciliation
 
+### ปิด Stage intent หลังคืน Auto-assign
+
+ใช้เมื่อ Stage Fallback อยู่ที่ `READY_AWAITING_BINDING` และ assignment window เดิมอ่านยืนยัน `abort/RESTORED` แล้ว ขั้นนี้ต้องได้รับคำอนุมัติแยกจาก Stage และใช้ authority ที่อนุญาตเฉพาะ `retire-partial-stage` ภายใต้ lease ที่มีผล Host ต้อง pin public key ของ authority นี้ใน `authorities` และ public key ของผู้ลงนาม Stage เดิมใน `stageHistoryAuthorities`
+
+เตรียม signed payload `smartkpi.production-stage-retirement.v1` ให้ผูกกับ project, pair, incumbent, epoch, exact immutable Fallback, SHA-256 ของ Stage journal และ window archive, permit เดิมทั้ง Stage และ abort และหลักฐานฐานข้อมูลแบบอ่านอย่างเดียวอายุไม่เกินห้านาที ใช้ schema `smartkpi.production-stage-retirement-witness.v1` สำหรับ witness ของ incumbent ที่ยังเปิดเขียน
+
+```text
+node --experimental-strip-types scripts/operate-production-release.ts retire-partial-stage <signed-retirement-envelope>
+```
+
+ตัวควบคุมถือ host lock ขณะตรวจ Auto-assign เปิดอยู่, canonical และ health ของ incumbent ถูกต้อง, Fallback เดิมยังมี protection และไม่มี deployment intent หรือ native cutover ขั้นถัดไปในรอบเดิม จากนั้นเขียน `STAGE_RETIRED_UNBOUND` เป็น receipt แยกที่ตรวจย้อนกลับถึงหลักฐานเดิมได้ Release ID ใหม่จึงผ่านตัวตรวจ intent ของรอบก่อนเมื่อ receipt ยังตรงกับหลักฐานที่ลงนาม การกู้คืนแบบนี้คงเงื่อนไข runtime binding และการอนุมัติ Stage/Promote ของรอบใหม่
+
+ให้เก็บหลักฐานต้นฉบับและ pin public key สำหรับตรวจ receipt ไว้ในโปรไฟล์ที่ใช้ Stage รอบถัดไป สำหรับผู้ลงนามเดิม ให้คง scope `assignment-window` ใน `stageHistoryAuthorities` เฉพาะเมื่อ key เดิมได้รับสิทธิ์นั้นจริง Window archive รุ่นเดิมยืนยันผลคืนค่า ส่วน signed abort permit ที่ตรวจแยกยืนยันสิทธิ์ของรอบและ lease ที่ตรงกัน
+
 ```text
 node --experimental-strip-types scripts/recover-production-host-lock.ts inspect
 node --experimental-strip-types scripts/recover-production-host-lock.ts archive <absolute-recovery-envelope>
