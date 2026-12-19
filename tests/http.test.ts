@@ -22,6 +22,28 @@ async function harness(mode:'demo'|'google'='demo',closedWork=false,kpiStore?:Kp
  };
  return {repo,cfg,client,setIdentity:(i:Identity)=>{verifyIdentity=i;},close:()=>new Promise<void>(resolve=>{server.closeAllConnections();server.close(()=>resolve());})};
 }
+test('private issue endpoints require authentication, CSRF and current access',async()=>{
+ const h=await harness();
+ try{
+  const c=h.client();
+  for(const url of ['/api/issues','/api/changelog','/api/issues/files','/api/issues/upload-worker.js','/api/private-recovery-key'])assert.equal((await c.request(url)).status,401);
+  await c.login('alice');
+  assert.equal((await c.request('/api/issues/upload-worker.js')).status,403);
+  assert.equal((await c.request('/api/issues/upload-worker.js','GET',undefined,{'Sec-Fetch-Dest':'worker','Sec-Fetch-Site':'same-origin'})).status,503);
+  const body={requestId:'private_report',command:{type:'issue.create',issueType:'BUG',severity:'MODERATE',title:'Confidential issue',description:'Only available in issue view',confidential:true}};
+  assert.equal((await c.request('/api/commands','POST',body,{'X-CSRF-Token':''})).status,403);
+  const created=await c.request('/api/commands','POST',body);
+  assert.equal(created.status,200);
+  assert.equal(created.data.result.id,'ISS-000001');
+  assert.deepEqual((await c.request('/api/commands','POST',body)).data,created.data);
+  const visible=await c.request('/api/issues');
+  assert.equal(visible.data.issues.length,1);
+  assert.equal(visible.headers.get('cache-control'),'no-store');
+  assert.equal(visible.data.fileStorage.enabled,false);
+  assert.doesNotMatch(JSON.stringify((await c.request('/api/data')).data),/Confidential issue|ISS-000001/);
+  assert.equal((await c.request('/api/commands','POST',{requestId:'spoof',command:{type:'release.verified',version:'2.9.0'}})).status,400);
+ }finally{await h.close();}
+});
 test('API denies unauthenticated reads and never exposes private account bindings',async()=>{
  const h=await harness();try{
   const c=h.client();assert.equal((await c.request('/api/data')).status,401);
@@ -87,6 +109,12 @@ test('enforced KPI routes filter Team reads and reject non-admin mutation',async
   const visible={...base,id:201,name:'Visible KPI',team:'MASTER&ORDER ALLOCATION',team_id:'MASTER_ORDER_ALLOCATION'};
   const hidden={...base,id:202,name:'Hidden KPI',team:'DATA&REPORT',team_id:'DATA_REPORT'};
   const created=await pm.request('/api/kpi/commands','POST',{requestId:'enforced-kpi-create',command:{type:'save',rows:[visible,hidden],expected:{201:null,202:null}}});assert.equal(created.status,200);
+  const report=await pm.request('/api/commands','POST',{requestId:'link_kpis',command:{type:'issue.create',teamId:'MASTER_ORDER_ALLOCATION',title:'KPI links',description:'Can remove a visible link',severity:'MAJOR',issueType:'BUG',kpiIds:[201,202]}});
+  assert.equal(report.status,200);
+  const {id,version}=report.data.result;
+  const unlink=await pm.request('/api/commands','POST',{requestId:'remove_kpis',command:{type:'issue.relate',id,version,kpiIds:[]}});
+  assert.equal(unlink.status,200);
+  assert.deepEqual((await pm.request('/api/issues')).data.issues[0].relations.kpiIds,[]);
   const rows=await alice.request('/api/kpi/records');assert.equal(rows.status,200);assert.deepEqual(rows.data.map((row:{id:number})=>row.id),[201]);
   const teams=await alice.request('/api/kpi/teams');assert.deepEqual(teams.data.map((team:{team_id:string})=>team.team_id),['MASTER_ORDER_ALLOCATION']);
   const denied=await alice.request('/api/kpi/commands','POST',{requestId:'enforced-kpi-denied',command:{type:'save',rows:[{...visible,actual:75}],expected:{201:created.data[0].revision}}});assert.equal(denied.status,403);

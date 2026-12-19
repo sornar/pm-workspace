@@ -24,7 +24,7 @@ export type Journal={
  releaseId:string;operation:Operation;permitSha256:string;project:string;pair:Record<Slot,string>;predecessor:Immutable;requestedAt:string;
  status:'REQUESTED'|'READY_AWAITING_BINDING'|'STAGED_AND_BOUND'|'ROUTED_UNHEALTHY'|'ROUTE_VERIFIED'|'PRODUCTION_VERIFIED'|'ROLLBACK_VERIFIED';nonce?:string;deployment?:string;
  archiveSha256?:string;inputSha256?:string;verifiedAt?:string;expiresAt?:string;databaseEpoch?:number;packaging?:Pick<Packaging,'run'|'artifactId'>;
- leaseReference?:string;leaseExpiresAt?:string;probeAttemptedAt?:string;
+ releaseCenterSha256?:string;leaseReference?:string;leaseExpiresAt?:string;probeAttemptedAt?:string;
 };
 
 const slots=['fallback','primary'] as const;
@@ -154,7 +154,7 @@ export function validateOpenedDatabaseWitness(plan:Permit,input:unknown,bound:Pa
  return row.epoch;
 }
 
-export function checkedRuntime(plan:Permit,env:Readonly<Record<string,string|undefined>>){
+export function checkedRuntime(plan:Pick<Permit,'provider'>&{artifact?:Pick<Artifact,'writers'>},env:Readonly<Record<string,string|undefined>>){
  const staged=plan.artifact;
  need(staged,'PRODUCTION_HOST_STAGE_ARTIFACT_MISSING');
  const passwords=new Set<string>(),logins=new Set<string>();

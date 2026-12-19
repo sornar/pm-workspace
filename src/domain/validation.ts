@@ -1,3 +1,6 @@
+import {parseUpload} from './upload-command.ts';
+import {validateIssueCommand} from './issue-validation.ts';
+import {validateReleaseCenterCommand} from './release-validation.ts';
 import {parseAutomationCommand} from './automation.ts';
 import {DESCRIPTION_MAX_LENGTH} from './limits.ts';
 import {parsePlanningCommand} from './planning-validation.ts';
@@ -70,6 +73,9 @@ export function parseEnvelope(value: unknown): Envelope {
  const e=record(value);keys(e,['requestId','command'],['requestId','command']);
  const requestId=identifier(e.requestId),c=record(e.command);const type=text(c.type,'คำสั่ง',40);let command: Command;
  const base=()=>({id:identifier(c.id),version:version(c.version)});
+ if(type.startsWith('file.'))return {requestId,command:parseUpload(c)};
+ if(type.startsWith('issue.'))return {requestId,command:validateIssueCommand(c)};
+ if(type.startsWith('release.'))return {requestId,command:validateReleaseCenterCommand(c)};
  if(type==='SAVE_WORK_CALENDAR')return {requestId,command:parseCalendarCommand(c)};
  const automation=parseAutomationCommand(c);if(automation)return {requestId,command:automation};
  const planning=parsePlanningCommand(c);if(planning)return {requestId,command:planning};

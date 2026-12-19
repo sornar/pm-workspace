@@ -1,3 +1,4 @@
+import {readIssueGate} from '../server/release-issue-gate.ts';
 import {assertActiveWindow} from '../server/production-window.ts';
 import {spawnSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
@@ -307,6 +308,15 @@ export function readBound(directory:string,plan:RouteScope,slot:Slot):Binding|un
  return binding;
 }
 
+export async function dispatchIssueGate(directory:string,candidate:string,plan:RouteScope,stage?:Permit['artifact'],first=false){
+ const version=(json(join(candidate,'package.json')) as {version:string}).version;
+ const previous=first?[]:[stageJournal(directory,plan,'fallback')?.releaseCenterSha256];
+ if(!stage)previous.push(stageJournal(directory,plan,'primary')?.releaseCenterSha256);
+ const writers=stage?.writers??readBound(directory,plan,'primary')?.writers;
+ need(writers,'PRODUCTION_HOST_RELEASE_WRITER_BINDING_REQUIRED');
+ return readIssueGate(plan,version,previous,writers);
+}
+
 function checkEarlierIntents(directory:string,plan:Permit){
  const files=readdirSync(directory).filter(name=>/^[a-f0-9]{8,32}-(stage-primary|stage-fallback|promote|rollback)\.json$/.test(name));
  const journals=files.map(name=>json(join(directory,name)) as Journal);
@@ -546,11 +556,15 @@ async function main(args:string[]){
    verifyExistingStage(cli,host,plan,'fallback',bound.fallback,plan.staged?.fallback.deployment);
    if(!artifact)verifyExistingStage(cli,host,plan,'primary',bound.primary,plan.staged?.primary.deployment);
   }
+  const releaseCenterSha256=plan.operation==='rollback'?undefined:
+   await dispatchIssueGate(directory,candidate,plan,plan.artifact,plan.operation==='stage-fallback');
+  assertActiveWindow(directory,plan);
+  need(validateDatabaseWitness(plan,witness,bound)===databaseEpoch,'PRODUCTION_HOST_EPOCH_CHANGED');
   const now=Date.now();
   need(now<Date.parse(plan.lease.expiresAt),'PRODUCTION_HOST_LEASE_EXPIRED_BEFORE_EXECUTION');
   const nonce=artifact?randomBytes(32).toString('hex'):undefined;
   const expiresAt=artifact?new Date(Math.min(Date.parse(plan.lease.expiresAt),now+90*60_000)).toISOString():undefined;
-  const entry:StagingJournal={releaseId:plan.releaseId,operation:plan.operation,permitSha256,project:host.provider.project,pair:plan.pair,
+  const entry:StagingJournal={releaseId:plan.releaseId,operation:plan.operation,permitSha256,releaseCenterSha256,project:host.provider.project,pair:plan.pair,
    predecessor:plan.predecessor,requestedAt:new Date(now).toISOString(),status:'REQUESTED',nonce,expiresAt,databaseEpoch,
    leaseReference:plan.lease.reference,leaseExpiresAt:plan.lease.expiresAt,
    archiveSha256:plan.artifact?.archiveSha256,inputSha256:artifact?.inputSha256,

@@ -18,7 +18,7 @@ import {emptyFteState} from '../../src/domain/fte-model.ts';
 import {fixture,member,NOW} from '../fixtures.ts';
 
 const scope='wr1-browser',port=3105,origin='http://127.0.0.1:'+port;
-const connectorEnv=/^(NEXT_PUBLIC_)?(SUPABASE|GOOGLE_|SESSION_SECRET$|DATABASE_URL$|PM_DATABASE_URL$|CRON_SECRET$|INTEGRATION_ENCRYPTION_KEY$|WORKSPACE_SCOPE_ID$|APP_)/;
+const connectorEnv=/^(NEXT_PUBLIC_)?(ISSUE_STORAGE_|SUPABASE|GOOGLE_|SESSION_SECRET$|DATABASE_URL$|PM_DATABASE_URL$|CRON_SECRET$|INTEGRATION_ENCRYPTION_KEY$|WORKSPACE_SCOPE_ID$|APP_)/;
 const assertEnvironmentIsolated=()=>{if(Object.keys(process.env).some(key=>connectorEnv.test(key)))throw Error('Connector/session env appeared inside the isolated test process.');};
 export async function postgresBrowserHarness(options:{kpiPeriods?:boolean;allowKpiPeriodWrites?:boolean;recurringBau?:boolean;allowBauWrites?:boolean;beforeTaskRead?:(url:URL)=>Promise<void>|undefined}={}){
  // Keep production connector/session variables out of this fixture process.

@@ -1,0 +1,6 @@
+.issue-drop,.issue-file-list{display:grid;gap:.5rem;min-width:0}
+.issue-drop{padding:.8rem;border:1px dashed currentColor;border-radius:10px;justify-items:start}
+.issue-drop small{font-size:.8rem;line-height:1.55}
+.issue-file-row{display:flex;align-items:center;gap:.5rem;text-align:left;overflow-wrap:anywhere;min-width:0;max-width:100%}
+.issue-file-row svg{flex:none}
+.issue-drop:focus-within{outline:2px solid var(--primary,#087360);outline-offset:2px}

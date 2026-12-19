@@ -1,0 +1,57 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture,NOW} from './fixtures.ts';
+import {applyCommand} from '../src/domain/engine.ts';
+import {issueView} from '../src/domain/issues.ts';
+import {availableCapacity,fileCapacity,prepareUpload,fileAccess,uploadWorker,issueStorage,type IssueStorage} from '../server/issue-storage.ts';
+import {parseUpload,ISSUE_FILE_LIMIT} from '../src/domain/upload-command.ts';
+
+test('uploads are disabled without budget and the same file cannot exceed a reservation or cross actor scope',async()=>{
+ const report=applyCommand(fixture(),'alice',{requestId:'new_issue',command:{type:'issue.create',issueType:'BUG',title:'Upload example',description:'Private',confidential:true,severity:'MINOR'}},NOW);
+ const s=report.state,id=report.result.id,alice=s.members[1],bob=s.members[2];
+ const bytes=Buffer.from('%PDF-1.7\nsample\n%%EOF');
+ const file=parseUpload({type:'file.reserve',issueId:id,name:'sample.pdf',mime:'application/pdf',bytes:bytes.length});
+ assert.throws(()=>parseUpload({...file,name:'file.svg'}));
+ assert.throws(()=>parseUpload({...file,bytes:ISSUE_FILE_LIMIT+1}));
+ assert.throws(()=>parseUpload({...file,objectKey:'injected'}));
+ assert.deepEqual(fileCapacity(undefined,s,false),{enabled:false});
+ await assert.rejects(prepareUpload(undefined,s,alice,file));
+ let valid=false;
+ const storage:IssueStorage={origin:'https://fixture.supabase.co',budget:ISSUE_FILE_LIMIT,check:async()=>true,upload:async()=>'signed-put',download:async()=>'signed-get',read:async()=>valid?bytes:Buffer.alloc(bytes.length)};
+  assert.deepEqual(await availableCapacity({...storage,check:async()=>false},s,true),{enabled:false});
+  assert.deepEqual(await availableCapacity({...storage,check:async()=>{throw Error();}},s,false),{enabled:false});
+  assert.deepEqual(await availableCapacity(storage,s,false),{enabled:true});
+ await assert.rejects(prepareUpload(storage,s,bob,file));
+ const reserve=await prepareUpload(storage,s,alice,file);
+ const {id:reservationId}=reserve(s,NOW);
+ assert.equal(fileCapacity(storage,s,true).remainingBytes,0);
+ const authorize={op:'upload',reservationId};
+ assert.equal((await fileAccess(storage,s,alice,authorize,Date.parse(NOW))).url,'signed-put');
+ await assert.rejects(fileAccess(storage,s,alice,authorize,Date.parse(NOW)+900000));
+ await assert.rejects(fileAccess(storage,s,bob,authorize,Date.parse(NOW)));
+ const command=parseUpload({type:'file.complete',reservationId});
+ await assert.rejects(prepareUpload(storage,s,alice,command,Date.parse(NOW)));
+ valid=true;
+ const finish=await prepareUpload(storage,s,alice,command,Date.parse(NOW));
+ finish(s,NOW);
+ assert.throws(()=>finish(s,NOW));
+ await assert.rejects(fileAccess(storage,s,alice,authorize,Date.parse(NOW)));
+ const view=issueView(s,alice,NOW);
+ assert.doesNotMatch(JSON.stringify(view),/objectKey|signed-put/);
+ const access={op:'download',issueId:id,fileId:view.issues[0].attachments[0].id};
+ await assert.rejects(fileAccess(storage,s,bob,access));
+ assert.equal((await fileAccess(storage,s,alice,access)).url,'signed-get');
+});
+
+test('runtime upload policy has one private origin without relaxing the build or exposing credentials',()=>{
+ const env={ISSUE_STORAGE_URL:'https://fixture.supabase.co',ISSUE_STORAGE_TOKEN:'synthetic-only',ISSUE_STORAGE_BUDGET_BYTES:String(ISSUE_FILE_LIMIT)};
+ assert.equal(issueStorage({...env,ISSUE_STORAGE_URL:'https://fixture.supabase.co.invalid'}),undefined);
+ assert.equal(issueStorage({...env,ISSUE_STORAGE_TOKEN:''}),undefined);
+ assert.equal(issueStorage({...env,ISSUE_STORAGE_BUDGET_BYTES:'900000000'}),undefined);
+ assert.throws(()=>uploadWorker(undefined));
+ const settings=issueStorage(env);
+ assert.ok(settings);
+ const {script,policy}=uploadWorker(settings);
+ assert.equal(policy,"default-src 'none'; connect-src https://fixture.supabase.co/storage/v1/object/upload/sign/issue-files/; base-uri 'none'; frame-ancestors 'none'");
+ assert.ok(!script.includes(env.ISSUE_STORAGE_TOKEN)&&!policy.includes(env.ISSUE_STORAGE_TOKEN));
+});

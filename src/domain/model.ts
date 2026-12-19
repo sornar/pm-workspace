@@ -1,3 +1,7 @@
+import type {UploadCommand} from './upload-command.ts';
+import type {PrivateKind} from './private-records.ts';
+import type {IssueCommand} from './issue-model.ts';
+import type {ReleaseCenterCommand} from './release-center.ts';
 import type {AccessCutoverMode,AccessState,TeamRole} from './access.ts';
 import type {AutomationState,AutomationCommand} from './automation-model.ts';
 import type {OutcomeLink,OutcomeCommand} from './outcomes.ts';
@@ -37,7 +41,7 @@ export interface TaskUpdate { id: string; taskId: string; authorId: string; kind
 export interface CommandResult { id: string; version: number; }
 export interface Activity { id: string; actorId: string; action: string; entityId: string; detail: string; createdAt: string; requestId: string; requestHash: string; result: CommandResult; changes: Record<string, unknown>; }
 export type PublicActivity = Pick<Activity, 'id' | 'actorId' | 'action' | 'entityId' | 'detail' | 'createdAt'>;
-export interface CurrentRecord {id:string;kind:'workstream'|'hierarchy'|'governance'|'registration'|'login'|'planning'|'schedule'|'preferences';entityId:string;body:Record<string,unknown>;}
+export interface CurrentRecord {id:string;kind:PrivateKind|'workstream'|'hierarchy'|'governance'|'registration'|'login'|'planning'|'schedule'|'preferences';entityId:string;body:Record<string,unknown>;}
 export interface State { access?:AccessState; automation?:AutomationState; provisioning?:ProvisioningState; outcomeLinks?:OutcomeLink[]; current?:CurrentRecord[]; members: Member[]; projects: Project[]; tasks: Task[]; links: TaskLink[]; updates: TaskUpdate[]; activity: Activity[]; fte:FteState; }
 export interface WorkspaceAccessMembership {id:string;memberId:string;teamId:string;role:TeamRole;active:boolean;version:number;source:'MANUAL'|'SCIM'|'GOOGLE_GROUP';}
 export interface WorkspaceProjectTeamScope {id:string;projectId:string;teamId:string;version:number;}
@@ -49,7 +53,7 @@ export interface WorkspaceAccessView {
 export interface WorkspaceData { access?:WorkspaceAccessView; planning?:PlanningData; taskSchedules?:Record<string,TaskScheduleView>; calendar?:CalendarData; calendarOverrideCount?:number; capacity?:{warnings:string[];materialized:boolean;auditWindow:number}; governance:GovernanceRecord[]; teams:TeamDefinition[]; workstreams:WorkstreamDefinition[]; members: PublicMember[]; projects: Project[]; tasks: Task[]; links: TaskLink[]; updates: TaskUpdate[]; activity: PublicActivity[]; }
 export interface TaskFields { title: string; description?: string; workstream: Workstream; projectId?: string; ownerId?: string; priority?: Priority; plannedStartDate?:string; dueDate?: string; requiresReview?: boolean; workType:WorkType; estimatedHours:number|null; }
 export interface ProjectFields { title: string; description?: string; ownerId: string; startDate?: string; dueDate?: string; }
-export type Command = AutomationCommand | OutcomeCommand | GovernanceCommand | FteCommand | PlanningCommand | TaskScheduleCommand | SaveWorkCalendarCommand | ProvisioningCommand
+export type Command = UploadCommand | IssueCommand | ReleaseCenterCommand | AutomationCommand | OutcomeCommand | GovernanceCommand | FteCommand | PlanningCommand | TaskScheduleCommand | SaveWorkCalendarCommand | ProvisioningCommand
   | { type: 'CREATE_TASK'; fields: TaskFields }
   | { type: 'CREATE_SUBTASK'; parentId:string; parentVersion:number; fields:TaskFields }
   | { type: 'UPDATE_TASK'; id: string; version: number; patch: Partial<TaskFields> }
