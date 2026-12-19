@@ -9,7 +9,8 @@ test('sidebar preserves link positions and DOM across expansion and navigation, 
  await page.getByRole('textbox',{name:'ค้นหางาน',exact:true}).click();await expect(sidebar).toHaveCSS('width','60px');
  const rail=await sidebar.boundingBox();const icon=await link.locator('svg').boundingBox();expect(icon!.x).toBeGreaterThanOrEqual(rail!.x);expect(icon!.x+icon!.width).toBeLessThanOrEqual(rail!.x+rail!.width);expect(await sidebar.evaluate(el=>el.scrollLeft)).toBe(0);
  for(let i=0;i<3;i++){await sidebar.hover();await expect(sidebar).toHaveCSS('width','300px');await page.mouse.move(800,250);await expect(sidebar).toHaveCSS('width','60px');expect((await link.boundingBox())!.y).toBe(collapsed!.y);}
- const icons=await sidebar.locator('nav a > svg').evaluateAll(nodes=>nodes.map(n=>n.innerHTML));expect(new Set(icons).size).toBe(11);
+ for(const path of ['/issues','/changelog'])await expect(sidebar.locator(`nav a[href="${path}"]`)).toHaveCount(1);
+ const icons=await sidebar.locator('nav a > svg').evaluateAll(nodes=>nodes.map(n=>n.innerHTML));expect(icons).toHaveLength(15);expect(new Set(icons).size).toBe(13);
  await page.emulateMedia({reducedMotion:'reduce'});await expect(sidebar).toHaveCSS('transition-duration','0s');
 });
 test('authenticated shell survives pending and failed route reads and retries without losing navigation',async({page},testInfo)=>{

@@ -1,9 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseEnvelope} from '../src/domain/validation.ts';
+import {parseEnvelope,text} from '../src/domain/validation.ts';
 import {validateState} from '../src/domain/state-validation.ts';
 import {fixture,envelope,NOW} from './fixtures.ts';
 import type {Command} from '../src/domain/model.ts';
+
+test('text accepts embedded tab, LF and CR and rejects other C0 controls',()=>{
+ for(let code=0;code<32;code++){
+  const input='ก'+String.fromCharCode(code)+'ข';
+  if([9,10,13].includes(code))assert.equal(text(input,'description'),input);
+  else assert.throws(()=>text(input,'description'),{code:'VALIDATION'},'control '+code);
+ }
+ assert.equal(text('  ก ข😀  ','description'),'ก ข😀');
+});
 
 for(const length of [4000,4001,6000]){
  test(`task and project command descriptions enforce the 4000 limit (${length})`,()=>{

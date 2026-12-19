@@ -2,7 +2,7 @@ import {randomBytes} from 'node:crypto';
 import {existsSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {external,hostConfig,json,releaseVerdict,snapshotProductionRoute,withProductionHostLock} from './operate-production-release.ts';
+import {dispatchIssueGate,external,hostConfig,json,releaseVerdict,snapshotProductionRoute,withProductionHostLock} from './operate-production-release.ts';
 import {need,sha256,type Binding,type Slot} from '../server/production-host.ts';
 import {expectedNativeCanonical,nativeSlot,readNativePermit,requireNativeReopenRoute,type NativePermit,type NativeWitness} from '../server/production-native.ts';
 import {prepareEditorHandoff,verifyEditorReadback,type EditorHandoff} from '../server/production-native-editor.ts';
@@ -100,6 +100,7 @@ async function run([mode,permitPath,...extra]:string[]){
   releaseVerdict(plan,host,candidate,'preflight');
   const route=await snapshotProductionRoute(host,plan,expectedNativeCanonical(plan),plan.staged,plan.operation==='native-close-fallback');
   verifyStageBindings(plan,route.bindings);
+  if(plan.operation==='native-close-primary')await dispatchIssueGate(directory,candidate,plan);
   if(plan.operation.startsWith('native-reopen-'))verifyApprovedRoute(directory,plan,route);
   assertActiveWindow(directory,plan);
   const packet=prepareEditorHandoff(authorization,envelope.keyId,randomBytes(32).toString('hex'));

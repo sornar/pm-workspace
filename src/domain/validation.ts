@@ -1,3 +1,6 @@
+import {parseUpload} from './upload-command.ts';
+import {validateIssueCommand} from './issue-validation.ts';
+import {validateReleaseCenterCommand} from './release-validation.ts';
 import {parseAutomationCommand} from './automation.ts';
 import {DESCRIPTION_MAX_LENGTH} from './limits.ts';
 import {parsePlanningCommand} from './planning-validation.ts';
@@ -18,10 +21,18 @@ export function record(value: unknown): Record<string,unknown> {
 function keys(value: Record<string,unknown>, allowed: string[], required: string[] = []) {
   if(Object.keys(value).some(k=>!allowed.includes(k)) || required.some(k=>!Object.hasOwn(value,k))) fail('VALIDATION','มีข้อมูลที่ไม่รองรับหรือข้อมูลจำเป็นไม่ครบ');
 }
+// Tabs and line breaks are the only C0 controls allowed inside text.
+function hasInvalidControl(value:string):boolean {
+  for(let i=0;i<value.length;i++){
+    const code=value.charCodeAt(i);
+    if(code<32 && code!==9 && code!==10 && code!==13)return true;
+  }
+  return false;
+}
 export function text(value: unknown, label: string, max = 180, empty = false): string {
   if(typeof value !== 'string') fail('VALIDATION',`กรุณาระบุ${label}`);
   const v=value.trim();
-  if((!v && !empty) || v.length>max || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(v)) fail('VALIDATION',`${label}ไม่ถูกต้องหรือยาวเกิน ${max} ตัวอักษร`);
+  if((!v && !empty) || v.length>max || hasInvalidControl(v)) fail('VALIDATION',`${label}ไม่ถูกต้องหรือยาวเกิน ${max} ตัวอักษร`);
   return v;
 }
 export function identifier(value: unknown): string { const v=text(value,'รหัส',128);if(!/^[A-Za-z0-9_-]+$/.test(v))fail('VALIDATION','รหัสไม่ถูกต้อง');return v; }
@@ -70,6 +81,9 @@ export function parseEnvelope(value: unknown): Envelope {
  const e=record(value);keys(e,['requestId','command'],['requestId','command']);
  const requestId=identifier(e.requestId),c=record(e.command);const type=text(c.type,'คำสั่ง',40);let command: Command;
  const base=()=>({id:identifier(c.id),version:version(c.version)});
+ if(type.startsWith('file.'))return {requestId,command:parseUpload(c)};
+ if(type.startsWith('issue.'))return {requestId,command:validateIssueCommand(c)};
+ if(type.startsWith('release.'))return {requestId,command:validateReleaseCenterCommand(c)};
  if(type==='SAVE_WORK_CALENDAR')return {requestId,command:parseCalendarCommand(c)};
  const automation=parseAutomationCommand(c);if(automation)return {requestId,command:automation};
  const planning=parsePlanningCommand(c);if(planning)return {requestId,command:planning};

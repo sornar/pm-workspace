@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createReadiness,type ProbeClient} from '../server/readiness.ts';
 import {safeErrorCode,requestRoute} from '../server/observability.ts';
+import {PRIVATE_DOCUMENTS} from '../src/domain/private-records.ts';
 function client(options:{missing?:string;hang?:boolean;gate?:boolean;fail?:boolean}={}) {
  const queries:string[]=[];let closed=0;
  const value:ProbeClient={connect:async()=>{if(options.fail)throw Error('password secret');},query:async(sql)=>{queries.push(sql);if(options.hang)return new Promise(()=>{});if(options.missing==='fte'&&sql.includes('pm_fte_actual_entries'))throw Object.assign(Error('missing FTE schema'),{code:'42P01'});if(options.missing==='preferences'&&sql.includes('pm_user_preferences'))throw Object.assign(Error('missing preferences schema'),{code:'42P01'});if(options.missing==='automation'&&sql.includes('pm_automation_rules'))throw Object.assign(Error('missing automation schema'),{code:'42P01'});if(options.missing==='automationTeamScope'&&sql.includes('pm_automation_rules')&&sql.includes('team_id'))throw Object.assign(Error('missing automation Team scope'),{code:'42703'});if(options.missing==='access'&&sql.includes('pm_workspace_roles'))throw Object.assign(Error('missing access schema'),{code:'42P01'});if(options.missing?.startsWith('pm_workspace.')&&sql.includes(options.missing))throw Object.assign(Error('missing private schema'),{code:'42P01'});return {rows:sql.includes('pg_trigger')?(options.missing==='trigger'?[]:[{ready:1}]):sql.includes('pm_storage')?(options.missing==='marker'?[]:[{ready:1}]):sql.includes("id='writes'")?(options.missing==='gate'?[]:[{body:{readOnly:options.gate??false}}]):[]};},end:async()=>{closed++;}};
@@ -12,6 +13,25 @@ test('readiness checks both stores without loading state; maintenance is ready',
  const check=createReadiness({mode:'google',controlUrl:'pm',kpiUrl:'kpi',workspaceScopeId:'existing'},url=>url==='pm'?pm.value:kpi.value);
  assert.equal(await check('correlation',entry=>logs.push(entry)),true);assert.equal(pm.closed,1);assert.equal(kpi.closed,1);
  assert.ok(pm.queries.some(q=>q.includes('pm_storage')));assert.ok(pm.queries.some(q=>q.includes('pm_fte_actual_entries')));assert.ok(kpi.queries.some(q=>q.includes('public.kpis')));assert.ok(pm.queries.every(q=>!q.includes('jsonb_agg')));assert.equal(logs.length,2);
+});
+test('readiness bounds round trips without skipping any private Issue table',async()=>{
+ const pm=client(),kpi=client();
+ const cfg={mode:'google' as const,controlUrl:'pm',kpiUrl:'kpi',workspaceScopeId:'existing'};
+ assert.equal(await createReadiness(cfg,url=>url==='pm'?pm.value:kpi.value)('ready',()=>{}),true);
+ for(const connection of [pm,kpi]){
+  assert.equal(connection.queries.length,3);
+  const batch=connection.queries.find(sql=>sql.includes(' union all '));
+  assert.ok(batch);
+  assert.ok(batch.split(' union all ').every(sql=>sql.endsWith('limit 0) as probe')));
+ }
+ for(const table of Object.values(PRIVATE_DOCUMENTS)){
+  const path='pm_workspace.pm_'+table+' limit 0';
+  assert.ok(pm.queries.some(sql=>sql.includes(path)),table);
+  assert.ok(!kpi.queries.some(sql=>sql.includes(path)),table);
+  const denied=client({missing:'pm_workspace.pm_'+table});
+  const check=createReadiness(cfg,url=>url==='pm'?denied.value:client().value);
+  assert.equal(await check('no-table',()=>{}),false,table);
+ }
 });
 test('missing marker, missing gate, either dependency failure are unready',async()=>{
  for(const options of [{missing:'marker'},{missing:'trigger'},{missing:'gate'},{fail:true}]){

@@ -1,3 +1,4 @@
+import {isPrivateKind} from './private-records.ts';
 import {validateAutomationState} from './automation.ts';
 import {validateProvisioningState} from './provisioning.ts';
 import {validateOutcomeLinks} from './outcomes.ts';
@@ -58,7 +59,8 @@ export function validateState(value:unknown):asserts value is State {
  }
  for(const p of s.projects){text(p.title,180,'project.title');text(p.description,DESCRIPTION_MAX_LENGTH,'project.description',true);refs(p.ownerId,members,'project.owner');integer(p.version,'project.version');if(typeof p.archived!=='boolean'||!validDate(p.startDate,true)||!validDate(p.dueDate,true)||p.startDate&&p.dueDate&&p.startDate>p.dueDate||!validTimestamp(p.createdAt)||!validTimestamp(p.updatedAt))bad('project dates');}
  for(const r of s.current??[]){
-  if(!['workstream','hierarchy','governance','registration','login','planning','schedule','preferences'].includes(r.kind)||r.id!==r.kind+':'+r.entityId||!object(r.body))bad('current row');
+  if(isPrivateKind(r.kind)&&(!object(r.body?.document)||Object.keys(r.body).length!==1||!r.entityId||r.entityId.length>210))bad('private document');
+  if((!isPrivateKind(r.kind)&&!['workstream','hierarchy','governance','registration','login','planning','schedule','preferences'].includes(r.kind))||r.id!==r.kind+':'+r.entityId||!object(r.body))bad('current row');
   if(r.kind==='workstream'||r.kind==='governance'){if(r.body.id!==r.entityId)bad('current identity');integer(r.body.version,'current.version');}
   if(r.kind==='planning'){if(r.body.id!==r.entityId||!object(r.body.document))bad('planning document');}
   if(r.kind==='registration'){refs(r.entityId,members,'registration.member');if(!['pending','approved','rejected'].includes(String(r.body.status)))bad('registration status');const m=s.members.find(m=>m.id===r.entityId)!;if(['pending','rejected'].includes(String(r.body.status))&&(m.active||m.role!=='MEMBER'))bad('registration access');}

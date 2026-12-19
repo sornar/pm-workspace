@@ -7,6 +7,7 @@ import {Repository} from '../server/store.ts';
 import {PostgresWriteCutover,type KpiWriteIntent} from '../server/write-cutover.ts';
 import {materializeCurrent} from '../src/domain/current-state.ts';
 import {applyCommand,commandHash} from '../src/domain/engine.ts';
+import {receiptResult} from '../src/domain/private-records.ts';
 import {parseEnvelope} from '../src/domain/validation.ts';
 import {envelope,fixture} from './fixtures.ts';
 import {postgresFixture} from './support/postgres-fixture.ts';
@@ -219,8 +220,25 @@ test('Team cutover fences raw writes and preserves native rename cascades',{time
   assert.deepEqual(await nativeRows(db.admin,legacyUser),renamed);
   assert.equal((await db.admin.query('select count(*)::int as count from pm_cutover.team_rename_permit')).rows[0].count,0);
 
+  // A private receipt alone must complete its workspace admission before fallback.
+  const report=parseEnvelope(envelope({type:'issue.create',issueType:'BUG',severity:'MAJOR',confidential:true,
+   title:'Synthetic incident',description:'Synthetic report'}));
+  const reportIntent={lane:'workspace' as const,actorId:'alice',requestId:report.requestId,digest:commandHash(report.command)};
+  assert.equal(await current.control.reserve(reportIntent),'reserved');
+  const privateStore=(writer:typeof current)=>new PostgresStateStore('postgresql://fixture:fixture@fixture.supabase.co/postgres',scope,writer.workspace,writer.control);
+  const filed=await new Repository(privateStore(current)).transact(state=>applyCommand(state,'alice',report),reportIntent);
+  assert.equal(await current.control.isWorkspaceReceipt('alice',report.requestId,reportIntent.digest),true);
+  assert.equal(await current.control.reserve(reportIntent),'committed');
+
   // With no unresolved work a fresh enrolled fallback can execute a separately admitted reverse rename.
   await close();await open('synthetic-team-clean-fallback');
+  assert.equal(await clean.control.isWorkspaceReceipt('alice',report.requestId,reportIntent.digest),true);
+  const restored=privateStore(clean);
+  const replay=await restored.withWriter(()=>restored.receipt('alice',report.requestId));
+  assert.equal(replay?.requestHash,reportIntent.digest);
+  assert.deepEqual(receiptResult(replay!.result),filed);
+  assert.equal((await db.admin.query('select 1 from pm_workspace.pm_issue_records where scope=$1',[scope])).rowCount,1);
+  assert.equal((await db.admin.query('select 1 from pm_workspace.pm_event_requests where scope=$1 and request_id=$2',[scope,report.requestId])).rowCount,0);
   await assert.rejects(rename(current.team,forwardRequest,originalName,newName),held);
   assert.deepEqual(await rename(clean.team,forwardRequest,originalName,newName),forwardExpected);
   const reverseRequest='team-fixture-reverse',reverseExpected={teamId,oldName:newName,newName:originalName};

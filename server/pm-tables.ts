@@ -1,3 +1,4 @@
+import {PRIVATE_DOCUMENTS,type PrivateKind} from '../src/domain/private-records.ts';
 import type {State,CurrentRecord} from '../src/domain/model.ts';
 import {emptyFteState} from '../src/domain/fte-model.ts';
 
@@ -12,6 +13,7 @@ export interface TableDefinition {
 }
 const times={createdAt:'timestamptz',updatedAt:'timestamptz'};
 export const PM_TABLES:TableDefinition[]=[
+ ...Object.entries(PRIVATE_DOCUMENTS).map(([kind,table])=>({kind:kind as PrivateKind,table,fields:{id:'text',document:'jsonb'}})),
  {table:'members',key:'members',fields:{id:'text',name:'text',email:'text',googleSub:'text',role:'text',active:'boolean',version:'integer',createdAt:'timestamptz',defaultWeeklyCapacityHours:'numeric'},nullable:['defaultWeeklyCapacityHours']},
  {table:'workstreams',kind:'workstream',fields:{id:'text',teamId:'text',name:'text',description:'text',version:'integer',active:'boolean'},optional:['active']},
  {table:'projects',key:'projects',fields:{id:'text',title:'text',description:'text',ownerId:'text',startDate:'date',dueDate:'date',archived:'boolean',version:'integer',...times}},

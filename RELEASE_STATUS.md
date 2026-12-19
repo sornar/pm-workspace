@@ -1,5 +1,9 @@
 # SmartKPI Release Status
 
+## 19 ธันวาคม 2026 · 2.9.0 · TESTING
+
+[Issue Management & Release Center](docs/releases/2.9.0.md) อยู่ระหว่างทดสอบในเครื่อง เพิ่มการตรวจ Critical ก่อนปล่อยรุ่น และตรวจการกู้ประวัติเมื่อ rollback ระหว่างรอบันทึกผล ยังไม่มีหลักฐาน G1–G6 สำหรับ candidate บน GitHub หรืองานติดตั้งบน Production รุ่นที่ยืนยันล่าสุดคือ 2.8.2
+
 ## 17 ธันวาคม 2026 · 2.8.2 · PRODUCTION_VERIFIED
 
 [SmartKPI](https://smartkpi.vercel.app/) ให้บริการ [2.8.2](docs/releases/2.8.2.md) จาก [5afb584](https://github.com/sornar/pm-workspace/commit/5afb58430d6ac913a491db3b5505c5cbf39a163c) โดยมี [2.8.1](docs/releases/2.8.1.md) เป็นรุ่นสำรอง

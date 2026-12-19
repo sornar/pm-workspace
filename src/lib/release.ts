@@ -36,7 +36,14 @@ const platform:ReleaseNote={
 
 const current:ReleaseNote={
  version:manifest.version,
- date:process.env.NEXT_PUBLIC_RELEASED_AT||null,
+ date:null,
+ th:['บันทึกปัญหาและติดตามผู้รับผิดชอบกับเวลา SLA ใน Issue Log','เปิด Change Log เพื่อดูสิ่งที่เปลี่ยนไปในแต่ละรุ่นและปัญหาที่คุณมีสิทธิ์ดู'],
+ en:['Report problems and track owners and SLA deadlines in Issue Log.','Open Change Log to see each release and the linked issues you can access.'],
+};
+
+const officeFocus:ReleaseNote={
+ version:'2.8.2',
+ date:'2026-12-17',
  th:['ในสำนักงาน 3D เมื่อเปิดงานจากรายการ 2D แล้วกด Escape โฟกัสจะกลับไปยังงานเดิมหากยังอยู่ในรายการที่กรองไว้ กด Enter เพื่อเปิดอีกครั้งได้ทันที'],
  en:['In the 3D workspace, open a task from the 2D list and press Escape. Focus returns to the same row if it still matches your filters. Press Enter to reopen it.'],
 };
@@ -160,5 +167,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,officeGpu,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,officeFocus,officeGpu,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };

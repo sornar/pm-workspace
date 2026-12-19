@@ -2,7 +2,7 @@ import {Client,Pool} from 'pg';
 import {randomBytes} from 'node:crypto';
 import {readFile,readdir} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
-export interface PostgresFixtureOptions {beforeMigration?:(name:string,client:Client)=>Promise<void>;}
+export interface PostgresFixtureOptions {restrictedMigration?:string;beforeMigration?:(name:string,client:Client)=>Promise<void>;}
 /** Legacy KPI prerequisites are built below; Supabase auth bootstrap is not a vanilla-PG fixture. */
 export function fixtureMigrationNames(names:readonly string[]):string[]{
  return names.filter(name=>/^\d{14}_.+\.sql$/.test(name)&&name>='20260914093041_pm_workspace_control_store.sql'&&!name.includes('retire_legacy_smartkpi_write_access')).sort();
@@ -36,6 +36,7 @@ export async function postgresFixture(options:PostgresFixtureOptions={}){
    }
    await admin.query(`drop database ${database}`);
    await admin.query(`drop role if exists ${login}`);
+   if(options.restrictedMigration)await admin.query(`drop role if exists pm_migrator_${suffix}`);
   } finally {
    await admin.end();
   }
@@ -100,7 +101,16 @@ export async function postgresFixture(options:PostgresFixtureOptions={}){
    await options.beforeMigration?.(name,setup);
    let sql=await readFile(new URL('../../supabase/migrations/'+name,import.meta.url),'utf8');
    sql=sql.replace(/create role (pm_\w+) ([^;]+);/g,(_,role,options)=>`do $$ begin if not exists(select 1 from pg_roles where rolname='${role}') then create role ${role} ${options}; end if; end $$;`);
-   await setup.query(sql);
+   if(name===options.restrictedMigration){
+    // Reproduce the managed executor without superuser, bypassrls or inherited host ownership.
+    const role='pm_migrator_'+suffix;
+    await setup.query(`create role ${role} nologin nosuperuser noinherit nobypassrls;
+      grant create,usage on schema pm_workspace to ${role};
+      grant pm_cutover_owner to ${role} with inherit false, set true;
+      set session authorization ${role}`);
+    await setup.query(sql);
+    await setup.query('reset session authorization');
+   }else await setup.query(sql);
   }
   await setup.query(`create role ${login} login password '${password}' nosuperuser nocreatedb nocreaterole inherit nobypassrls; grant pm_kpi_server to ${login};`);
   await setup.query(`insert into public.teams(team_id,team_name,sort_order,is_active) values('DATA_REPORT','DATA&REPORT',10,true),('DEMAND_SUPPLY','DEMAND&SUPPLY',20,true),('MASTER_ORDER_ALLOCATION','MASTER&ORDER ALLOCATION',30,true),('INACTIVE','Inactive',40,false);insert into pm_workspace.pm_workstreams(scope,position,id,"teamId",name,description,version,active) values('test-scope',0,'MASTER_DATA','MASTER_ORDER_ALLOCATION','Master Data','',1,true),('test-scope',1,'ORDERING','MASTER_ORDER_ALLOCATION','Ordering','',1,true),('test-scope',2,'ALLOCATION','MASTER_ORDER_ALLOCATION','Allocation Management','',1,true);update pm_workspace.kpi_documents set body='{"readOnly":false}' where kind='system' and id='writes';`);

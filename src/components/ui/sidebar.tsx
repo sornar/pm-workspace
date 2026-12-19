@@ -4,7 +4,7 @@ import {useI18n} from '@/lib/i18n/provider';
 import {cn} from '@/lib/utils';import Link from 'next/link';
 import React,{useState,createContext,useContext,useEffect,useRef,useMemo} from 'react';
 import {AnimatePresence,motion,useReducedMotion} from 'framer-motion';import {Menu,X} from 'lucide-react';
-interface Links {label:string;href:string;icon:React.ReactNode;}
+interface Links {label:string;href:string;icon:React.ReactNode;badge?:string;}
 interface SidebarContextProps {open:boolean;setOpen:React.Dispatch<React.SetStateAction<boolean>>;animate:boolean;}
 const SidebarContext=createContext<SidebarContextProps|undefined>(undefined);
 export function useSidebar(){const context=useContext(SidebarContext);if(!context)throw new Error('useSidebar must be used within SidebarProvider');return context;}
@@ -58,6 +58,6 @@ export function SidebarLink({link,className,...props}:{link:Links;className?:str
   className={cn('flex items-center justify-start gap-2 group/sidebar py-2 sidebar-item',className)}
   {...props} onClick={e=>{props.onClick?.(e);if(window.matchMedia('(max-width: 767px)').matches)setOpen(false);}}>
   {link.icon}<span
-   className="sidebar-reveal sidebar-label">{link.label}</span>
+   className="sidebar-reveal sidebar-label">{link.label}</span>{link.badge&&<span className="sidebar-reveal count-pill" aria-hidden="true">{link.badge}</span>}
  </Link>;
 }
