@@ -107,7 +107,7 @@ export function releaseAnnouncement(state:State,actor:Member):Announcement|null{
 }
 
 function category(version:string):ReleaseCategory{
- if(['2.8.2','2.8.1','2.7.1','2.6.2'].includes(version))return 'FIX';
+ if(['2.9.1','2.8.2','2.8.1','2.7.1','2.6.2'].includes(version))return 'FIX';
  if(version==='2.0.1')return 'SECURITY';
  if(['2.8.0','2.7.2','2.6.1','2.6.0','2.4.1'].includes(version))return 'IMPROVEMENT';
  return 'FEATURE';

@@ -1,5 +1,10 @@
 # SmartKPI Changelog
 
+## 2.9.1 · Unreleased
+
+- โหมดเดินในสำนักงาน 3D จดจำตำแหน่งและทิศทางเมื่อย่อหรือขยายมุมมอง ปรับขนาดหน้าจอ หรือเปลี่ยนคุณภาพกราฟิก
+- In the 3D office, Walk mode keeps your position and viewing direction across changes in view size or graphics quality.
+
 ## 2.9.0 · 19 ธันวาคม 2026 · เผยแพร่แล้ว
 
 - ใช้ Issue Log แจ้งปัญหาของทีมและเรื่องลับ ติดตามผู้รับผิดชอบ สถานะและ SLA ตามเวลาทำการ สนทนา แนบไฟล์ส่วนตัว บันทึกสาเหตุ และติดตามคำขอฟีเจอร์

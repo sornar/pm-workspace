@@ -37,6 +37,13 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:null,
+ th:['ในโหมดเดินของสำนักงาน 3D เมื่อขยายหรือย่อมุมมอง ปรับขนาดหน้าจอ หรือปรับคุณภาพกราฟิก คุณจะอยู่ที่เดิมและหันไปทางเดิม'],
+ en:['In the 3D office, Walk mode keeps your position and viewing direction when you expand or shrink the view, resize the window or change graphics quality.'],
+};
+
+const issueCenter:ReleaseNote={
+ version:'2.9.0',
+ date:'2026-12-19',
  th:['บันทึกปัญหาและติดตามผู้รับผิดชอบกับเวลา SLA ใน Issue Log','เปิด Change Log เพื่อดูสิ่งที่เปลี่ยนไปในแต่ละรุ่นและปัญหาที่คุณมีสิทธิ์ดู'],
  en:['Report problems and track owners and SLA deadlines in Issue Log.','Open Change Log to see each release and the linked issues you can access.'],
 };
@@ -167,5 +174,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,officeFocus,officeGpu,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,issueCenter,officeFocus,officeGpu,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };

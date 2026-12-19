@@ -99,6 +99,18 @@ test('Office rooms reuse authorized reads, support direct navigation in 2D and r
  for(let i=0;i<7;i++)await button('Step back').click();
  await expect(zone('KPI')).toHaveAttribute('aria-pressed','true');
  await expect(panel.getByText('Visible KPI',{exact:true})).toBeVisible();
+ // Expanding and restoring the canvas must not move the walker back to the
+ // Team doorway while the active room still says KPI.
+ const oldHeight=await canvas.evaluate(el=>el.clientHeight);
+ await button('Expand').click();
+ await expect.poll(()=>canvas.evaluate(el=>el.clientHeight)).not.toBe(oldHeight);
+ await button('Compact').click();
+ await expect.poll(()=>canvas.evaluate(el=>el.clientHeight)).toBe(oldHeight);
+ for(let i=0;i<6;i++)await button('Step forward').click();
+ await expect(zone('KPI')).toHaveAttribute('aria-pressed','true');
+ await button('Step forward').click();
+ await expect(zone('Team')).toHaveAttribute('aria-pressed','true');
+ await expect(panel).not.toContainText('Visible KPI');
  await canvas.focus();await page.keyboard.down('ArrowLeft');await page.waitForTimeout(280);await page.keyboard.up('ArrowLeft');
  await button('Step forward').click();
  await button('Go to Weekly review').click();await expect(zone('Review')).toHaveAttribute('aria-pressed','true');
