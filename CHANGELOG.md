@@ -1,9 +1,11 @@
 # SmartKPI Changelog
 
-## 2.9.0 · Unreleased
+## 2.9.0 · 19 ธันวาคม 2026 · เผยแพร่แล้ว
 
-- Track team and confidential issues, discussions, business-time service targets and feature requests in Issue Log.
-- Review bilingual releases in Change Log. About retains the current version, build and a link to history.
+- ใช้ Issue Log แจ้งปัญหาของทีมและเรื่องลับ ติดตามผู้รับผิดชอบ สถานะและ SLA ตามเวลาทำการ สนทนา แนบไฟล์ส่วนตัว บันทึกสาเหตุ และติดตามคำขอฟีเจอร์
+- เปิด Change Log จากเมนูหลักเพื่อดูประวัติรุ่นภาษาไทยและอังกฤษ ส่วน About ยังแสดงรุ่น บิลด์ และลิงก์ประวัติ
+- Report team and confidential issues, follow work through resolution, review service targets and root causes, share private files and track feature requests.
+- Open Change Log from the main navigation to browse verified releases in Thai and English. About retains the version, build and history link.
 
 ## 2.8.2 · 17 ธันวาคม 2026 · เผยแพร่แล้ว
 
