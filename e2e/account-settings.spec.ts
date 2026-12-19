@@ -16,9 +16,9 @@ test('signup is visible and account timestamps, language preference and version 
  await expect(page.getByRole('heading',{name:'Workspace settings',exact:true})).toBeVisible();
  await expect(member).toContainText('Last login');
  const about=page.getByRole('region',{name:'About',exact:true});
- await expect(about).toContainText('Changelog');
+ await expect(about.getByRole('link',{name:'View Change Log'})).toHaveAttribute('href','/changelog');
  await expect(page.getByTestId('app-version')).toHaveText(manifest.version);
- await expect(about).toContainText('Production persistence on Supabase PostgreSQL');
+ await expect(about).not.toContainText('Production persistence on Supabase PostgreSQL');
  await expect(page.getByRole('heading',{name:'Data storage',exact:true}).locator('..')).toContainText('Local demo data');
  await page.reload();await expect(page.getByRole('heading',{name:'Workspace settings',exact:true})).toBeVisible();
  await expect(page.locator('html')).toHaveAttribute('lang','en');

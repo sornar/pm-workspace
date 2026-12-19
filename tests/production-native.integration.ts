@@ -4,6 +4,7 @@ import {mkdtempSync,readFileSync,rmSync,rmdirSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
+import {PostgresWriteCutover} from '../server/write-cutover.ts';
 import {Client} from 'pg';
 import {captureNativeEditorPacket} from '../scripts/operate-production-native.ts';
 import {applyNativeRelease,readNativePermit,reconcileNativeRelease,requireNativeReopenRoute,type NativeIntent,type NativePermit} from '../server/production-native.ts';
@@ -142,6 +143,24 @@ test('a signed subsequent release and SQL Editor handoffs fence, reopen and fall
    await assert.rejects(applyNativeRelease(client,signedClose,database,()=>assert.fail('busy release issued an intent')),
     /ADVISORY_LOCK_BUSY/);
   }finally{await fixture.admin.query('ROLLBACK');}
+
+  // A release outbox may lose its response. Only a durably rejected reservation
+  // permits the next request ID, never an unconfirmed or mismatched attempt.
+  const writer=await clientFor(predecessor.writers.find(w=>w.store==='workspace')!.login);
+  const gate=new PostgresWriteCutover(ingress,writer,scope);
+  const principalHash=sha256('test-release-scope');
+  const attempt={lane:'workspace' as const,actorId:'fixture-operator',requestId:'release_'+sha256('fixture-event').slice(0,48)+'_0',digest:sha256('fixture-observation')};
+  const rejection=(hash:string)=>gate.recoverRejected(attempt.lane,attempt.actorId,attempt.requestId,hash,attempt.digest);
+  assert.equal(await gate.reserve(attempt,{principalHash}),'reserved');
+  assert.equal(await gate.reserve(attempt,{principalHash}),'held');
+  assert.equal(await rejection(principalHash),null);
+  await gate.reject(attempt);
+  assert.equal(await gate.reserve(attempt,{principalHash}),'held');
+  assert.equal(await rejection(sha256('other-principal')),null);
+  assert.equal((await rejection(principalHash))?.status,'rejected');
+  const retry={...attempt,requestId:attempt.requestId.slice(0,-1)+'1'};
+  assert.equal(await gate.reserve(retry,{principalHash}),'reserved');
+  await gate.reject(retry);
 
   const logicalRequest=[scope,'classic','fixture-actor','fixture-request','d'.repeat(64)];
   const reserve=await ingress.query('select pm_cutover.reserve($1,$2,$3,$4,$5) as outcome',logicalRequest);

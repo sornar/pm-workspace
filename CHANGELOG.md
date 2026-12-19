@@ -1,5 +1,10 @@
 # SmartKPI Changelog
 
+## 2.9.0 · Unreleased
+
+- Track team and confidential issues, discussions, business-time service targets and feature requests in Issue Log.
+- Review bilingual releases in Change Log. About retains the current version, build and a link to history.
+
 ## 2.8.2 · 17 ธันวาคม 2026 · เผยแพร่แล้ว
 
 [รายการ 2D ในสำนักงาน 3D](docs/releases/2.8.2.md) คืนโฟกัสไปยังงานที่เลือกหลังปิดรายละเอียด หากงานนั้นยังอยู่ในผลการค้นหาเดิมและผู้ใช้ยังไม่ได้ย้ายโฟกัสไปที่อื่น

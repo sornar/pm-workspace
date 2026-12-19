@@ -78,8 +78,10 @@ export async function writePmState(client:Connection,scope:string,before:State,a
  await writeProvisioningState(client,scope,before.provisioning??emptyProvisioningState(),after.provisioning??emptyProvisioningState());
 }
 export async function writePmAudit(client:Connection,scope:string,events:Activity[]):Promise<void>{
- if(!events.length)return;await archiveEvents(client as Client,scope,events);
- const json=JSON.stringify(events);
+ if(!events.length)return;
+ const visible=await archiveEvents(client as Client,scope,events);
+ if(!visible.length)return;
+ const json=JSON.stringify(visible);
  await client.query(`insert into pm_workspace.pm_event_requests(scope,event_id,request_id,request_hash,result) select $1,e->>'id',e->>'requestId',e->>'requestHash',e->'result' from jsonb_array_elements($2::jsonb) with ordinality as x(e,n) order by n on conflict(scope,event_id) do nothing`,[scope,json]);
  const conflict=await client.query(`select 1 from jsonb_array_elements($2::jsonb) e join pm_workspace.pm_event_requests r on r.scope=$1 and r.event_id=e->>'id' where r.request_id is distinct from e->>'requestId' or r.request_hash is distinct from e->>'requestHash' or r.result is distinct from e->'result' limit 1`,[scope,json]);
  if(conflict.rowCount)fail('CONTROL_CONFLICT','Audit request metadata differs from the saved event.',503);

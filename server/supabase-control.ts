@@ -65,16 +65,28 @@ export class SupabaseControl implements WriterControl {
  }
 }
 
-export async function archiveEvents(client:Client,scope:string,input:Activity[]):Promise<void>{
+export async function archiveEvents(client:Client,scope:string,input:Activity[]):Promise<Activity[]>{
       // Receipts and the normalized audit archive are independent of Sheets retention.
-      const events=JSON.stringify(input.map(event=>({...event,detailEn:activityDetail(event,'en')})));
+      // Older releases render every unknown action, including its actor and time.
+      // Archive private metadata only in the actor's immutable, cutover-bound receipt.
+      const visible=input.filter(event=>event.action!=='PRIVATE_UPDATE');
+      const receipts=JSON.stringify(input.map(event=>{
+       if(event.action!=='PRIVATE_UPDATE')return event;
+       const {id,action,createdAt,actorId,requestId,requestHash,entityId,detail,changes,result}=event;
+       if(!id||!actorId||!requestId||!requestHash||!createdAt||entityId!==actorId||detail||Object.keys(changes).length){
+        fail('CONTROL_CONFLICT','Invalid private audit event.',503);
+       }
+       return {actorId,requestId,requestHash,result:{...result,privateAudit:{id,action,createdAt}}};
+      }));
       await client.query(`insert into pm_workspace.request_receipts(scope,actor_id,request_id,request_hash,result)
        select $1,e->>'actorId',e->>'requestId',e->>'requestHash',e->'result' from jsonb_array_elements($2::jsonb) e
-       where e->>'requestId' <> '' on conflict(scope,actor_id,request_id) do nothing`,[scope,events]);
+       where e->>'requestId' <> '' on conflict(scope,actor_id,request_id) do nothing`,[scope,receipts]);
       const conflicts=await client.query(`select 1 from jsonb_array_elements($2::jsonb) e
        join pm_workspace.request_receipts r on r.scope=$1 and r.actor_id=e->>'actorId' and r.request_id=e->>'requestId'
-       where r.request_hash <> e->>'requestHash' or r.result <> e->'result' limit 1`,[scope,events]);
+       where r.request_hash <> e->>'requestHash' or r.result <> e->'result' limit 1`,[scope,receipts]);
       if(conflicts.rowCount)fail('CONTROL_CONFLICT','ประวัติรหัสคำขอไม่ตรงกับผลที่บันทึกไว้',503);
+      if(!visible.length)return visible;
+      const events=JSON.stringify(visible.map(event=>({...event,detailEn:activityDetail(event,'en')})));
       const auditConflict=await client.query(`select 1 from jsonb_array_elements($2::jsonb) e join pm_workspace.activity_events r on r.scope=$1 and r.id=e->>'id'
        where r.actor_id is distinct from e->>'actorId' or r.action is distinct from e->>'action' or r.entity_id is distinct from e->>'entityId' or r.detail is distinct from e->>'detail' or r.created_at is distinct from (e->>'createdAt')::timestamptz or r.changes is distinct from e->'changes' limit 1`,[scope,events]);
       if(auditConflict.rowCount)fail('CONTROL_CONFLICT','Archived audit event differs from the source.',503);
@@ -82,5 +94,6 @@ export async function archiveEvents(client:Client,scope:string,input:Activity[])
        select $1,e->>'id',e->>'actorId',e->>'action',e->>'entityId',e->>'detail',(e->>'createdAt')::timestamptz,e->'changes',e->>'detailEn'
        from jsonb_array_elements($2::jsonb) e on conflict(scope,id) do nothing`,[scope,events]);
       await client.query(`update pm_workspace.activity_events r set detail_en=e->>'detailEn' from jsonb_array_elements($2::jsonb) e where r.scope=$1 and r.id=e->>'id' and r.detail_en is distinct from e->>'detailEn'`,[scope,events]);
+      return visible;
 
 }

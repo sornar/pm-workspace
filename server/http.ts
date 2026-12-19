@@ -14,7 +14,12 @@ import {normalizeTaskQuery} from '../src/domain/task-query.ts';
 import {normalizeOverviewQuery} from '../src/domain/overview-view.ts';
 import {getWorkstreams} from '../src/domain/workstreams.ts';
 import {buildWorkspaceBootstrap,type BootstrapReadState} from './bootstrap.ts';
-import {randomUUID} from 'node:crypto';
+import {existingIssueKpiIds,issueView} from '../src/domain/issues.ts';
+import {isIssue,isPrivateAction,isPrivateKind,receiptResult} from '../src/domain/private-records.ts';
+import {releaseCenterView,releaseAnnouncement} from '../src/domain/release-center.ts';
+import {releaseMetadata} from '../src/lib/release.ts';
+import {prepareUpload,uploadWorker,fileAccess,availableCapacity,issueStorage,type IssueStorage} from './issue-storage.ts';
+import {createHmac,randomUUID} from 'node:crypto';
 import {isPlanningCommand} from '../src/domain/planning-validation.ts';
 import {jsonLog,requestRoute,safeErrorCode,type LogSink} from './observability.ts';
 import {normalizeProjectReviewQuery} from '../src/domain/project-review.ts';
@@ -28,7 +33,7 @@ import {dispatchKpiPeriod,kpiPeriodRoute} from './kpi-period-http.ts';
 import {dispatchRecurringBau,recurringBauRoute} from './bau-http.ts';
 import type {BauService} from './bau-service.ts';
 import type {KpiPeriodService} from './kpi-period-service.ts';
-export interface ApiServices {automationRuntime?:AutomationRuntime;webhookResolver?:DnsResolver;scim?:ScimService;googleGroups?:GoogleGroupsProvisioner;kpiPeriods?:KpiPeriodService;recurringBau?:BauService;}
+export interface ApiServices {issueStorage?:IssueStorage;automationRuntime?:AutomationRuntime;webhookResolver?:DnsResolver;scim?:ScimService;googleGroups?:GoogleGroupsProvisioner;kpiPeriods?:KpiPeriodService;recurringBau?:BauService;}
 import {MemoryLoginLimiter,loginBucket,callerAddress,type LoginLimiter} from './login-limiter.ts';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import type {Repository} from './store.ts';import type {Identity,SessionClaims,ChallengeClaims} from './auth.ts';
@@ -50,7 +55,7 @@ export interface ApiConfig {workspaceId?:string;mode:'demo'|'google';vercel?:boo
 const SESSION='pm_session',CHALLENGE='pm_challenge';
 const legacyKpiWrites=new Set(['/api/kpi/records','/api/kpi/delete']);
 const heldPostRoutes=new Set([
- '/api/commands','/api/kpi/commands','/api/kpi-periods/commands','/api/kpi-periods/outcome/check',
+ '/api/commands','/api/issues/files','/api/kpi/commands','/api/kpi-periods/commands','/api/kpi-periods/outcome/check',
  '/api/recurring-bau/commands','/api/auth/demo','/api/auth/google',...legacyKpiWrites,
 ]);
 function isHeldCutoverRoute(method:string,path:string,cronRoute:boolean):boolean{
@@ -112,6 +117,7 @@ function workspaceRecoveryAuthority(state:State,scope:ActorScope,command:Command
  for(const project of projects)referenced.add(project.ownerId);
  const workstreams=byId(getWorkstreams(state).filter(row=>!direct||related(row.id)));
  const current=byId((state.current??[]).filter(row=>{
+  if(isPrivateKind(row.kind)&&!isPrivateAction(command.type))return false;
   if(row.kind==='login'||row.kind==='workstream'||row.kind==='preferences')return false;
   if(!direct||related(row.entityId))return true;
   if(row.kind!=='planning')return false;
@@ -134,6 +140,7 @@ function checkBootstrapScope(snapshot:BootstrapReadState,claims:SessionClaims):{
 }
 export function createApiHandler(config:ApiConfig,repository:Repository,verify?:(credential:string)=>Promise<Identity>,kpiStore?:KpiStore,loginLimiter:LoginLimiter=new MemoryLoginLimiter(),observability:ApiObservability={},services:ApiServices={}){
  const kpis=kpiStore??(config.mode==='demo'?new DemoKpiStore():null);
+ const storage=services.issueStorage??(config.mode==='demo'?undefined:issueStorage());
  const kpiService=kpis?new KpiService(kpis):null;
  const teamDefinitions=async()=>kpis?(await kpis.teams()).map(team=>({id:team.team_id,name:team.team_name,sortOrder:team.sort_order,active:team.is_active})):structuredClone(DEFAULT_TEAMS);
  const verifyIdentity=verify??((credential:string)=>verifyGoogleCredential(credential,config.googleClientId));
@@ -249,16 +256,59 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
     strictQuery(url,[],'Invalid task context query parameter.');const s=session(),page=await repository.taskContext(s.uid),actor=page.actor;
     if(!actor.active||actor.googleSub!==s.sub)fail('FORBIDDEN','บัญชี Google ไม่ตรงกับสมาชิก',403);json(res,200,page.context);return true;
    }
+   if(path==='/api/private-recovery-key'&&method==='GET'){
+    strictQuery(url,[]);const s=session();csrf(s);await scoped(s);
+    // Only an active session matching this actor can recover their encrypted pending write.
+    const binding=['workspace-pending-v1',config.workspaceId??config.mode,config.origin,s.uid,s.sub];
+    json(res,200,{key:createHmac('sha256',config.secret).update(JSON.stringify(binding)).digest('base64')});return true;
+   }
+   if(path==='/api/issues/upload-worker.js'&&method==='GET'){
+    strictQuery(url,[]);await scoped(session());
+    if(req.headers['sec-fetch-dest']!=='worker'||req.headers['sec-fetch-site']!=='same-origin')fail('FORBIDDEN','Dedicated worker required.',403);
+    const worker=uploadWorker(storage);
+    res.setHeader('Content-Security-Policy',worker.policy);
+    res.setHeader('Content-Type','application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control','private, no-store');
+    res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+    res.setHeader('Referrer-Policy','no-referrer');
+    res.end(worker.script);return true;
+   }
+   if(path==='/api/issues/files'&&(method==='POST'||method==='GET')){
+    const s=session();csrf(s);strictQuery(url,[]);
+    const state=await repository.read(),actor=checkActor(state,s);
+    if(method!=='POST')fail('VALIDATION','POST required.',405);
+    json(res,200,await fileAccess(storage,state,actor,await body(req,2048)));return true;
+   }
+   if(path==='/api/issues'&&method==='GET'){
+    strictQuery(url,[]);const s=session(),state=await repository.read(),{actor,scope}=checkActorScope(state,s);
+    const [teams,catalog]=await Promise.all([teamDefinitions(),kpis?outcomeDependency('kpi',requestId,log,()=>readKpiCatalog(kpis)):[]]);
+    const kpiIds=catalog.filter(row=>!accessEnforced(state)||workspaceAdmin(scope)||scope.visibleTeamIds.has(row.team_id)).map(row=>row.id);
+    const view=issueView(state,actor,new Date().toISOString(),{teams,kpiIds,version:releaseMetadata.version});
+    view.fileStorage=await availableCapacity(storage,state,workspaceAdmin(scope));json(res,200,view);return true;
+   }
+   if(path==='/api/changelog'&&method==='GET'){
+    strictQuery(url,['latest']);const s=session(),state=await repository.read(),actor=checkActor(state,s);
+    const latest=url.searchParams.get('latest');
+    if(latest!==null&&latest!=='1')fail('VALIDATION','Invalid release filter.');
+    json(res,200,latest?releaseAnnouncement(state,actor):releaseCenterView(state,actor,await teamDefinitions()));return true;
+   }
    if(path==='/api/preferences'&&method==='GET'){
     strictQuery(url,[],'Invalid query parameter.');const s=session(),state=await repository.read(),actor=checkActor(state,s);
     json(res,200,getUserPreferences(state,actor.id));return true;
    }
    if(path==='/api/notifications'&&method==='GET'){
-    strictQuery(url,['unread','limit','cursor'],'Invalid notification query parameter.');const s=session(),state=await repository.read(),checked=checkActorScope(state,s),actor=checked.actor;
+    strictQuery(url,['unread','limit','cursor','issues'],'Invalid notification query parameter.');const s=session(),state=await repository.read(),checked=checkActorScope(state,s),actor=checked.actor;
     const limit=Number(url.searchParams.get('limit')??20);if(!Number.isSafeInteger(limit)||limit<1||limit>100)fail('VALIDATION','Invalid notification limit.',400);
     const unreadRaw=url.searchParams.get('unread');if(unreadRaw!==null&&!['true','false'].includes(unreadRaw))fail('VALIDATION','Invalid unread filter.',400);
     const cursor=url.searchParams.get('cursor')??'';if(cursor)identifier(cursor);
-    json(res,200,notificationPage(state,actor,{...(unreadRaw!==null?{unread:unreadRaw==='true'}:{}),limit,...(cursor?{cursor}:{})},checked.scope));return true;
+    const page=notificationPage(state,actor,{...(unreadRaw!==null?{unread:unreadRaw==='true'}:{}),limit,...(cursor?{cursor}:{})},checked.scope);
+    if(url.searchParams.get('issues')==='1'){
+     const view=issueView(state,actor,new Date().toISOString());
+     const awaiting=view.issues.filter(i=>i.awaitingMe).length+view.transfers.length;
+     const issues=view.notifications.filter(n=>!n.read);
+     json(res,200,{...page,awaiting,issues:issues.slice(0,limit),unreadCount:page.unreadCount+issues.length});
+    }else json(res,200,page);
+    return true;
    }
    if(path==='/api/automation/rules'&&method==='GET'){
     strictQuery(url,[],'Invalid automation query parameter.');const s=session(),state=await repository.read(),checked=checkActorScope(state,s),admin=workspaceAdmin(checked.scope);
@@ -428,7 +478,7 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
     json(res,200,{data,session:{storage:config.mode==='google'?'supabase':'demo',actor:publicMember(actor),csrf:s.csrf,mode:config.mode,workspaceId:config.workspaceId??config.mode}});return true;
    }
    if(path==='/api/commands'&&method==='POST'){
-    const s=session();csrf(s);const b=await body(req,1_048_576);const candidate=b as {command?:{type?:unknown}};if(Buffer.byteLength(JSON.stringify(b),'utf8')>65_536&&!isPlanningCommand({type:typeof candidate?.command?.type==='string'?candidate.command.type:''}))fail('PAYLOAD_TOO_LARGE','ข้อมูลมีขนาดใหญ่เกินไป',413);const envelope=parseEnvelope(b);durableRequestId=envelope.requestId;operation=envelope.command.type;
+    const s=session();csrf(s);const b=await body(req,1_048_576);const candidate=b as {command?:{type?:unknown}};if(Buffer.byteLength(JSON.stringify(b),'utf8')>65_536&&!isPlanningCommand({type:typeof candidate?.command?.type==='string'?candidate.command.type:''}))fail('PAYLOAD_TOO_LARGE','ข้อมูลมีขนาดใหญ่เกินไป',413);const envelope=parseEnvelope(b);durableRequestId=envelope.requestId;operation=isPrivateAction(envelope.command.type)?'private_update':envelope.command.type;
     const cutover=repository.cutover;
     const intent:KpiWriteIntent|undefined=cutover?{lane:'workspace',actorId:s.uid,requestId:envelope.requestId,digest:commandHash(envelope.command)}:undefined;
     const reservedNamespace=Boolean(cutover&&derivedBauRequest.test(envelope.requestId));
@@ -441,11 +491,20 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
      if(receipt){
       if(reservedNamespace&&!proven&&event&&(receipt.result.id!==event.result.id||receipt.result.version!==event.result.version))return null;
       if(receipt.requestHash!==(digest??commandHash(envelope.command)))fail('IDEMPOTENCY_CONFLICT','รหัสคำขอนี้ถูกใช้กับข้อมูลอื่นแล้ว',409);
-      return receipt.result;
+      return receiptResult(receipt.result);
      }
      // Replays are resolved before any optional cross-store read, including in demo mode.
      if(event&&!proven)return applyCommand(state,s.uid,envelope).result;
      return null;
+    };
+    const fileCommand=envelope.command.type==='file.reserve'||envelope.command.type==='file.complete'?envelope.command:null;
+    let upload:CommandContext['applyUpload'];
+    // Network work must not hold the serialized writer. Recheck the caller, target
+    // and immutable reservation at commit, even for a successfully inspected file.
+    const inspectUpload=async()=>{
+     if(!fileCommand)return;
+     const snapshot=await repository.read();
+     upload=await prepareUpload(storage,snapshot,checkActor(snapshot,s),fileCommand);
     };
     if(cutover&&intent){
      const inspect=(proven=false)=>repository.transact(async state=>{
@@ -468,6 +527,7 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
       knownCutoverRejection();
      }
      if(reservedNamespace)holdCutover();
+     await inspectUpload();
      const decision=await cutover.reserve(intent,{principalHash:prior.principalHash});
      if(decision==='committed'){
       const {result}=await inspect();
@@ -476,6 +536,12 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
      }
      if(decision==='conflict')fail('IDEMPOTENCY_CONFLICT','รหัสคำขอนี้ถูกใช้กับข้อมูลอื่นแล้ว',409);
      if(decision!=='reserved')holdCutover();
+    }else if(fileCommand){
+     const previous=await repository.transact(async state=>{
+      checkActorScope(state,s);return {state,result:await readReplay(state)};
+     });
+     if(previous){json(res,200,{result:previous});return true;}
+     await inspectUpload();
     }
     const result=await repository.transact(async state=>{
      const checked=checkActorScope(state,s),replay=await readReplay(state);
@@ -507,7 +573,18 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
       const found=await outcomeDependency('kpi',requestId,log,()=>kpis.get([kpiId]));
       context.validatedKpiIds=new Set(found.map(row=>row.id));
      }
-     const needsTeams=envelope.command.type==='CREATE_WORKSTREAM'||isPlanningCommand(envelope.command);
+     const command=envelope.command;
+     if(isIssue(command)&&'kpiIds' in command&&command.kpiIds!==undefined){
+      if(!kpis)fail('DEPENDENCY_UNAVAILABLE','KPI data unavailable.',503);
+      const priorIds=command.type==='issue.relate'?existingIssueKpiIds(state,checked.actor,command.id):[];
+      const candidates=[...new Set([...priorIds,...command.kpiIds])];
+      const found=candidates.length?await outcomeDependency('kpi',requestId,log,()=>kpis.get(candidates)):[];
+      context.validatedKpiIds=new Set(found.filter(row=>!accessEnforced(state)||workspaceAdmin(checked.scope)||checked.scope.visibleTeamIds.has(row.team_id)).map(row=>row.id));
+     }
+     if(command.type==='file.reserve'||command.type==='file.complete'){
+      context.applyUpload=upload;
+     }
+     const needsTeams=isIssue(command)||command.type==='release.edit'||envelope.command.type==='CREATE_WORKSTREAM'||isPlanningCommand(envelope.command);
      const teams=needsTeams?await teamDefinitions():DEFAULT_TEAMS;
      return applyCommand(state,s.uid,envelope,new Date().toISOString(),teams,context);
     },intent);

@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {fixture,NOW} from './fixtures.ts';
+import {applyCommand,publicData} from '../src/domain/engine.ts';
+import {materializeCurrent} from '../src/domain/current-state.ts';
+import {validateState} from '../src/domain/state-validation.ts';
+import {stateFromTables,tableRows,PM_TABLES} from '../server/pm-tables.ts';
+import {issueView} from '../src/domain/issues.ts';
+
+test('confidential issue survives persistence without exposing its event in legacy views',()=>{
+ const initial=materializeCurrent(fixture());
+ const input={requestId:'test_confidential',command:{type:'issue.create',issueType:'BUG',severity:'MAJOR',title:'Confidential incident',description:'Private reproduction steps',confidential:true}} as const;
+ const {state,result}=applyCommand(initial,'alice',input,NOW);
+ assert.equal(result.id,'ISS-000001');
+ assert.deepEqual(applyCommand(state,'alice',input,NOW).result,result);
+ assert.throws(()=>applyCommand(state,'alice',{...input,command:{...input.command,title:'Changed'}},NOW),/รหัสคำขอ/);
+ validateState(state);
+ const tables=Object.fromEntries(PM_TABLES.map(def=>[def.table,tableRows(state,def)]));
+ const restored=stateFromTables(tables);
+ restored.activity=state.activity;
+ validateState(restored);
+ const actor=restored.members.find(m=>m.id==='alice')!;
+ assert.equal(issueView(restored,actor,NOW).issues[0].title,input.command.title);
+ assert.doesNotMatch(JSON.stringify(publicData(restored,true,undefined,'pm')),/ISS-000001|Private reproduction|Confidential incident|PRIVATE_UPDATE/);
+ const legacy=stateFromTables(Object.fromEntries(PM_TABLES.filter(d=>!d.table.startsWith('issue_')).map(d=>[d.table,tables[d.table]])));
+ legacy.activity=state.activity;
+ validateState(legacy);
+ const last=legacy.activity.at(-1)!;
+ assert.equal(last.entityId,actor.id);
+ assert.deepEqual(last.changes,{});
+ assert.equal(last.detail,'');
+});

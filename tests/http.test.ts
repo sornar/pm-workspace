@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {createServer} from 'node:http';import type {AddressInfo} from 'node:net';
 import {createApiHandler} from '../server/http.ts';import {MemoryStore,Repository} from '../server/store.ts';import {fixture,envelope} from './fixtures.ts';import type {Identity} from '../server/auth.ts';
+import {GoogleGroupsProvisioner} from '../server/google-groups.ts';
 import {emptyAutomationState} from '../src/domain/automation-model.ts';
 import {DemoKpiStore,type KpiStore} from '../server/kpi-store.ts';
 import {BauService,MemoryBauStore} from '../server/bau-service.ts';
@@ -22,6 +23,28 @@ async function harness(mode:'demo'|'google'='demo',closedWork=false,kpiStore?:Kp
  };
  return {repo,cfg,client,setIdentity:(i:Identity)=>{verifyIdentity=i;},close:()=>new Promise<void>(resolve=>{server.closeAllConnections();server.close(()=>resolve());})};
 }
+test('private issue endpoints require authentication, CSRF and current access',async()=>{
+ const h=await harness();
+ try{
+  const c=h.client();
+  for(const url of ['/api/issues','/api/changelog','/api/issues/files','/api/issues/upload-worker.js','/api/private-recovery-key'])assert.equal((await c.request(url)).status,401);
+  await c.login('alice');
+  assert.equal((await c.request('/api/issues/upload-worker.js')).status,403);
+  assert.equal((await c.request('/api/issues/upload-worker.js','GET',undefined,{'Sec-Fetch-Dest':'worker','Sec-Fetch-Site':'same-origin'})).status,503);
+  const body={requestId:'private_report',command:{type:'issue.create',issueType:'BUG',severity:'MODERATE',title:'Confidential issue',description:'Only available in issue view',confidential:true}};
+  assert.equal((await c.request('/api/commands','POST',body,{'X-CSRF-Token':''})).status,403);
+  const created=await c.request('/api/commands','POST',body);
+  assert.equal(created.status,200);
+  assert.equal(created.data.result.id,'ISS-000001');
+  assert.deepEqual((await c.request('/api/commands','POST',body)).data,created.data);
+  const visible=await c.request('/api/issues');
+  assert.equal(visible.data.issues.length,1);
+  assert.equal(visible.headers.get('cache-control'),'no-store');
+  assert.equal(visible.data.fileStorage.enabled,false);
+  assert.doesNotMatch(JSON.stringify((await c.request('/api/data')).data),/Confidential issue|ISS-000001/);
+  assert.equal((await c.request('/api/commands','POST',{requestId:'spoof',command:{type:'release.verified',version:'2.9.0'}})).status,400);
+ }finally{await h.close();}
+});
 test('API denies unauthenticated reads and never exposes private account bindings',async()=>{
  const h=await harness();try{
   const c=h.client();assert.equal((await c.request('/api/data')).status,401);
@@ -57,7 +80,7 @@ test('real HTTP permission and PM review lifecycle, including role bypass reject
   assert.equal((await pm.request('/api/commands','POST',envelope({type:'UPDATE_TASK',id:'task1',version:1,patch:{requiresReview:true}}))).status,200);
   assert.equal((await alice.request('/api/commands','POST',envelope({type:'TRANSITION_TASK',id:'task1',version:2,status:'DONE'}))).status,409);
   const workDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-  assert.equal((await alice.request('/api/commands','POST',envelope({type:'SAVE_FTE_ACTUAL',expectedVersion:null,memberId:'alice',workDate,workType:'BAU',taskId:'task1',entryMode:'DURATION',startTime:'',endTime:'',actualHours:1,note:''} as any))).status,200);
+  assert.equal((await alice.request('/api/commands','POST',envelope({type:'SAVE_FTE_ACTUAL',expectedVersion:null,memberId:'alice',workDate,workType:'BAU',taskId:'task1',entryMode:'DURATION',startTime:'',endTime:'',actualHours:1,note:''}))).status,200);
   assert.equal((await alice.request('/api/commands','POST',envelope({type:'TRANSITION_TASK',id:'task1',version:2,status:'IN_REVIEW'}))).status,200);
   assert.equal((await pm.request('/api/commands','POST',envelope({type:'APPROVE_TASK',id:'task1',version:3}))).status,200);
   assert.equal((await alice.request('/api/data')).data.data.tasks[0].status,'DONE');
@@ -87,6 +110,12 @@ test('enforced KPI routes filter Team reads and reject non-admin mutation',async
   const visible={...base,id:201,name:'Visible KPI',team:'MASTER&ORDER ALLOCATION',team_id:'MASTER_ORDER_ALLOCATION'};
   const hidden={...base,id:202,name:'Hidden KPI',team:'DATA&REPORT',team_id:'DATA_REPORT'};
   const created=await pm.request('/api/kpi/commands','POST',{requestId:'enforced-kpi-create',command:{type:'save',rows:[visible,hidden],expected:{201:null,202:null}}});assert.equal(created.status,200);
+  const report=await pm.request('/api/commands','POST',{requestId:'link_kpis',command:{type:'issue.create',teamId:'MASTER_ORDER_ALLOCATION',title:'KPI links',description:'Can remove a visible link',severity:'MAJOR',issueType:'BUG',kpiIds:[201,202]}});
+  assert.equal(report.status,200);
+  const {id,version}=report.data.result;
+  const unlink=await pm.request('/api/commands','POST',{requestId:'remove_kpis',command:{type:'issue.relate',id,version,kpiIds:[]}});
+  assert.equal(unlink.status,200);
+  assert.deepEqual((await pm.request('/api/issues')).data.issues[0].relations.kpiIds,[]);
   const rows=await alice.request('/api/kpi/records');assert.equal(rows.status,200);assert.deepEqual(rows.data.map((row:{id:number})=>row.id),[201]);
   const teams=await alice.request('/api/kpi/teams');assert.deepEqual(teams.data.map((team:{team_id:string})=>team.team_id),['MASTER_ORDER_ALLOCATION']);
   const denied=await alice.request('/api/kpi/commands','POST',{requestId:'enforced-kpi-denied',command:{type:'save',rows:[{...visible,actual:75}],expected:{201:created.data[0].revision}}});assert.equal(denied.status,403);
@@ -99,7 +128,7 @@ test('enforced KPI pagination applies Team visibility before offset and limit',a
   const base={owner:'Owner',workstream_id:null,unit:'%',target:100,actual:0,start_date:'2026-01-01',end_date:'2026-12-31',rating_grade:3,smart:{},rating_criteria:{}};
   const hidden=Array.from({length:500},(_,index)=>({...base,id:1000+index,name:`Hidden KPI ${index}`,team:'DATA&REPORT',team_id:'DATA_REPORT',sort_order:index}));
   const visible={...base,id:2000,name:'Visible KPI',team:'MASTER&ORDER ALLOCATION',team_id:'MASTER_ORDER_ALLOCATION',sort_order:500};
-  await kpis.transaction(tx=>tx.put([...hidden,visible] as any));
+  await kpis.transaction(tx=>tx.put([...hidden,visible]));
   const alice=h.client();await alice.login('alice');
   const first=await alice.request('/api/kpi/records?limit=500&offset=0');assert.equal(first.status,200);assert.deepEqual(first.data.map((row:{id:number})=>row.id),[2000]);
   const second=await alice.request('/api/kpi/records?limit=500&offset=1');assert.equal(second.status,200);assert.deepEqual(second.data,[]);
@@ -207,11 +236,11 @@ test('enterprise provisioning API is Workspace Admin-only and never returns bear
   const pm=h.client(),alice=h.client();await pm.login('pm');await alice.login('alice');
   assert.equal((await alice.request('/api/provisioning')).status,403);
   let view=await pm.request('/api/provisioning');assert.equal(view.status,200);assert.equal(view.data.mode,'MANUAL');assert.equal('scimTokenHashes' in view.data,false);
-  const mapping=await pm.request('/api/commands','POST',envelope({type:'UPSERT_PROVISIONING_GROUP_MAPPING',expectedVersion:null,source:'SCIM',externalId:'scim-team-a',displayName:'SCIM Team A',role:'TEAM_PM',teamId:'MASTER_ORDER_ALLOCATION'} as any));assert.equal(mapping.status,200);
+  const mapping=await pm.request('/api/commands','POST',envelope({type:'UPSERT_PROVISIONING_GROUP_MAPPING',expectedVersion:null,source:'SCIM',externalId:'scim-team-a',displayName:'SCIM Team A',role:'TEAM_PM',teamId:'MASTER_ORDER_ALLOCATION'}));assert.equal(mapping.status,200);
   view=await pm.request('/api/provisioning');const raw='scim-test-secret-0123456789abcdef';
-  const rotated=await pm.request('/api/commands','POST',envelope({type:'ROTATE_SCIM_TOKEN',version:view.data.version,tokenIntentId:'intent_http'} as any),{'X-SCIM-Token-Secret':raw});assert.equal(rotated.status,200);
+  const rotated=await pm.request('/api/commands','POST',envelope({type:'ROTATE_SCIM_TOKEN',version:view.data.version,tokenIntentId:'intent_http'}),{'X-SCIM-Token-Secret':raw});assert.equal(rotated.status,200);
   view=await pm.request('/api/provisioning');assert.equal(view.data.scimTokenConfigured,true);assert.equal(JSON.stringify(view.data).includes(raw),false);assert.equal('scimTokenHashes' in view.data,false);
-  const switched=await pm.request('/api/commands','POST',envelope({type:'SET_PROVISIONING_MODE',version:view.data.version,expectedMode:'MANUAL',mode:'SCIM',confirmed:true} as any));assert.equal(switched.status,200);
+  const switched=await pm.request('/api/commands','POST',envelope({type:'SET_PROVISIONING_MODE',version:view.data.version,expectedMode:'MANUAL',mode:'SCIM',confirmed:true}));assert.equal(switched.status,200);
   assert.equal((await pm.request('/api/provisioning')).data.mode,'SCIM');
  }finally{await h.close();}
 });
@@ -280,7 +309,7 @@ test('operational read endpoints delegate authorized projections to repository c
   h.repo.actionPage=async(scope,query)=>{calls.push('actions');assert.equal(scope.memberId,'alice');assert.equal(query.limit,1);return {items:[],nextCursor:null,counts:{all:9,task:9,fte:0,governance:0,access:0}};};
   h.repo.searchPage=async(scope,query)=>{calls.push('search');assert.equal(scope.memberId,'alice');assert.equal(query.q,'needle');return {items:[{id:'x',kind:'task',title:'X',subtitle:'',href:'/tasks?task=x'}]};};
   h.repo.outcomePage=async(scope,query)=>{calls.push('outcomes');assert.equal(scope.memberId,'alice');assert.equal(query.limit,1);return {items:[],total:8,nextCursor:null};};
-  (h.repo as any).portfolioPage=async(scope:{memberId:string},query:{team?:string})=>{calls.push('portfolio');assert.equal(scope.memberId,'alice');assert.equal(query.team,'MASTER_ORDER_ALLOCATION');return {items:[]};};
+  h.repo.portfolioPage=async(scope,query)=>{calls.push('portfolio');assert.equal(scope.memberId,'alice');assert.equal(query.team,'MASTER_ORDER_ALLOCATION');return {items:[]};};
   assert.deepEqual((await alice.request('/api/actions?limit=1')).data,{items:[],nextCursor:null,counts:{all:9,task:9,fte:0,governance:0,access:0}});
   assert.deepEqual((await alice.request('/api/search?q=needle&limit=1')).data,{items:[{id:'x',kind:'task',title:'X',subtitle:'',href:'/tasks?task=x'}]});
   assert.deepEqual((await alice.request('/api/outcomes?limit=1')).data,{items:[],total:8,nextCursor:null});
@@ -303,14 +332,17 @@ test('notification reads are recipient-private, hide dangling entities, paginate
   const second=await alice.request('/api/notifications?limit=10&cursor=note_a');assert.deepEqual(second.data.items.map((row:{id:string})=>row.id),['note_b']);
   const unread=await alice.request('/api/notifications?unread=true&limit=10');assert.deepEqual(unread.data.items.map((row:{id:string})=>row.id),['note_a']);
   assert.equal((await alice.request('/api/notifications?recipientId=bob')).status,400);
-  const marked=await alice.request('/api/commands','POST',envelope({type:'MARK_NOTIFICATION_READ',id:'note_a',version:1} as any));assert.equal(marked.status,200);
+  const marked=await alice.request('/api/commands','POST',envelope({type:'MARK_NOTIFICATION_READ',id:'note_a',version:1}));assert.equal(marked.status,200);
   assert.equal((await alice.request('/api/notifications?unread=true&limit=10')).data.unreadCount,0);
  }finally{await h.close();}
 });
 
 test('internal Google Group reconciliation requires cron authority and runs only when Google Groups are authoritative',async()=>{
  const state=fixture();state.provisioning={mode:'GOOGLE_GROUP',version:1,updatedAt:'2026-09-19T03:00:00.000Z',updatedBy:'pm',scimTokenHashes:[],assignments:[],deprovisions:[],users:[],groupMappings:[]};const repo=new Repository(new MemoryStore(state)),cfg={mode:'demo' as const,origin:'http://127.0.0.1',secret:'provisioning-http-secret-longer-than-32-characters',googleClientId:'test',workspaceId:'workspace-test',cronSecret:'cron-test-secret'};
- let syncs=0;const handler=createApiHandler(cfg,repo,undefined,undefined,undefined,{}, {googleGroups:{sync:async()=>{syncs++;return {groups:1,members:2,assignments:2};}} as any});
+ let syncs=0;
+ const googleGroups=new GoogleGroupsProvisioner(repo,{listMembers:async()=>assert.fail('Unexpected directory read')});
+ googleGroups.sync=async()=>{syncs++;return {groups:1,members:2,assignments:2};};
+ const handler=createApiHandler(cfg,repo,undefined,undefined,undefined,{}, {googleGroups});
  const server=createServer((req,res)=>{void handler(req,res);});await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));cfg.origin=`http://127.0.0.1:${(server.address() as AddressInfo).port}`;
  const call=(headers:Record<string,string>={})=>fetch(cfg.origin+'/api/internal/provisioning/google-groups/sync',{headers});
  try{

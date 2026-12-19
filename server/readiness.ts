@@ -11,6 +11,11 @@ export type ReadinessCheck=(requestId:string,log:LogSink)=>Promise<boolean>;
 export interface ProbeClient {connect():Promise<unknown>;query(sql:string,values?:unknown[]):Promise<{rows:Record<string,unknown>[]}>;end():Promise<unknown>;}
 type Settings={mode:'demo'|'google';controlUrl?:string;kpiUrl?:string;workspaceScopeId:string};
 const productionClient=(url:string):ProbeClient=>{const socket=new Socket();const client=new Client({stream:()=>socket,connectionString:url,ssl:supabaseTls(),connectionTimeoutMillis:4000,statement_timeout:3500,query_timeout:4000,application_name:'pm-readiness'});client.on('error',()=>{});return {connect:()=>client.connect(),query:(sql,values)=>client.query(sql,values),end:async()=>{socket.destroy();await client.end();}};};
+// Check the same static projections and SELECT grants in a single round trip.
+// Each arm returns zero rows. UNION ALL only needs a common output type.
+function schemaProbe(checks:string[]):string {
+ return checks.map(sql=>`select 1 from (${sql}) as probe`).join(' union all ');
+}
 /** Fresh, disposable connections prevent a blocked probe from starving application pools. */
 export function createReadiness(cfg:Settings,factory:(url:string)=>ProbeClient=productionClient,budgetMs=4500):ReadinessCheck {
  return async(requestId,log)=>{
@@ -21,23 +26,26 @@ export function createReadiness(cfg:Settings,factory:(url:string)=>ProbeClient=p
     const url=dependency==='pm'?cfg.controlUrl:cfg.kpiUrl;if(!url)throw Error('configuration');client=factory(url);
     const probe=async()=>{
      await client!.connect();
+     const checks:string[]=[];
      if(dependency==='pm'){
       const marker=await client!.query('select 1 as ready from pm_workspace.pm_storage where scope=$1',[cfg.workspaceScopeId]);
       if(!marker.rows.length){errorCode='MIGRATION_REQUIRED';throw Error('marker');}
-      for(const definition of PM_TABLES)await client!.query(`select scope,position,${Object.keys(definition.fields).map(f=>'"'+f+'"').join(',')} from pm_workspace.pm_${definition.table} limit 0`);
-      for(const table of FTE_TABLE_NAMES)await client!.query(`select * from pm_workspace.${table} limit 0`);
-      for(const table of AUTOMATION_TABLE_NAMES)await client!.query(`select * from pm_workspace.${table} limit 0`);
-      await client!.query('select scope,id,team_id from pm_workspace.pm_automation_rules limit 0');
-      for(const table of ACCESS_TABLE_NAMES)await client!.query(`select * from pm_workspace.${table} limit 0`);
-      for(const table of PROVISIONING_TABLE_NAMES)await client!.query(`select * from pm_workspace.${table} limit 0`);
-      for(const table of ['activity_events','pm_event_requests','request_receipts','login_buckets'])await client!.query(`select * from pm_workspace.${table} limit 0`);
-      for(const table of ['bau_schedules','bau_schedule_versions','bau_occurrences','bau_receipts'])await client!.query(`select * from pm_workspace.${table} limit 0`);
+      for(const definition of PM_TABLES)checks.push(`select scope,position,${Object.keys(definition.fields).map(f=>'"'+f+'"').join(',')} from pm_workspace.pm_${definition.table} limit 0`);
+      for(const table of FTE_TABLE_NAMES)checks.push(`select * from pm_workspace.${table} limit 0`);
+      for(const table of AUTOMATION_TABLE_NAMES)checks.push(`select * from pm_workspace.${table} limit 0`);
+      checks.push('select scope,id,team_id from pm_workspace.pm_automation_rules limit 0');
+      for(const table of ACCESS_TABLE_NAMES)checks.push(`select * from pm_workspace.${table} limit 0`);
+      for(const table of PROVISIONING_TABLE_NAMES)checks.push(`select * from pm_workspace.${table} limit 0`);
+      for(const table of ['activity_events','pm_event_requests','request_receipts','login_buckets'])checks.push(`select * from pm_workspace.${table} limit 0`);
+      for(const table of ['bau_schedules','bau_schedule_versions','bau_occurrences','bau_receipts'])checks.push(`select * from pm_workspace.${table} limit 0`);
+      await client!.query(schemaProbe(checks));
      }else{
-      await client!.query('select team_id,team_name,sort_order,is_active from public.teams limit 0');
-      await client!.query('select team_id,workstream_scope,workstream_id from public.kpis limit 0');
-      await client!.query('select scope,id,"teamId",name,active from pm_workspace.pm_workstreams limit 0');
-      for(const table of ['pm_workspace.kpi_receipts','pm_workspace.kpi_audit'])await client!.query(`select * from ${table} limit 0`);
-      for(const table of ['kpi_period_cycles','kpi_period_measurements','kpi_period_publications','kpi_period_receipts','kpi_period_audit','pm_members','pm_workspace_roles','pm_team_memberships','pm_project_teams','pm_access_cutover'])await client!.query(`select * from pm_workspace.${table} limit 0`);
+      checks.push('select team_id,team_name,sort_order,is_active from public.teams limit 0');
+      checks.push('select team_id,workstream_scope,workstream_id from public.kpis limit 0');
+      checks.push('select scope,id,"teamId",name,active from pm_workspace.pm_workstreams limit 0');
+      for(const table of ['pm_workspace.kpi_receipts','pm_workspace.kpi_audit'])checks.push(`select * from ${table} limit 0`);
+      for(const table of ['kpi_period_cycles','kpi_period_measurements','kpi_period_publications','kpi_period_receipts','kpi_period_audit','pm_members','pm_workspace_roles','pm_team_memberships','pm_project_teams','pm_access_cutover'])checks.push(`select * from pm_workspace.${table} limit 0`);
+      await client!.query(schemaProbe(checks));
       const trigger=await client!.query("select 1 as ready from pg_trigger where tgrelid='public.kpis'::regclass and tgname='pm_kpi_active_team' and tgenabled in ('O','A')");
       if(!trigger.rows.length){errorCode='MIGRATION_REQUIRED';throw Error('trigger');}
      }

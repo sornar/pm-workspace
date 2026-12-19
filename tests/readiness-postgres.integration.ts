@@ -46,6 +46,15 @@ test('readiness probes actual schemas through separate least-privilege runtime l
     }
    }
   });
+  await t.test('PM readiness still requires private Issue SELECT without loading documents',async()=>{
+   await f.admin.query('revoke select on pm_workspace.pm_issue_records from pm_workspace_writer');
+   try{
+    const evidence:Record<string,unknown>[]=[];
+    assert.equal(await check('issue-denied',entry=>evidence.push(entry)),false);
+    assert.ok(evidence.some(entry=>entry.dependency==='pm'&&entry.errorCode==='42501'));
+   }finally{await f.admin.query('grant select on pm_workspace.pm_issue_records to pm_workspace_writer');}
+   assert.equal(await check('restored',()=>{}),true);
+  });
   await t.test('KPI runtime requires SELECT privileges on every authority lookup',async()=>{
    for(const table of ['pm_members','pm_workspace_roles','pm_team_memberships','pm_project_teams','pm_access_cutover']){
     await f.admin.query(`revoke select on pm_workspace.${table} from pm_kpi_server`);

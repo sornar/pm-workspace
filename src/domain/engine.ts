@@ -1,3 +1,7 @@
+import {applyIssueCommand} from './issues.ts';
+import {applyReleaseCenterCommand} from './release-center.ts';
+import {isIssue,isRelease,privateReceipt,receiptResult} from './private-records.ts';
+import {releaseMetadata} from '../lib/release.ts';
 import {applyAutomationCommand,isAutomationCommand} from './automation.ts';
 import {actorScope as deriveActorScope,accessEnforced,can,canManageProject,canManageTask,canReadMember,canReadProject,canReadTask,emptyAccessState,taskTeamId,workspaceAdmin} from './access.ts';
 import {accessCutoverPreflight,projectTeamIds,validateProjectTaskTeam} from './project-scope.ts';
@@ -6,7 +10,7 @@ import {applyOutcomeCommand,isOutcomeCommand,type OutcomeCommandContext} from '.
 import {hiddenPlanningIds} from './planning-visibility.ts';
 import {isHumanActivity} from './activity-visibility.ts';
 import {applyPreferenceCommand,isPreferenceCommand} from './preferences.ts';
-import {projectEvent} from './current-state.ts';
+import {projectEvent,materializeCurrent} from './current-state.ts';
 import {applyPlanningCommand,isPlanningCommand} from './planning-engine.ts';
 import {planningData} from './planning-selectors.ts';
 import {getCalendar} from './work-calendar.ts';
@@ -58,16 +62,32 @@ export function publicData(s: State,includeSignups=false,teams:TeamDefinition[]=
  }:undefined;
  const visibleEntityIds=new Set<string>([actorId,...visibleMemberIds,...visibleProjectIds,...visibleTaskIds,...visibleWorkstreamIds,...visibleGovernanceIds]);
  const visibleActivity=s.activity.filter(event=>isHumanActivity(event.action)&&!hiddenPlanning.has(event.entityId)&&(includeSignups||!hidden.has(event.entityId))&&(!scope||!enforced||admin||visibleEntityIds.has(event.entityId))).slice(-100).map(({id,actorId,action,entityId,detail,createdAt})=>({id,actorId,action,entityId,detail,createdAt}));
+ const members=visibleMembers.map(({id,name,email,role,active,version,createdAt,defaultWeeklyCapacityHours})=>({
+  id,name,email,role,active,version,createdAt,defaultWeeklyCapacityHours,
+  lastLoginAt:loginTimes.get(id),...(includeSignups?{signupStatus:signupStatus(s,id)}:{})
+ }));
  const allTaskSchedules=taskScheduleViews(s);
  const warnings=admin||!enforced?Object.entries(s).filter(([key,rows])=>!(key==='activity'&&s.current)&&rows&&rows.length>=16000).map(([key,rows])=>`${key}: ${rows!.length.toLocaleString()} of 20,000 records. Contact the workspace operator before reaching capacity.`):[];
- return {...(accessView?{access:accessView}:{}),planning:planningData(s,actorId,includeSignups,scope),taskSchedules:Object.fromEntries(visibleTasks.map(task=>[task.id,allTaskSchedules[task.id]])),calendar:getCalendar(s),calendarOverrideCount:admin||!enforced?s.fte.capacityOverrides.length:s.fte.capacityOverrides.filter(row=>visibleMemberIds.has(row.memberId)).length,capacity:{warnings,materialized:!!s.current,auditWindow:admin||!enforced?s.activity.length:visibleActivity.length},governance:visibleGovernance,teams:structuredClone(teams.filter(team=>!scope||!enforced||admin||scope.visibleTeamIds.has(team.id))),workstreams:visibleWorkstreams,members:visibleMembers.map(({googleSub:_,...member})=>({...member,lastLoginAt:loginTimes.get(member.id),...(includeSignups?{signupStatus:signupStatus(s,member.id)}:{})})),projects:visibleProjects,tasks:visibleTasks.map(task=>({...task,...(parents.has(task.id)?{parentTaskId:parents.get(task.id)}:{})})),links:visibleLinks,updates:visibleUpdates,activity:visibleActivity};
+ return {...(accessView?{access:accessView}:{}),planning:planningData(s,actorId,includeSignups,scope),taskSchedules:Object.fromEntries(visibleTasks.map(task=>[task.id,allTaskSchedules[task.id]])),calendar:getCalendar(s),calendarOverrideCount:admin||!enforced?s.fte.capacityOverrides.length:s.fte.capacityOverrides.filter(row=>visibleMemberIds.has(row.memberId)).length,capacity:{warnings,materialized:!!s.current,auditWindow:admin||!enforced?s.activity.length:visibleActivity.length},governance:visibleGovernance,teams:structuredClone(teams.filter(team=>!scope||!enforced||admin||scope.visibleTeamIds.has(team.id))),workstreams:visibleWorkstreams,members,projects:visibleProjects,tasks:visibleTasks.map(task=>({...task,...(parents.has(task.id)?{parentTaskId:parents.get(task.id)}:{})})),links:visibleLinks,updates:visibleUpdates,activity:visibleActivity};
 }
-export interface CommandContext extends OutcomeCommandContext,AutomationCommandContext {preparedScimTokens?:ReadonlyMap<string,string>}
+export interface CommandContext extends OutcomeCommandContext,AutomationCommandContext {
+ applyUpload?:(state:State,now:string)=>CommandResult;
+ preparedScimTokens?:ReadonlyMap<string,string>}
 export function applyCommand(input: State, actorId: string, raw: Envelope, now = new Date().toISOString(), teams:TeamDefinition[]=DEFAULT_TEAMS, context:CommandContext={}): {state: State; result: CommandResult} {
  const actor=activeActor(input,actorId),scope=context.actorScope??deriveActorScope(input.access,actor),enforced=accessEnforced(input),envelope=parseEnvelope(raw),c=envelope.command;
  const requestHash=commandHash(c);
  const replay=input.activity.find(a=>a.actorId===actorId&&a.requestId===envelope.requestId);
- if(replay){if(replay.requestHash!==requestHash)fail('IDEMPOTENCY_CONFLICT','รหัสคำขอนี้ถูกใช้กับข้อมูลอื่นแล้ว',409);return {state:input,result:replay.result};}
+ if(replay){if(replay.requestHash!==requestHash)fail('IDEMPOTENCY_CONFLICT','รหัสคำขอนี้ถูกใช้กับข้อมูลอื่นแล้ว',409);return {state:input,result:receiptResult(replay.result)};}
+ if(isIssue(c)||isRelease(c)||c.type==='file.reserve'||c.type==='file.complete'){
+  const state=materializeCurrent(input);
+  const result=isIssue(c)
+   ?applyIssueCommand(state,actor,c,now,{version:releaseMetadata.version,teams,kpiIds:[...context.validatedKpiIds??[]]})
+   :isRelease(c)?applyReleaseCenterCommand(state,actor,c,now,teams)
+   :context.applyUpload?.(state,now)??fail('FORBIDDEN','Private uploads unavailable.',403);
+  state.activity.push({id:uid('evt'),actorId,action:'PRIVATE_UPDATE',entityId:actorId,detail:'',createdAt:now,
+   requestId:envelope.requestId,requestHash,result:privateReceipt(actorId,result),changes:{}});
+  return {state,result};
+ }
  const s=structuredClone(input);let result: CommandResult={id:'',version:0};let detail='';let changes: Record<string,unknown>={};
  const pm=()=>{if(!workspaceAdmin(scope))fail('FORBIDDEN','เฉพาะ Workspace Admin ที่ดำเนินการนี้ได้',403);};
  const owns=(t:Task)=>{if(t.ownerId===actorId)return;if(enforced?!canManageTask(s,scope,t,'task.manage'):!workspaceAdmin(scope))fail('FORBIDDEN','คุณไม่มีสิทธิ์จัดการงานนี้',403);};
