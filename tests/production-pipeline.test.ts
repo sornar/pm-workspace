@@ -4,7 +4,24 @@ import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {childAction,nativeResult,operationEnvironment,pipelineSteps,requiresChildRetry,runSteps} from '../scripts/run-production-pipeline.ts';
+import {pipelineRecoveryDigest,childAction,nativeResult,operationEnvironment,pipelineSteps,requiresChildRetry,runSteps} from '../scripts/run-production-pipeline.ts';
+
+test('recovery requires the same digest on open, every signed step and replay',()=>{
+ const digest='b'.repeat(64);
+ assert.equal(pipelineRecoveryDigest('recovery',digest),digest);
+ assert.equal(pipelineRecoveryDigest('recovery',digest,digest),digest);
+ for(const value of [undefined,null,42,'broken','c'.repeat(64)])
+  assert.throws(()=>pipelineRecoveryDigest('recovery',value,digest),/RECOVERY_PIPELINE_SCOPE/);
+ for(const mode of ['primary','primary-resume','fallback'] as const)
+  assert.throws(()=>pipelineRecoveryDigest(mode,digest),/RECOVERY_PIPELINE_MODE/);
+});
+
+test('restored-window recovery fences the predecessor and cannot route or reopen primary',()=>{
+ const steps=pipelineSteps('recovery');
+ assert.deepEqual(steps.map(s=>s.id),['open-window','stage-fallback','stage-primary','close-primary',
+  'close-fallback','route-fallback','reopen-fallback','verify-fallback','restore-fallback']);
+ assert.ok(steps.every(s=>s.operation!=='promote'&&s.operation!=='native-reopen-primary'));
+});
 
 test('pipeline checkpoints only verified steps and resumes after signed inputs arrive', () => {
   const steps = pipelineSteps('primary');
@@ -50,7 +67,7 @@ test('an existing native or provider intent selects readback and slot credential
   writeFileSync(join(dir,round + '-stage-primary.json'),'{}');
   assert.equal(childAction(dir,round,native),'reconcile');
   assert.equal(childAction(dir,round,stage),'reconcile');
-  const source = {SMARTKPI_PRIMARY_SUPABASE_DB_URL:'fixture-primary',SMARTKPI_FALLBACK_SUPABASE_DB_URL:'fixture-standby',
+  const source = {WORKSPACE_SCOPE_ID:'fixture-scope',SMARTKPI_ISSUE_GATE_DB_URL:'injected',SMARTKPI_PRIMARY_SUPABASE_DB_URL:'fixture-primary',SMARTKPI_FALLBACK_SUPABASE_DB_URL:'fixture-standby',
     SMARTKPI_PRODUCTION_OPERATOR_DATABASE_URL:'fixture-native',UNRELATED_SECRET:'unused'};
   const env = operationEnvironment(source,stage);
   assert.equal(env.NODE_ENV,'production');
@@ -63,6 +80,18 @@ test('an existing native or provider intent selects readback and slot credential
   assert.equal(nativeEnv.SMARTKPI_PRODUCTION_NATIVE_MODE,'sql-editor');
   assert.equal(nativeEnv.SUPABASE_DB_URL,undefined);
   assert.equal(nativeEnv.UNRELATED_SECRET,undefined);
+  for(const item of steps){
+    const scoped=['stage-primary','stage-fallback','close-primary','route-primary'].includes(item.id);
+    const actual=operationEnvironment(source,item);
+    assert.equal(actual.WORKSPACE_SCOPE_ID,scoped?'fixture-scope':undefined);
+    assert.equal(actual.SMARTKPI_ISSUE_GATE_DB_URL,scoped?(item.id==='stage-fallback'?'fixture-standby':'fixture-primary'):undefined);
+    assert.equal(operationEnvironment(source,{...item,action:'reconcile'}).SMARTKPI_ISSUE_GATE_DB_URL,undefined);
+  }
+  assert.equal(operationEnvironment(source,{...native,action:'retry'}).SMARTKPI_ISSUE_GATE_DB_URL,'fixture-primary');
+  const recovery=pipelineSteps('recovery').find(x=>x.id==='route-fallback')!;
+  assert.equal(operationEnvironment(source,recovery,true).SMARTKPI_ISSUE_GATE_DB_URL,'fixture-primary');
+  assert.equal(operationEnvironment(source,{...recovery,action:'reconcile'},true).SMARTKPI_ISSUE_GATE_DB_URL,undefined);
+  for(const item of pipelineSteps('fallback'))assert.equal(operationEnvironment(source,item).SMARTKPI_ISSUE_GATE_DB_URL,undefined);
 });
 
 test('automatic retries require the corresponding child to prove its prior attempt was not applied', () => {

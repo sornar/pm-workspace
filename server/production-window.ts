@@ -17,6 +17,7 @@ export type WindowRecord = {
   project: string;
   pair: Permit['pair'];
   leaseReference: string;
+  recoverySha256?: string;
   initial: Immutable;
   target: Immutable;
   action: WindowAction;
@@ -28,7 +29,7 @@ export type WindowRecord = {
   cleanup?: StageResumeCleanupWindow;
 };
 
-type WindowScope = Pick<Permit, 'releaseId' | 'provider' | 'pair' | 'lease'>;
+type WindowScope = Pick<Permit, 'releaseId' | 'provider' | 'pair' | 'lease'> & {releaseCenter?: {recovery?: {sha256:string}}};
 
 export const sameDeployment = (a: Immutable, b: Immutable) =>
   a?.candidate === b?.candidate && a?.deployment === b?.deployment;
@@ -43,6 +44,7 @@ export function readWindow(directory: string): WindowRecord | undefined {
 export function matchesWindow(record: WindowRecord, plan: WindowScope) {
   const lease = record.cleanup?.lease ?? record.resumedFrom?.lease;
   return record.releaseId === plan.releaseId && record.project === plan.provider.project &&
+    record.recoverySha256 === plan.releaseCenter?.recovery?.sha256 &&
     record.leaseReference === plan.lease.reference && record.pair.primary === plan.pair.primary &&
     record.pair.fallback === plan.pair.fallback && (!(record.resumedFrom || record.cleanup) || (lease?.reference === plan.lease.reference &&
       lease.operator === plan.lease.operator && lease.startsAt === plan.lease.startsAt && lease.expiresAt === plan.lease.expiresAt));

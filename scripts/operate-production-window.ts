@@ -10,7 +10,7 @@ import {
   type WindowAction, type WindowRecord,
 } from '../server/production-window.ts';
 import {
-  checkedFile, cliFor, ensureExclusiveInventory, external, hostConfig, inspectRoute, json,
+  checkedFile, recoveryProof, recoveryBinding, cliFor, ensureExclusiveInventory, external, hostConfig, inspectRoute, json,
   probeHealth, readBound, releaseVerdict, verifyServing, withProductionHostLock,
 } from './operate-production-release.ts';
 
@@ -38,6 +38,8 @@ export async function operateWindow(command: Command, envelope: string) {
     need(action === 'open' || action === 'abort' || action === 'restore', 'PRODUCTION_HOST_SIGNED_RESUME_COMMAND_REQUIRED');
     if (continuing && previous!.resumedFrom) assertStageResumeHistory(directory, plan.releaseId, previous!.resumedFrom);
     need(allowed.includes(action), 'PRODUCTION_HOST_ASSIGNMENT_ACTION_OUTSIDE_PERMIT');
+    const recovery = recoveryBinding(directory,plan);
+    if (action === 'open') recoveryProof(host,directory,candidate,plan);
     const target = windowTarget(action, plan);
     const desired = action !== 'open';
     if (continuing) need(sameDeployment(previous!.target, target), 'PRODUCTION_HOST_WINDOW_TARGET_CHANGED');
@@ -91,6 +93,7 @@ export async function operateWindow(command: Command, envelope: string) {
     requireFreshWitness();
     const request: WindowRecord = {
       releaseId:plan.releaseId, project:host.provider.project, pair:plan.pair, leaseReference:plan.lease.reference,
+      ...(recovery && {recoverySha256:recovery.sha256}),
       initial:action === 'open' ? target : previous!.initial, target, action, status:'REQUESTED',
       requestedAt:new Date().toISOString(),
       ...(command==='retry' && {retryOf:windowRetryOf(previous!)}),

@@ -1,5 +1,7 @@
-import {readIssueGate} from '../server/release-issue-gate.ts';
-import {assertActiveWindow} from '../server/production-window.ts';
+import {assertRecoveryTarget,verifyRecovery,type TerminalRecovery,type RecoveryPacket} from '../server/release-recovery.ts';
+import {readIssueGate,releaseSelection,type CenterScope} from '../server/release-issue-gate.ts';
+import {assertActiveWindow,readWindow,windowArchivePath,type WindowRecord} from '../server/production-window.ts';
+import {assertDistinctStageRetirementAuthority,makeStageRetirementReceipt,publishStageRetirementReceipt,readOriginalPartialStage,readStageRetirementPermit,readStageRetirementReceipt,stageRetirementReceiptPath,validateStageRetirementWitness} from '../server/production-stage-retirement.ts';
 import {spawnSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {closeSync,existsSync,lstatSync,openSync,readFileSync,readdirSync,realpathSync,renameSync,statSync,unlinkSync,writeFileSync} from 'node:fs';
@@ -7,7 +9,7 @@ import {hostname} from 'node:os';
 import {isAbsolute,join,relative,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {checkedPackaging,checkedRuntime,checkedStagedDeployment,deploymentHost,deploymentId,dispatchRecorded,isStage,matchingRuntimeObservation,need,promotionIsTerminal,protectedStageProbeRequest,readPermit,routeCommand,selectExistingProjectStageCredential,sha256,slotFor,stageCommand,stageProbeNeedsDispatch,utc,validateDatabaseWitness,validateOpenedDatabaseWitness,verdict,
- type Authority,type Binding,type EvidenceFile,type Immutable,type Journal,type Packaging,type Permit,type Provider,type Slot} from '../server/production-host.ts';
+ type Authority,type Binding,type EvidenceFile,type Immutable,type Journal,type Packaging,type Permit,type Provider,type RouteHealthFailure,type Slot} from '../server/production-host.ts';
 
 const sourceRoot=fileURLToPath(new URL('../',import.meta.url));
 const routeNames=['stage-fallback','stage-primary','promote','rollback'] as const;
@@ -212,17 +214,50 @@ export function verifyServing(cli:Cli,host:Host,remote:Remote,expected:{deployme
 }
 
 const publicFetch=(url:string,headers:Record<string,string>={})=>fetch(url,{method:'GET',headers,cache:'no-store',redirect:'manual',signal:AbortSignal.timeout(10_000)});
-export async function probeHealth(host:Host){
+// Synchronous provider calls can block Node from noticing idle sockets closed by the peer.
+const canonicalFetch=(url:string)=>publicFetch(url,{connection:'close'});
+type ProbeTarget={provider:Pick<Provider,'domain'>};
+type RouteProbe={status:'ROUTE_VERIFIED'}|{status:'ROUTED_UNHEALTHY';routeHealthFailures:RouteHealthFailure[]};
+
+// Keep the two original GETs and fail on either endpoint. Persist no bodies, URLs, headers or error text.
+export async function probeRouteHealth(host:ProbeTarget,request:typeof publicFetch=canonicalFetch):Promise<RouteProbe>{
  const origin='https://'+host.provider.domain;
- const results=await Promise.all(['/api/health','/api/ready'].map(async path=>{
+ const paths=['/api/health','/api/ready'] as const;
+ const results=await Promise.all(paths.map(async (path):Promise<RouteHealthFailure|null>=>{
+  let response:Response;
   try{
-   const response=await publicFetch(origin+path);
-   if(response.status!==200||!response.headers.get('content-type')?.includes('application/json')){await response.body?.cancel();return false;}
-   const data=await response.json() as {ok?:boolean;mode?:string};
-   return data.ok===true&&(path!=='/api/health'||data.mode==='google');
-  }catch{return false;}
+   response=await request(origin+path);
+  }catch(error){
+   return {path,reason:error instanceof Error&&error.name==='TimeoutError'?'TIMEOUT':'TRANSPORT'};
+  }
+  const httpStatus=response.status;
+  if(httpStatus!==200||!response.headers.get('content-type')?.includes('application/json')){
+   try{await response.body?.cancel();}catch{/* The HTTP failure already determines the outcome. */}
+   return {path,reason:httpStatus===200?'CONTENT_TYPE':'HTTP_STATUS',httpStatus};
+  }
+  try{
+   const data=await response.json() as {ok?:boolean;mode?:string}|null;
+   if(data?.ok!==true)return {path,reason:'NOT_OK',httpStatus};
+   if(path==='/api/health'&&data.mode!=='google')return {path,reason:'HEALTH_MODE',httpStatus};
+   return null;
+  }catch(error){
+   const reason=error instanceof SyntaxError?'INVALID_JSON':
+    error instanceof Error&&error.name==='TimeoutError'?'TIMEOUT':'BODY_READ';
+   return {path,reason,httpStatus};
+  }
  }));
- return results.every(Boolean);
+ const routeHealthFailures=results.filter(result=>result!==null);
+ return routeHealthFailures.length?{status:'ROUTED_UNHEALTHY',routeHealthFailures}:{status:'ROUTE_VERIFIED'};
+}
+
+export function routeProbeJournal(entry:Journal,probe:RouteProbe,deployment:string,verifiedAt:string):Journal{
+ const updated:Journal={...entry,...probe,deployment,verifiedAt};
+ if(probe.status==='ROUTE_VERIFIED')delete updated.routeHealthFailures;
+ return updated;
+}
+
+export async function probeHealth(host:ProbeTarget,request:typeof publicFetch=canonicalFetch){
+ return (await probeRouteHealth(host,request)).status==='ROUTE_VERIFIED';
 }
 
 async function health(host:Host){
@@ -288,7 +323,7 @@ function prebuilt(directory:string,candidateRepo?:string,expectedSha?:string){
  return {directory:root,inputSha256:hash.digest('hex'),runtimeCount:builds,paths,bytes:total};
 }
 
-function stageJournal(directory:string,plan:RouteScope,slot:Slot):StagingJournal|undefined{
+export function stageJournal(directory:string,plan:RouteScope,slot:Slot):StagingJournal|undefined{
  const path=join(directory,plan.releaseId+'-stage-'+slot+'.json');
  if(!existsSync(path))return undefined;
  const journal=json(path) as StagingJournal;
@@ -308,19 +343,83 @@ export function readBound(directory:string,plan:RouteScope,slot:Slot):Binding|un
  return binding;
 }
 
-export async function dispatchIssueGate(directory:string,candidate:string,plan:RouteScope,stage?:Permit['artifact'],first=false){
+type GatePlan=RouteScope&{operation:string;predecessor:Immutable;releaseCenter?:CenterScope};
+
+export function recoveryBinding(directory:string,plan:RouteScope&{operation:string;releaseCenter?:CenterScope}){
+ const stages=([ 'fallback','primary' ] as const).map(slot=>stageJournal(directory,plan,slot));
+ const ref=plan.releaseCenter?.recovery;
+ if(ref!==undefined)need(ref&&hex64.test(ref.sha256),'RECOVERY_EVIDENCE_REQUIRED');
+ assertRecoveryTarget(plan.operation,stages,ref?.sha256);
+ return ref;
+}
+
+export function recoveryProof(host:Host,directory:string,candidate:string,plan:GatePlan,terminal?:TerminalRecovery){
+ const ref=recoveryBinding(directory,plan);
+ if(!ref)return;
+ const bytes=readFileSync(checkedFile(ref,candidate));
+ need(sha256(bytes)===ref.sha256,'RECOVERY_EVIDENCE_CHANGED');
+ const packet=JSON.parse(bytes.toString('utf8')) as RecoveryPacket;
+ const original=packet.previous.proof;
+ const id=original.journal.releaseId;
+ need(/^[a-f0-9]{8,32}$/.test(id)&&hex40.test(plan.pair.fallback),'RECOVERY_SOURCE_MISMATCH');
+ const archive=windowArchivePath(directory,id,!!original.window.resumedFrom);
+ const prior={journal:json(join(directory,id+'-promote.json')) as Journal,window:json(archive) as WindowRecord};
+ const result=spawnSync('git',['--no-replace-objects','-C',candidate,'show',plan.pair.fallback+':package.json'],{
+  cwd:sourceRoot,windowsHide:true,timeout:10000,maxBuffer:256*1024,encoding:'utf8',
+  env:{NODE_ENV:'production',...Object.fromEntries(Object.entries(process.env).filter(([name])=>/^(PATH|SYSTEMROOT|WINDIR)$/i.test(name)))}});
+ need(result.status===0&&!result.signal&&!result.error,'RECOVERY_FALLBACK_VERSION_UNAVAILABLE');
+ const version=(json(join(candidate,'package.json')) as {version:string}).version;
+ return verifyRecovery(plan,packet,host.authorities,host.authorities,prior,version,JSON.parse(result.stdout).version,Date.now(),terminal);
+}
+
+export async function dispatchIssueGate(host:Host,directory:string,candidate:string,plan:GatePlan,stage?:Permit['artifact'],first=false){
  const version=(json(join(candidate,'package.json')) as {version:string}).version;
  const previous=first?[]:[stageJournal(directory,plan,'fallback')?.releaseCenterSha256];
  if(!stage)previous.push(stageJournal(directory,plan,'primary')?.releaseCenterSha256);
  const writers=stage?.writers??readBound(directory,plan,'primary')?.writers;
  need(writers,'PRODUCTION_HOST_RELEASE_WRITER_BINDING_REQUIRED');
- return readIssueGate(plan,version,previous,writers);
+ return readIssueGate(plan,version,previous,writers,recoveryProof(host,directory,candidate,plan)?.fallbackVersion);
 }
 
-function checkEarlierIntents(directory:string,plan:Permit){
+export function historicalStageAuthorities(host:Host){
+ const history=host.stageHistoryAuthorities;
+ need(Array.isArray(history)&&history.length>0&&history.every(authority=>Array.isArray(authority.operations)&&
+  authority.operations.some(operation=>operation==='stage-fallback'||operation==='stage-primary')&&
+  authority.operations.every(operation=>operation==='stage-fallback'||operation==='stage-primary'||operation==='assignment-window')),
+ 'PRODUCTION_HOST_STAGE_HISTORY_AUTHORITY_REQUIRED');
+ return history;
+}
+
+function readRetirementEvidence(ref:EvidenceFile,candidate:string){
+ const path=external(ref.file,candidate);
+ const info=statSync(path);
+ need(info.isFile()&&info.size>0&&info.size<=1024*1024,'PRODUCTION_HOST_EVIDENCE_FILE_INVALID');
+ const bytes=readFileSync(path);
+ need(bytes.length<=1024*1024&&sha256(bytes)===ref.sha256,'PRODUCTION_HOST_EVIDENCE_DIGEST_MISMATCH');
+ return bytes;
+}
+
+function readStageRetirement(directory:string,releaseId:string,host:Host,candidate:string){
+ const receipt=stageRetirementReceiptPath(directory,releaseId);
+ if(!existsSync(receipt))return undefined;
+ need(lstatSync(receipt).isFile(),'PRODUCTION_HOST_STAGE_RETIREMENT_RECEIPT_INVALID');
+ const checked=readStageRetirementReceipt(json(receipt),directory,host.provider,host.authorities,
+  historicalStageAuthorities(host),ref=>readRetirementEvidence(ref,candidate));
+ need(checked.plan.releaseId===releaseId,'PRODUCTION_HOST_STAGE_RETIREMENT_RECEIPT_INVALID');
+ return checked;
+}
+
+export function assertStageRoundNotRetired(directory:string,releaseId:string,host:Host,candidate:string){
+ need(!readStageRetirement(directory,releaseId,host,candidate),'PRODUCTION_HOST_STAGE_RETIREMENT_ROUND_CLOSED');
+}
+
+export function checkEarlierIntents(directory:string,plan:Permit,host:Host,candidate:string){
  const files=readdirSync(directory).filter(name=>/^[a-f0-9]{8,32}-(stage-primary|stage-fallback|promote|rollback)\.json$/.test(name));
  const journals=files.map(name=>json(join(directory,name)) as Journal);
- for(const journal of journals){
+ for(const [index,journal] of journals.entries()){
+  if(journal.project===plan.provider.project&&journal.releaseId!==plan.releaseId&&journal.operation==='stage-fallback'&&
+   journal.status==='READY_AWAITING_BINDING'&&files[index]===journal.releaseId+'-stage-fallback.json'&&
+   readStageRetirement(directory,journal.releaseId,host,candidate))continue;
   const isKnownUnhealthyPrimary=journal.operation==='promote'&&journal.status==='ROUTED_UNHEALTHY'&&
    ((plan.operation==='rollback'&&journal.releaseId===plan.releaseId&&journal.deployment===plan.staged?.primary.deployment)||
     journals.some(other=>other.operation==='rollback'&&other.status==='ROLLBACK_VERIFIED'&&other.releaseId===journal.releaseId&&
@@ -418,11 +517,11 @@ async function requestScopedStageProbe(stage:{id:string;url:string},provider:Pro
  }catch{return false;}
 }
 
-export async function verifyProtectedStage(cli:Cli,host:Host,plan:Permit,journal:Journal,candidateId:string|undefined,expectedHost?:string){
+export async function verifyProtectedStage(cli:Cli,host:Host,plan:Permit,journal:Journal,candidateId:string|undefined,expectedHost?:string,request=publicFetch){
  need(candidateId&&deploymentId.test(candidateId),'PRODUCTION_HOST_PROVIDER_STAGE_IDENTITY_INVALID');
  const {id,url}=checkedStagedDeployment(api(cli,'/v13/deployments/'+candidateId,host),plan,journal);
  need(id===candidateId&&(!expectedHost||url===expectedHost),'PRODUCTION_HOST_PROVIDER_STAGE_IDENTITY_INVALID');
- const anonymous=await publicFetch('https://'+url+'/api/health');
+ const anonymous=await request('https://'+url+'/api/health');
  const sso=new URL(anonymous.headers.get('location')??'/','https://'+url);
  await anonymous.body?.cancel();
  need(anonymous.status===302&&sso.origin==='https://vercel.com'&&sso.pathname==='/sso-api','PRODUCTION_HOST_STAGE_PROTECTION_WRONG');
@@ -470,13 +569,67 @@ async function reconcile(cli:Cli,host:Host,plan:Permit,directory:string,file:str
  const current=remote.alias.deploymentId??remote.alias.deployment?.id;
  if(current===plan.predecessor.deployment)return {status:'ROUTE_OUTCOME_UNCONFIRMED',deployment:target.deployment};
  verifyServing(cli,host,remote,target);
- const servingHealthy=await probeHealth(host);
+ const probe=await probeRouteHealth(host);
  const final=inspectRoute(cli,host,plan);
  ensureExclusiveInventory(final,directory,plan);
  verifyServing(cli,host,final,target);
- const status=servingHealthy?'ROUTE_VERIFIED':'ROUTED_UNHEALTHY';
- journalSave(file,{...entry,status,deployment:target.deployment,verifiedAt:new Date().toISOString()});
- return {status:servingHealthy?'ROUTE_VERIFIED_AWAITING_NATIVE_REOPEN':status,deployment:target.deployment};
+ const {status}=probe;
+ journalSave(file,routeProbeJournal(entry,probe,target.deployment,new Date().toISOString()));
+ return {status:status==='ROUTE_VERIFIED'?'ROUTE_VERIFIED_AWAITING_NATIVE_REOPEN':status,deployment:target.deployment};
+}
+
+type StageRetirementIo = {cli:Cli;request:typeof publicFetch};
+
+export async function executeStageRetirement(host:Host,directory:string,candidate:string,envelope:unknown,connect:()=>StageRetirementIo){
+ const authorized=readStageRetirementPermit(envelope,host.provider,host.authorities,Date.now(),true);
+ const {plan,permitSha256}=authorized;
+ const receiptPath=stageRetirementReceiptPath(directory,plan.releaseId);
+ const originals=historicalStageAuthorities(host);
+ assertDistinctStageRetirementAuthority(authorized,host.authorities,originals);
+ const readEvidence=(ref:EvidenceFile)=>readRetirementEvidence(ref,candidate);
+ const readWitness=()=>JSON.parse(readEvidence(plan.databaseWitness).toString('utf8')) as unknown;
+ return withProductionHostLock(directory,plan,async()=>{
+  const existing=readStageRetirement(directory,plan.releaseId,host,candidate);
+  if(existing){
+   need(existing.permitSha256===permitSha256,'PRODUCTION_HOST_STAGE_RETIREMENT_RECEIPT_INVALID');
+   return {status:existing.receipt.status,releaseId:plan.releaseId,deployment:plan.fallback.deployment,receipt:receiptPath};
+  }
+  readStageRetirementPermit(envelope,host.provider,host.authorities);
+  const {originalPermit,journal,window}=readOriginalPartialStage(directory,plan,originals,readEvidence);
+  need(JSON.stringify(readWindow(directory))===JSON.stringify(window),'PRODUCTION_HOST_STAGE_RETIREMENT_WINDOW_NOT_RESTORED');
+  validateStageRetirementWitness(plan,readWitness());
+  const {cli,request}=connect();
+  function verifyRoute(){
+   const inventory=inspectRoute(cli,host,originalPermit,true,[{deployment:plan.fallback.deployment,nonce:journal.nonce!}]);
+   ensureExclusiveInventory(inventory,directory,originalPermit);
+   need(inventory.deployments.length===1,'PRODUCTION_HOST_STAGE_RETIREMENT_INVENTORY_MISMATCH');
+   verifyServing(cli,host,inventory,plan.predecessor);
+  }
+  verifyRoute();
+  const [healthy]=await Promise.all([probeHealth(host,request),
+   verifyProtectedStage(cli,host,originalPermit,journal,plan.fallback.deployment,journal.host,request)]);
+  need(healthy,'PRODUCTION_HOST_CANONICAL_SMOKE_FAILED');
+  verifyRoute();
+  const verifiedAt=new Date().toISOString();
+  readStageRetirementPermit(envelope,host.provider,host.authorities,Date.parse(verifiedAt));
+  readOriginalPartialStage(directory,plan,originals,readEvidence,Date.parse(verifiedAt));
+  validateStageRetirementWitness(plan,readWitness(),Date.parse(verifiedAt));
+  need(JSON.stringify(readWindow(directory))===JSON.stringify(window),'PRODUCTION_HOST_STAGE_RETIREMENT_WINDOW_NOT_RESTORED');
+  const receipt=makeStageRetirementReceipt(authorized,verifiedAt);
+  publishStageRetirementReceipt(receiptPath,receipt);
+  return {status:receipt.status,releaseId:plan.releaseId,deployment:plan.fallback.deployment,receipt:receiptPath};
+ });
+}
+
+async function retirePartialStage(path:string){
+ const host=hostConfig();
+ const envelope=json(external(path));
+ const {plan}=readStageRetirementPermit(envelope,host.provider,host.authorities,Date.now(),true);
+ const candidate=realpathSync(plan.verification.candidateRepo);
+ external(path,candidate);
+ external(process.env.SMARTKPI_PRODUCTION_HOST_FILE!,candidate);
+ const directory=external(host.stateDirectory,candidate);
+ return executeStageRetirement(host,directory,candidate,envelope,()=>({cli:cliFor(host,candidate),request:publicFetch}));
 }
 
 async function main(args:string[]){
@@ -495,6 +648,10 @@ async function main(args:string[]){
   need(expect&&hex40.test(expect),'PRODUCTION_HOST_EXPECTED_COMPILED_SHA_REQUIRED');
   return {status:'INPUT_FINGERPRINT',...prebuilt(path,undefined,expect)};
  }
+ if(mode==='retire-partial-stage'){
+  need(!expect,'PRODUCTION_HOST_COMMAND_INVALID');
+  return retirePartialStage(path);
+ }
  need(['apply','reconcile','verify'].includes(mode)&&!expect,'PRODUCTION_HOST_COMMAND_INVALID');
  const host=hostConfig();
  const {plan,permitSha256}=readPermit(json(external(path)),host.provider,host.authorities,Date.now(),mode==='reconcile');
@@ -506,9 +663,16 @@ async function main(args:string[]){
  const cli=cliFor(host,candidate);
  const name=join(directory,plan.releaseId+'-'+plan.operation+'.json');
  return withProductionHostLock(directory,plan,async()=>{
+  assertStageRoundNotRetired(directory,plan.releaseId,host,candidate);
+  const recovery=recoveryBinding(directory,plan);
   if(mode==='verify'){
    const journal=json(name) as Journal;
    const target=plan.staged?.[slotFor(plan.operation)];
+   if(recovery){
+    const version=(json(join(candidate,'package.json')) as {version:string}).version;
+    need(journal.recoverySha256===recovery.sha256&&journal.releaseCenterSha256===releaseSelection(plan,version).digest,
+      'RECOVERY_ROUTE_CHANGED');
+   }
    need(target&&routed.includes(journal.status)&&journal.releaseId===plan.releaseId&&journal.project===host.provider.project&&
     journal.deployment===target.deployment&&journal.operation===plan.operation&&journal.pair?.primary===plan.pair.primary&&journal.pair.fallback===plan.pair.fallback,
    'PRODUCTION_HOST_EXACT_ROUTE_NOT_VERIFIED');
@@ -532,7 +696,7 @@ async function main(args:string[]){
   }
   need(!existsSync(name),'PRODUCTION_HOST_EXISTING_INTENT_RECONCILE_FIRST');
   assertActiveWindow(directory,plan);
-  checkEarlierIntents(directory,plan);
+  checkEarlierIntents(directory,plan,host,candidate);
   const bound={primary:readBound(directory,plan,'primary'),fallback:readBound(directory,plan,'fallback')};
   const reportSha256=releaseVerdict(plan,host,candidate,isStage(plan.operation)?'stage-preflight':'preflight');
   const witness=json(checkedFile(plan.databaseWitness,candidate));
@@ -556,15 +720,15 @@ async function main(args:string[]){
    verifyExistingStage(cli,host,plan,'fallback',bound.fallback,plan.staged?.fallback.deployment);
    if(!artifact)verifyExistingStage(cli,host,plan,'primary',bound.primary,plan.staged?.primary.deployment);
   }
-  const releaseCenterSha256=plan.operation==='rollback'?undefined:
-   await dispatchIssueGate(directory,candidate,plan,plan.artifact,plan.operation==='stage-fallback');
+  const releaseCenterSha256=plan.operation==='rollback'&&!recovery?undefined:
+   await dispatchIssueGate(host,directory,candidate,plan,plan.artifact,plan.operation==='stage-fallback');
   assertActiveWindow(directory,plan);
   need(validateDatabaseWitness(plan,witness,bound)===databaseEpoch,'PRODUCTION_HOST_EPOCH_CHANGED');
   const now=Date.now();
   need(now<Date.parse(plan.lease.expiresAt),'PRODUCTION_HOST_LEASE_EXPIRED_BEFORE_EXECUTION');
   const nonce=artifact?randomBytes(32).toString('hex'):undefined;
   const expiresAt=artifact?new Date(Math.min(Date.parse(plan.lease.expiresAt),now+90*60_000)).toISOString():undefined;
-  const entry:StagingJournal={releaseId:plan.releaseId,operation:plan.operation,permitSha256,releaseCenterSha256,project:host.provider.project,pair:plan.pair,
+  const entry:StagingJournal={releaseId:plan.releaseId,operation:plan.operation,permitSha256,releaseCenterSha256,recoverySha256:recovery?.sha256,project:host.provider.project,pair:plan.pair,
    predecessor:plan.predecessor,requestedAt:new Date(now).toISOString(),status:'REQUESTED',nonce,expiresAt,databaseEpoch,
    leaseReference:plan.lease.reference,leaseExpiresAt:plan.lease.expiresAt,
    archiveSha256:plan.artifact?.archiveSha256,inputSha256:artifact?.inputSha256,

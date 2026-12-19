@@ -3,7 +3,7 @@ import {fileURLToPath} from 'node:url';
 import {need} from '../server/production-host.ts';
 import {readOriginalStagePair, readStageResumePermit, requireStageResumeWindow, validateStageResumeDatabase} from '../server/production-stage-resume.ts';
 import {assertStageResumeHistory, observeWindow, readWindow, sendWindowChange, windowRetryOf, type WindowRecord} from '../server/production-window.ts';
-import {checkedFile, cliFor, external, hostConfig, inspectRoute, json, probeHealth, releaseVerdict, verifyProtectedStage, verifyServing, withProductionHostLock} from './operate-production-release.ts';
+import {checkedFile, cliFor, external, historicalStageAuthorities, hostConfig, inspectRoute, json, probeHealth, releaseVerdict, verifyProtectedStage, verifyServing, withProductionHostLock} from './operate-production-release.ts';
 
 async function operateStageResume(command: string, envelope: string) {
   need(command === 'apply' || command === 'reconcile' || command === 'retry', 'PRODUCTION_HOST_STAGE_RESUME_COMMAND_INVALID');
@@ -14,10 +14,9 @@ async function operateStageResume(command: string, envelope: string) {
   external(process.env.SMARTKPI_PRODUCTION_HOST_FILE!, candidate);
   const directory = external(host.stateDirectory, candidate);
   const cli = cliFor(host, candidate);
-  const trustedHistory = host.stageHistoryAuthorities;
-  need(Array.isArray(trustedHistory) && trustedHistory.length > 0 && trustedHistory.every(authority =>
-    Array.isArray(authority.operations) && authority.operations.length > 0 && authority.operations.every(operation => operation === 'stage-fallback' || operation === 'stage-primary')),
-  'PRODUCTION_HOST_STAGE_HISTORY_AUTHORITY_REQUIRED');
+  const trustedHistory = historicalStageAuthorities(host).map(authority => ({
+    ...authority, operations: authority.operations.filter(operation => operation === 'stage-fallback' || operation === 'stage-primary'),
+  }));
 
   return withProductionHostLock(directory, plan, async () => {
     const {archived, history, original} = readOriginalStagePair(directory, plan, permitSha256, trustedHistory, ref => json(checkedFile(ref, candidate)));

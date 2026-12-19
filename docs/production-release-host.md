@@ -96,6 +96,20 @@ node --experimental-strip-types scripts/operate-production-release.ts verify <ab
 
 ถ้า process หยุดและทิ้ง lock ใช้ `inspect` เพื่ออ่าน release ID, operation และ digest ของ lock ให้ authority ที่มี `recover-lock` ลงนาม payload `smartkpi.production-host-lock-recovery.v1` พร้อม `operation: 'recover-lock'`, `project`, `releaseId`, `lockedOperation`, `lockSha256`, `approvalReference`, `startsAt` และ `expiresAt` หลังตรวจว่า PID บน host เดิมจบจริง เครื่องมือจะเก็บ lock เดิมไว้ใน archive และรักษา intent สำหรับ reconciliation
 
+### ปิด Stage intent หลังคืน Auto-assign
+
+ใช้เมื่อ Stage Fallback อยู่ที่ `READY_AWAITING_BINDING` และ assignment window เดิมอ่านยืนยัน `abort/RESTORED` แล้ว ขั้นนี้ต้องได้รับคำอนุมัติแยกจาก Stage และใช้ authority ที่อนุญาตเฉพาะ `retire-partial-stage` ภายใต้ lease ที่มีผล Host ต้อง pin public key ของ authority นี้ใน `authorities` และ public key ของผู้ลงนาม Stage เดิมใน `stageHistoryAuthorities`
+
+เตรียม signed payload `smartkpi.production-stage-retirement.v1` ให้ผูกกับ project, pair, incumbent, epoch, exact immutable Fallback, SHA-256 ของ Stage journal และ window archive, permit เดิมทั้ง Stage และ abort และหลักฐานฐานข้อมูลแบบอ่านอย่างเดียวอายุไม่เกินห้านาที ใช้ schema `smartkpi.production-stage-retirement-witness.v1` สำหรับ witness ของ incumbent ที่ยังเปิดเขียน
+
+```text
+node --experimental-strip-types scripts/operate-production-release.ts retire-partial-stage <signed-retirement-envelope>
+```
+
+ตัวควบคุมถือ host lock ขณะตรวจ Auto-assign เปิดอยู่, canonical และ health ของ incumbent ถูกต้อง, Fallback เดิมยังมี protection และไม่มี deployment intent หรือ native cutover ขั้นถัดไปในรอบเดิม จากนั้นเขียน `STAGE_RETIRED_UNBOUND` เป็น receipt แยกที่ตรวจย้อนกลับถึงหลักฐานเดิมได้ Release ID ใหม่จึงผ่านตัวตรวจ intent ของรอบก่อนเมื่อ receipt ยังตรงกับหลักฐานที่ลงนาม การกู้คืนแบบนี้คงเงื่อนไข runtime binding และการอนุมัติ Stage/Promote ของรอบใหม่
+
+ให้เก็บหลักฐานต้นฉบับและ pin public key สำหรับตรวจ receipt ไว้ในโปรไฟล์ที่ใช้ Stage รอบถัดไป สำหรับผู้ลงนามเดิม ให้คง scope `assignment-window` ใน `stageHistoryAuthorities` เฉพาะเมื่อ key เดิมได้รับสิทธิ์นั้นจริง Window archive รุ่นเดิมยืนยันผลคืนค่า ส่วน signed abort permit ที่ตรวจแยกยืนยันสิทธิ์ของรอบและ lease ที่ตรงกัน
+
 ```text
 node --experimental-strip-types scripts/recover-production-host-lock.ts inspect
 node --experimental-strip-types scripts/recover-production-host-lock.ts archive <absolute-recovery-envelope>
@@ -202,7 +216,18 @@ Controller ตรวจว่า Production ยังเสิร์ฟ incumben
 node --experimental-strip-types scripts/run-production-pipeline.ts primary <release-id> <absolute-signed-input-directory> 1800
 node --experimental-strip-types scripts/run-production-pipeline.ts primary-resume <release-id> <absolute-signed-input-directory> 1800
 node --experimental-strip-types scripts/run-production-pipeline.ts fallback <release-id> <absolute-signed-input-directory> 1800
+node --experimental-strip-types scripts/run-production-pipeline.ts recovery <new-release-id> <absolute-signed-input-directory> 1800
 ```
+
+### การตรวจ Issue และบันทึกผลการปล่อยรุ่น
+
+ให้ผู้มีสิทธิ์ลงนาม `releaseCenter` โดยผูก version, actorId ของผู้ดูแลที่ยัง active และ issueIds กับคู่ commit ก่อนเริ่ม Stage ทั้งสอง slot ต้องใช้รายการเดียวกัน ตัวรันส่ง `WORKSPACE_SCOPE_ID` และ URL บัญชี workspace ตาม slot ให้ตัวตรวจอ่านข้อมูลเฉพาะตอน Stage ก่อนปิด writer และก่อนเปลี่ยนเส้นทางไป Primary หรือ Fallback ในรอบกู้คืน เก็บค่าใน secret store ของ host ห้ามส่งให้ CI
+
+กรณี Primary ผ่าน health แต่พบปัญหาหลังคืน Auto-assign แล้ว ให้ใช้โหมด `recovery` ด้วย release ID และ lease ใหม่ พร้อมคำอนุมัติ `prepare-rollback` แยกต่างหากในแพ็กเกจ `smartkpi.fallback-preparation.v1` ที่ผูกคู่เดิม ผู้ดูแล เวอร์ชัน Fallback และ digest ของผล Promote เดิมที่ลงนามแล้ว ตรวจเทียบกับ journal และ window ที่เก็บบน host ก่อนเปิดรอบ ทุก permit ในรอบต้องอ้างไฟล์เดียวกันด้วย `releaseCenter.recovery` และ SHA-256 เดียวกัน ยืนยัน G1–G6 และสิทธิ์แยกทุกขั้นเช่นเดิม ใช้ชุดเปิด window และ Stage ทั้งสอง slot ตามด้วย `close-primary.json` แล้วใช้ชุด Fallback ทั้งหมดบน fence เดิม ตรวจ Critical ของเวอร์ชัน Fallback ซ้ำขณะปิด writer ด้วยบัญชี workspace ที่ผูกกับคู่รุ่น ห้าม Promote หรือเปิด writer ของ Primary ในรอบนี้ หากระบบเดิมไม่ผ่าน health ให้หยุดตามขั้นตอน incident เดิม
+
+หลังยืนยัน route, writer epoch, health, Auto-assign และเฝ้าดูครบแล้ว ใช้ `scripts/reconcile-issue-release.ts deliver` บน host ด้วย permit ส่งผลที่ยังมีอายุ, Stage permit ของ writer และหลักฐานที่ลงนามตรงกับ journal และ window หากต้องส่งซ้ำด้วย lease ใหม่ ให้คง proof เดิมและแนบ permit ที่ครอบคลุมช่วงเฝ้าดูใน `releaseCenter.observationPermit` ตรวจช่วงเวลาของการเตรียมกู้คืนจาก Stage ทั้งสอง slot, route และ window ที่เสร็จแล้วเท่านั้น สิทธิ์ย้อนหลังใช้เพื่อยืนยันหลักฐานเท่านั้น การเขียนใช้ lease และ witness ปัจจุบัน
+
+### การทำงานต่อจาก Stage
 
 โหมด `primary-resume` เริ่มด้วย `resume-window.json` แล้วใช้ `close-primary.json`, `route-primary.json`, `reopen-primary.json`, `verify-primary.json` และ `restore-primary.json` หลัง window เปิด ตัวรันผูก checkpoints กับ digest ของ resumed lease และซอง resume และยืนยัน canonical, API health, readiness และ Auto-assign ON สดหลัง restore ก่อนรายงานผลสุดท้าย
 

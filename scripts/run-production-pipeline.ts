@@ -10,7 +10,7 @@ import {assertNoIncompatibleStageResumeCheckpoints, readStageResumePermit, requi
 import {assertStageResumeHistory, readWindow, windowArchivePath} from '../server/production-window.ts';
 
 type Tool = 'window' | 'release' | 'native' | 'stage-resume';
-type Flow = 'primary' | 'primary-resume' | 'fallback';
+type Flow = 'primary' | 'primary-resume' | 'fallback' | 'recovery';
 type Step = {id:string; tool:Tool; operation:string; action:string; success:string[]};
 type NativeEvidence = {witness:string;sha256:string;phase:'open'|'closed';epoch:number;cutoff?:{epoch:number;highWater:number;closedAt:string}};
 type SqlEditorHandoff = {sql:string;sqlSha256:string;readbackSql:string;readbackSqlSha256:string;signedReadback:string;challenge:string;expiresAt:string};
@@ -20,6 +20,9 @@ const step = (id:string, tool:Tool, operation:string, action:string, ...success:
   ({id, tool, operation, action, success});
 
 export function pipelineSteps(flow:Flow):Step[] {
+  // After a restored promotion the verified predecessor is still serving.
+  // Fence it once, then require the existing-fence rollback permits.
+  if(flow==='recovery')return [...pipelineSteps('primary').slice(0,4),...pipelineSteps('fallback')];
   const slot = flow === 'fallback' ? 'fallback' : 'primary';
   const target = slot === 'primary' ? 'promote' : 'rollback';
   const result = slot === 'primary' ? 'PRODUCTION_RELEASE_VERIFIED' : 'PRODUCTION_ROLLBACK_VERIFIED';
@@ -37,7 +40,17 @@ export function pipelineSteps(flow:Flow):Step[] {
   ];
 }
 
-export function operationEnvironment(input:Readonly<Record<string,string|undefined>>, step:Pick<Step,'tool'|'operation'|'action'>) {
+// The dispatcher checks consistency only. Each child still verifies the signed permit and its authority.
+export function pipelineRecoveryDigest(flow:Flow,value:unknown,expected?:string){
+  if(flow!=='recovery'){
+    need(value===undefined&&expected===undefined,'RECOVERY_PIPELINE_MODE');
+    return;
+  }
+  need(typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)&&(!expected||expected===value),'RECOVERY_PIPELINE_SCOPE');
+  return value;
+}
+
+export function operationEnvironment(input:Readonly<Record<string,string|undefined>>, step:Pick<Step,'tool'|'operation'|'action'>, recovery=false) {
   const inherited = Object.fromEntries(Object.entries(input).filter(([key]) =>
     /^(PATH|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|SYSTEMROOT|PROGRAMDATA|TEMP|TMP|TMPDIR|LANG|LC_ALL|XDG_CONFIG_HOME|XDG_CACHE_HOME|HTTPS_PROXY|HTTP_PROXY|NO_PROXY|VERCEL_TOKEN|GITHUB_TOKEN|SMARTKPI_PRODUCTION_HOST_FILE)$/i.test(key)));
   const env:NodeJS.ProcessEnv={...inherited,NODE_ENV:'production'};
@@ -49,6 +62,15 @@ export function operationEnvironment(input:Readonly<Record<string,string|undefin
       for (const name of Object.values(stores)) env[name] = input['SMARTKPI_' + slot.toUpperCase() + '_' + name];
     }
     env.SMARTKPI_STAGE_PROBE_BYPASS = input.SMARTKPI_STAGE_PROBE_BYPASS;
+  }
+  const stageApply=step.tool==='release'&&step.action==='apply'&&['stage-fallback','stage-primary'].includes(step.operation);
+  const close=step.tool==='native'&&step.operation==='native-close-primary'&&['apply','retry'].includes(step.action);
+  const promote=step.tool==='release'&&step.operation==='promote'&&step.action==='apply';
+  const recoveryRoute=recovery&&step.tool==='release'&&step.operation==='rollback'&&step.action==='apply';
+  if(stageApply||close||promote||recoveryRoute){
+    const slot=step.operation==='stage-fallback'?'FALLBACK':'PRIMARY';
+    env.WORKSPACE_SCOPE_ID=input.WORKSPACE_SCOPE_ID;
+    env.SMARTKPI_ISSUE_GATE_DB_URL=input['SMARTKPI_'+slot+'_SUPABASE_DB_URL'];
   }
   return env;
 }
@@ -110,10 +132,10 @@ export function nativeResult(status:string, raw:Record<string,unknown>, director
   return {status};
 }
 
-function invoke(current:Step, action:string, permit:string, directory:string):Result {
+function invoke(current:Step, action:string, permit:string, directory:string, recovery:boolean):Result {
   const script = fileURLToPath(new URL('./operate-production-' + current.tool + '.ts',import.meta.url));
   const run = spawnSync(process.execPath,['--experimental-strip-types',script,action,permit], {
-    env:operationEnvironment(process.env,{...current,action}), encoding:'utf8', windowsHide:true,
+    env:operationEnvironment(process.env,{...current,action},recovery), encoding:'utf8', windowsHide:true,
     timeout:8*60_000, maxBuffer:256*1024,
   });
   if (run.error || run.signal) return {status:'CHILD_OUTCOME_UNCONFIRMED'};
@@ -155,10 +177,13 @@ function storeOnce(path:string, bytes:Buffer|string) {
 }
 
 function runCycle(flow:Flow, round:string, inbox:string, directory:string, project:string, prefix:string, resume?:ResumeContext) {
+  const window=readWindow(directory);
+  let digest=window?.releaseId===round?window.recoverySha256:undefined;
   const checkpointPath = (current:Step) => join(directory, prefix + '-' + current.id + '.json');
   const completed = (current:Step) => {
     if (!existsSync(checkpointPath(current))) return false;
-    const record = json(checkpointPath(current)) as {round:string;project:string;step:string;status:string;resumePermitSha256?:string};
+    const record = json(checkpointPath(current)) as {round:string;project:string;step:string;status:string;resumePermitSha256?:string;recoverySha256?:string};
+    digest=pipelineRecoveryDigest(flow,record.recoverySha256,digest);
     need(record.round === round && record.project === project && record.step === current.id && current.success.includes(record.status) &&
       record.resumePermitSha256 === resume?.permitSha256,
       'PRODUCTION_HOST_PIPELINE_CHECKPOINT_INVALID');
@@ -173,7 +198,8 @@ function runCycle(flow:Flow, round:string, inbox:string, directory:string, proje
       return {status:'AWAITING_SIGNED_INPUT',...(evidence && {nativeEvidence:evidence})};
     }
     const envelope = json(path,256*1024) as {payload:string};
-    const payload = JSON.parse(envelope.payload) as {releaseId:string;operation:string;verification:{candidateRepo:string};lease?:Permit['lease']};
+    const payload = JSON.parse(envelope.payload) as {releaseId:string;operation:string;verification:{candidateRepo:string};lease?:Permit['lease'];releaseCenter?:{recovery?:{sha256:string}}};
+    digest=pipelineRecoveryDigest(flow,payload.releaseCenter?.recovery?.sha256,digest);
     need(payload.releaseId === round && payload.operation === current.operation,'PRODUCTION_HOST_PIPELINE_ENVELOPE_SCOPE_MISMATCH');
     if (resume) need(payload.lease && stageResumeCheckpointPrefix({releaseId:round,lease:payload.lease}) === prefix,
       'PRODUCTION_HOST_STAGE_RESUME_PIPELINE_LEASE_MISMATCH');
@@ -185,14 +211,14 @@ function runCycle(flow:Flow, round:string, inbox:string, directory:string, proje
     const fixed = join(directory,round + '-permit-' + sha256(bytes) + '.json');
     storeOnce(fixed,bytes);
     const action = childAction(directory,round,current);
-    const result = invoke(current,action,fixed,directory);
+    const result = invoke(current,action,fixed,directory,flow==='recovery');
     // Each child serializes and counts the actual durable retry before the remote operation.
-    if (requiresChildRetry(current.tool,action,result.status)) return invoke(current,'retry',fixed,directory);
+    if (requiresChildRetry(current.tool,action,result.status)) return invoke(current,'retry',fixed,directory,flow==='recovery');
     return result;
   };
   return runSteps(pipelineSteps(flow),completed,execute,(current,result)=>{
     // Child controls serialize mutations. Concurrent drivers can only record the same verified step.
-    const record = JSON.stringify({round,project,step:current.id,status:result.status,
+    const record = JSON.stringify({round,project,step:current.id,status:result.status,recoverySha256:digest,
       ...(resume && {resumePermitSha256:resume.permitSha256}),
       ...(result.nativeEvidence && {nativeEvidence:result.nativeEvidence})}) + '\n';
     storeOnce(checkpointPath(current),record);
@@ -200,7 +226,7 @@ function runCycle(flow:Flow, round:string, inbox:string, directory:string, proje
 }
 
 async function main([mode,round,path,waitSeconds='0',...extra]:string[]) {
-  need((mode === 'primary' || mode === 'primary-resume' || mode === 'fallback') && /^[a-f0-9]{8,32}$/.test(round ?? '') &&
+  need((mode === 'primary' || mode === 'primary-resume' || mode === 'fallback' || mode === 'recovery') && /^[a-f0-9]{8,32}$/.test(round ?? '') &&
     isAbsolute(path ?? '') && /^\d{1,5}$/.test(waitSeconds) && Number(waitSeconds) <= 7200 && !extra.length,
     'PRODUCTION_HOST_PIPELINE_ARGUMENTS_INVALID');
   const host = hostConfig(), directory = external(host.stateDirectory), inbox = external(path);
@@ -208,7 +234,7 @@ async function main([mode,round,path,waitSeconds='0',...extra]:string[]) {
   const deadline = Date.now() + Number(waitSeconds)*1000;
   const active = readWindow(directory);
   const previouslyResumed = active?.releaseId === round && !!active.resumedFrom;
-  need(mode !== 'primary' || !previouslyResumed,'PRODUCTION_HOST_STAGE_RESUME_PIPELINE_MODE_REQUIRED');
+  need((mode !== 'primary' && mode !== 'recovery') || !previouslyResumed,'PRODUCTION_HOST_STAGE_RESUME_PIPELINE_MODE_REQUIRED');
   const resumeMode = mode === 'primary-resume' || (mode === 'fallback' && previouslyResumed);
   const resumeFile = join(inbox,'resume-window.json');
   let resume:ResumeContext|undefined;
@@ -231,6 +257,7 @@ async function main([mode,round,path,waitSeconds='0',...extra]:string[]) {
     // A confirmed unhealthy primary selects recovery. The fallback has its own signed authorizations.
     const recovery = join(directory,prefix + '-recovery.json');
     if (existsSync(recovery)) {
+      need(mode!=='recovery','RECOVERY_PIPELINE_MODE');
       const record = json(recovery) as {round:string;project:string;reason:string;resumePermitSha256?:string};
       need(record.round === round && record.project === host.provider.project && record.reason === 'ROUTED_UNHEALTHY' &&
         record.resumePermitSha256 === resume?.permitSha256,'PRODUCTION_HOST_RECOVERY_CHECKPOINT_INVALID');
@@ -254,7 +281,7 @@ async function main([mode,round,path,waitSeconds='0',...extra]:string[]) {
           'PRODUCTION_HOST_STAGE_RESUME_WINDOW_ARCHIVE_CHANGED');
         await snapshotProductionRoute(host,plan,target,plan.staged,false,true);
       }
-      return {status:flow === 'fallback' ? 'PRODUCTION_ROLLBACK_VERIFIED' : 'PRODUCTION_RELEASE_VERIFIED',round};
+      return {status:flow === 'fallback' || flow === 'recovery' ? 'PRODUCTION_ROLLBACK_VERIFIED' : 'PRODUCTION_RELEASE_VERIFIED',round};
     }
     if (!pending.includes(result.status) || Date.now() >= deadline) return {...result,round,flow};
     await wait(Math.min(10_000, Math.max(0,deadline-Date.now())));

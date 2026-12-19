@@ -1,7 +1,8 @@
+import {isDeepStrictEqual} from 'node:util';
 import {randomUUID} from 'node:crypto';
 import {existsSync,readFileSync,writeFileSync,lstatSync} from 'node:fs';
 import {join} from 'node:path';
-import {actorScope,workspaceAdmin} from '../src/domain/access.ts';
+
 import {materializeCurrent} from '../src/domain/current-state.ts';
 import {reconcileRelease,type TrustedReleaseEvent} from '../src/domain/release-center.ts';
 import {issueList,semanticVersion} from '../src/domain/release-validation.ts';
@@ -9,7 +10,7 @@ import {fail,identifier} from '../src/domain/validation.ts';
 import type {State} from '../src/domain/model.ts';
 import type {Repository} from './store.ts';
 import {readPermit,need,sha256,utc,verdict,type Journal,type Immutable,type Authority,type Provider} from './production-host.ts';
-import {releaseSelection,type CenterScope} from './release-issue-gate.ts';
+import {releaseSelection,verifyReleaseActor,type CenterScope} from './release-issue-gate.ts';
 import {sameDeployment,type WindowRecord} from './production-window.ts';
 
 // Imported only by the offline, pinned release operator. No browser command accepts these fields.
@@ -26,8 +27,26 @@ function verifyObservation(input:unknown,provider:Provider,authorities:readonly 
  const primary=plan.operation==='promote';
  const center=(plan as typeof plan&{releaseCenter?:CenterScope}).releaseCenter;
  need((primary||plan.operation==='rollback')&&center&&plan.staged&&center.proofSha256===sha256(JSON.stringify(proof)),'RELEASE_DELIVERY_SCOPE');
- need(!primary||journal.releaseCenterSha256===releaseSelection(plan,center.version).digest,'RELEASE_DELIVERY_SELECTION');
- need(!historical||primary&&!proof.previous&&Date.parse(observation.through)<Date.parse(plan.lease.expiresAt),'RELEASE_DELIVERY_HISTORY');
+ const recovery=center.recovery?.sha256;
+ need(recovery===journal.recoverySha256&&recovery===window.recoverySha256&&
+  (recovery===undefined?!proof.previous&&(primary||window.initial.candidate!==plan.pair.primary):
+    !primary&&/^[a-f0-9]{64}$/.test(recovery)&&!!proof.previous),'RELEASE_RECOVERY_HISTORY');
+ need(!(primary||recovery)||journal.releaseCenterSha256===releaseSelection(plan,center.version).digest,'RELEASE_DELIVERY_SELECTION');
+ // A renewed delivery may attest to the same signed observation. It cannot
+ // move the observation interval or confer a live lease on an old writer.
+ const {observationPermit,...selection}=center;
+ let observedLease=plan.lease;
+ if(observationPermit!==undefined){
+  const {plan:original}=readPermit(observationPermit,provider,authorities,now,true);
+  need(original.operation===plan.operation&&original.releaseId===plan.releaseId&&
+    isDeepStrictEqual(original.pair,plan.pair)&&isDeepStrictEqual(original.staged,plan.staged)&&
+    isDeepStrictEqual(original.predecessor,plan.predecessor)&&
+    isDeepStrictEqual((original as typeof plan&{releaseCenter?:CenterScope}).releaseCenter,selection)&&
+    Date.parse(original.lease.startsAt)<=Date.parse(plan.lease.startsAt),'RELEASE_OBSERVATION_SCOPE');
+  observedLease=original.lease;
+ }
+ need((!historical||primary&&!proof.previous)&&Date.parse(observation.from)>=Date.parse(observedLease.startsAt)&&
+  Date.parse(observation.through)<Date.parse(observedLease.expiresAt),'RELEASE_DELIVERY_HISTORY');
  const target=primary?plan.staged.primary:plan.staged.fallback;
  for(const record of [window,journal]){
   need(record.releaseId===plan.releaseId&&record.project===provider.project&&record.pair.primary===plan.pair.primary&&
@@ -41,6 +60,7 @@ function verifyObservation(input:unknown,provider:Provider,authorities:readonly 
   Date.parse(window.observedAt!)<=Date.parse(observation.from)&&Date.parse(observation.through)<=now&&
   Date.parse(observation.through)-Date.parse(observation.from)>=600000&&
   observation.health===200&&observation.ready===200&&observation.anonymous===401&&
+  Number.isSafeInteger(journal.databaseEpoch)&&journal.databaseEpoch!>=0&&observation.writerEpoch===journal.databaseEpoch!+1&&
   Number.isSafeInteger(observation.writerEpoch)&&observation.writerEpoch>0,'RELEASE_DELIVERY_OBSERVATION');
  const event:TrustedReleaseEvent={
   eventId:plan.releaseId+'-'+plan.operation,kind:primary?'PRODUCTION_VERIFIED':'ROLLED_BACK',
@@ -54,19 +74,22 @@ function storeOnce(file:string,bytes:string){
  if(!existsSync(file))writeFileSync(file,bytes,{flag:'wx',mode:0o600,flush:true});
  need(lstatSync(file).isFile()&&readFileSync(file,'utf8')===bytes,'RELEASE_DELIVERY_CONFLICT');
 }
-function verifyActor(state:State,actorId:string){
- const member=state.members.find(m=>m.active&&m.id===actorId);
- need(member&&workspaceAdmin(actorScope(state.access,member)),'RELEASE_DELIVERY_ACTOR');
-}
+
+
+
+
 
 // A historical permit can attest only to the prior promotion. The fresh rollback
 // signature covers both proofs, and only its current writer and lease may be used.
+export function verifyHistoricalPromotion(previous:NonNullable<DeliveryProof['previous']>,provider:Provider,authorities:readonly Authority[],now:number){
+ return verifyObservation(previous.signed,provider,authorities,previous.proof,now,true);
+}
 export function verifiedDelivery(input:unknown,provider:Provider,authorities:readonly Authority[],proof:DeliveryProof,now=Date.now()){
  const current=verifyObservation(input,provider,authorities,proof,now);
  const source=proof.previous;
  let previous:ReturnType<typeof verifyObservation>|undefined;
  if(source){
-  previous=verifyObservation(source.signed,provider,authorities,source.proof,now,true);
+  previous=verifyHistoricalPromotion(source,provider,authorities,now);
   need(current.event.kind==='ROLLED_BACK'&&previous.releaseId!==current.releaseId&&previous.actorId===current.actorId&&
    previous.event.version===current.event.version&&previous.pair.primary===current.pair.primary&&
    previous.pair.fallback===current.pair.fallback&&sameDeployment(previous.staged.primary,proof.window.initial)&&
@@ -113,7 +136,7 @@ export async function deliverRelease(repo:Repository,directory:string,delivery:R
   const requestId=key+'_'+attempt;
   const intent={lane:'workspace' as const,actorId,requestId,digest};
   const check=async(state:State)=>{
-   verifyActor(state,actorId);
+   verifyReleaseActor(state,actorId);
    const audit=state.activity.find(a=>a.actorId===actorId&&a.requestId===requestId);
    const receipt=await repo.receipt(actorId,requestId);
    if(audit)need(audit.requestHash===digest,'RELEASE_DELIVERY_CONFLICT');

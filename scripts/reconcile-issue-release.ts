@@ -3,15 +3,15 @@ import {realpathSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
-import {releasePrecheck} from '../src/domain/release-center.ts';
+import {assertRecoveryDelivery} from '../server/release-recovery.ts';
 import {PostgresStateStore} from '../server/postgres-state.ts';
 import {Repository} from '../server/store.ts';
 import {postgresWriteCutover} from '../server/write-cutover.ts';
 import {checkedRuntime,need,readPermit,sha256,slotFor,validateOpenedDatabaseWitness,type Journal,type Permit} from '../server/production-host.ts';
 import {sameDeployment,readWindow,windowArchivePath} from '../server/production-window.ts';
-import type {CenterScope} from '../server/release-issue-gate.ts';
+import {checkReleaseIssues,type CenterScope} from '../server/release-issue-gate.ts';
 import {deliverRelease,verifiedDelivery,type DeliveryProof} from '../server/release-outbox.ts';
-import {external,checkedFile,hostConfig,json,readBound,releaseVerdict,snapshotProductionRoute,withProductionHostLock} from './operate-production-release.ts';
+import {recoveryProof,historicalStageAuthorities,stageJournal,external,checkedFile,hostConfig,json,readBound,releaseVerdict,snapshotProductionRoute,withProductionHostLock} from './operate-production-release.ts';
 
 async function main(){
  const [mode,permitFile,writerFile,proofFile,...extra]=process.argv.slice(2);
@@ -21,11 +21,19 @@ async function main(){
  const candidate=realpathSync(plan.verification.candidateRepo);
  for(const path of [permitFile,writerFile,process.env.SMARTKPI_PRODUCTION_HOST_FILE!])external(path,candidate);
  const directory=external(host.stateDirectory,candidate);
- const {plan:writer}=readPermit(json(external(writerFile,candidate)),host.provider,host.authorities,Date.now(),true);
+ const signedWriter=json(external(writerFile,candidate)) as {keyId:string};
+ const trusted=host.stageHistoryAuthorities&&historicalStageAuthorities(host).some(a=>a.keyId===signedWriter.keyId)
+  ?historicalStageAuthorities(host):host.authorities;
+ const {plan:writer,permitSha256}=readPermit(signedWriter,host.provider,trusted,Date.now(),true);
  const center=(plan as Permit&{releaseCenter?:CenterScope}).releaseCenter;
  const scope=process.env.WORKSPACE_SCOPE_ID;
  need(scope&&sha256(scope)===host.provider.scopeSha256&&writer.artifact&&center&&
   (writer.operation==='stage-primary'||writer.operation==='stage-fallback'),'HOST_BINDING_REQUIRED');
+ const origin=stageJournal(directory,writer,slotFor(writer.operation));
+ need(origin?.permitSha256===permitSha256&&origin.leaseReference===writer.lease.reference&&
+  origin.leaseExpiresAt===writer.lease.expiresAt&&Date.parse(origin.requestedAt)>=Date.parse(writer.lease.startsAt)&&
+  Date.parse(origin.verifiedAt!)<Date.parse(writer.lease.expiresAt)&&Date.parse(origin.requestedAt)<=Date.parse(origin.verifiedAt!),
+  'RELEASE_WRITER_HISTORY_MISMATCH');
  const binding=readBound(directory,writer,slotFor(writer.operation));
  const target=mode==='precheck'?plan.predecessor:plan.staged?.[slotFor(plan.operation)];
  need(binding&&target&&sameDeployment(binding,target)&&binding.archiveSha256===writer.artifact.archiveSha256&&
@@ -37,18 +45,23 @@ async function main(){
   try{
    const meta=json(join(candidate,'package.json')) as {version:string};
    need(meta.version===center.version,'RELEASE_VERSION_CHANGED');
+
    if(mode==='precheck'){
+    const recovery=recoveryProof(host,directory,candidate,plan);
     need(plan.operation==='promote'||plan.operation==='stage-fallback','INVALID_PREFLIGHT_OPERATION');
     releaseVerdict(plan,host,candidate,plan.operation==='promote'?'preflight':'stage-preflight');
-    const result=releasePrecheck(await repo.read(),{version:center.version,commit:plan.pair.primary,issueIds:center.issueIds});
-    need(!result.blockers.length&&Date.now()<Date.parse(plan.lease.expiresAt),'RELEASE_PRECHECK_BLOCKED');
+    await checkReleaseIssues(plan,meta.version,[],()=>repo.read(),recovery?.fallbackVersion);
     return 'PRECHECK_PASSED';
    }
    const proof=json(external(proofFile,candidate)) as DeliveryProof;
+
    const delivery=verifiedDelivery(signed,host.provider,host.authorities,proof);
    const journal=json(join(directory,plan.releaseId+'-'+plan.operation+'.json')) as Journal;
    need(isDeepStrictEqual(proof.journal,journal)&&isDeepStrictEqual(proof.window,readWindow(directory))&&
     plan.staged&&writer.releaseId===plan.releaseId&&isDeepStrictEqual(writer.pair,plan.pair),'HOST_STATE_CHANGED');
+   const stages=(['primary','fallback'] as const).map(slot=>stageJournal(directory,plan,slot));
+   const recovery=recoveryProof(host,directory,candidate,plan,{journal,window:proof.window,stages});
+   assertRecoveryDelivery(recovery,proof,stages);
    if(proof.previous){
     const original=proof.previous.proof;
     const archived=windowArchivePath(directory,original.journal.releaseId,!!original.window.resumedFrom);
