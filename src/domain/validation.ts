@@ -21,10 +21,18 @@ export function record(value: unknown): Record<string,unknown> {
 function keys(value: Record<string,unknown>, allowed: string[], required: string[] = []) {
   if(Object.keys(value).some(k=>!allowed.includes(k)) || required.some(k=>!Object.hasOwn(value,k))) fail('VALIDATION','มีข้อมูลที่ไม่รองรับหรือข้อมูลจำเป็นไม่ครบ');
 }
+// Tabs and line breaks are the only C0 controls allowed inside text.
+function hasInvalidControl(value:string):boolean {
+  for(let i=0;i<value.length;i++){
+    const code=value.charCodeAt(i);
+    if(code<32 && code!==9 && code!==10 && code!==13)return true;
+  }
+  return false;
+}
 export function text(value: unknown, label: string, max = 180, empty = false): string {
   if(typeof value !== 'string') fail('VALIDATION',`กรุณาระบุ${label}`);
   const v=value.trim();
-  if((!v && !empty) || v.length>max || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(v)) fail('VALIDATION',`${label}ไม่ถูกต้องหรือยาวเกิน ${max} ตัวอักษร`);
+  if((!v && !empty) || v.length>max || hasInvalidControl(v)) fail('VALIDATION',`${label}ไม่ถูกต้องหรือยาวเกิน ${max} ตัวอักษร`);
   return v;
 }
 export function identifier(value: unknown): string { const v=text(value,'รหัส',128);if(!/^[A-Za-z0-9_-]+$/.test(v))fail('VALIDATION','รหัสไม่ถูกต้อง');return v; }
