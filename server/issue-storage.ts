@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {createClient} from '@supabase/supabase-js';
+import {storageSession} from './issue-storage-session.ts';
 import type {CommandResult,Member,State} from '../src/domain/model.ts';
 import {attachIssueFile,issueAttachmentTarget,issueFile} from '../src/domain/issues.ts';
 import {fail,identifier,record} from '../src/domain/validation.ts';
@@ -26,27 +26,35 @@ const reservations=(state:State)=>state.current?.filter(r=>r.kind==='issue-reser
 // No fallback to an application-wide service key. A dedicated storage identity,
 // private bucket with a hard limit, and a bounded free allocation are all required.
 export function issueStorage(env:Readonly<Record<string,string|undefined>>=process.env):IssueStorage|undefined{
- const origin=env.ISSUE_STORAGE_URL,token=env.ISSUE_STORAGE_TOKEN,budget=Number(env.ISSUE_STORAGE_BUDGET_BYTES);
- if(!origin||!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(origin)||!token||
+ const origin=env.ISSUE_STORAGE_URL,budget=Number(env.ISSUE_STORAGE_BUDGET_BYTES);
+ if(!origin||!/^https:\/\/[a-z0-9-]+\.supabase\.co$/.test(origin)||
     !Number.isSafeInteger(budget)||budget<ISSUE_FILE_LIMIT||budget>500_000_000)return;
-
- const client=createClient(origin,token,{global:{fetch:(url,options)=>fetch(url,{...options,redirect:'error',signal:AbortSignal.timeout(12000)})},auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});
- const files=client.storage.from(bucket);
- const signed=(path:string|undefined)=>{
-  if(!path||new URL(path).origin!==origin)return unavailable();
+ const connect=storageSession(origin,env);
+ if(!connect)return;
+ const files=async()=>(await connect())?.from(bucket)??unavailable();
+ const signed=(path:string|undefined,key:string,upload=false)=>{
+  if(!path||!URL.canParse(path))return unavailable();
+  const url=new URL(path);
+  const expected='/storage/v1/object/'+(upload?'upload/':'')+'sign/'+bucket+'/'+key;
+  if(url.origin!==origin||url.username||url.password||url.pathname!==expected||
+     url.hash||url.searchParams.getAll('token').length!==1||!url.searchParams.get('token'))return unavailable();
   return path;
  };
  return {
   origin,budget,
   async check(){
-   const {data,error}=await client.storage.getBucket(bucket);
-   return !error&&!!data&&data.public===false&&Number(data.file_size_limit)===ISSUE_FILE_LIMIT&&
-    data.allowed_mime_types?.length===Object.keys(ISSUE_FORMATS).length&&new Set(data.allowed_mime_types).size===Object.keys(ISSUE_FORMATS).length&&data.allowed_mime_types.every(mime=>Object.hasOwn(ISSUE_FORMATS,mime));
+   try{
+    const storage=await connect();
+    if(!storage)return false;
+    const {data,error}=await storage.getBucket(bucket);
+    return !error&&data?.id===bucket&&data.public===false&&Number(data.file_size_limit)===ISSUE_FILE_LIMIT&&
+     data.allowed_mime_types?.length===Object.keys(ISSUE_FORMATS).length&&new Set(data.allowed_mime_types).size===Object.keys(ISSUE_FORMATS).length&&data.allowed_mime_types.every(mime=>Object.hasOwn(ISSUE_FORMATS,mime));
+   }catch{return false;}
   },
-  async upload(key){return signed((await files.createSignedUploadUrl(key,{upsert:false})).data?.signedUrl);},
-  async download(key,name){return signed((await files.createSignedUrl(key,60,{download:name})).data?.signedUrl);},
+  async upload(key){return signed((await (await files()).createSignedUploadUrl(key,{upsert:false})).data?.signedUrl,key,true);},
+  async download(key,name){return signed((await (await files()).createSignedUrl(key,60,{download:name})).data?.signedUrl,key);},
   async read(key){
-   const {data,error}=await files.download(key);
+   const {data,error}=await (await files()).download(key);
    if(error||!data||data.size>ISSUE_FILE_LIMIT)return invalid();
    return Buffer.from(await data.arrayBuffer());
   }
