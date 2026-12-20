@@ -155,6 +155,194 @@ function unappliedFixture(t: TestContext) {
     proof,policy,witness,plan,now,authorize,sources};
 }
 
+function cleanupCloseFixture(t:TestContext) {
+  const f=unappliedFixture(t);
+  const {plan:resume,directory,timestamp,write}=f;
+  const {history}=f.sources();
+  const operator=signer('second-operator',['resume-stage-window','resume-after-not-applied','native-close-primary']);
+  const observer=signer('second-observer',['native-sql-editor-observe']);
+  const authorities=[operator.authority,observer.authority];
+  const resumePermit=write('resume-2.json',operator.seal(resume));
+  const open:WindowRecord={...f.archived,action:'resume',status:'OPEN',leaseReference:resume.lease.reference,
+    resumedFrom:history,requestedAt:timestamp(64),observedAt:timestamp(65)};
+  saveWindow(directory,open);
+  const checkpoint=stageResumeCheckpointPrefix(resume)+'-resume-window.json';
+  write(checkpoint,{round:releaseId,project:provider.project,step:'resume-window',status:'OPEN',resumePermitSha256:history.permitSha256});
+  const previousWindowSha256=sha256(readFileSync(join(directory,'production-assignment-window.json')));
+  const close={...f.close,lease:resume.lease,verification:resume.verification,writerValidThrough:timestamp(115)};
+  const envelope=operator.seal(close);
+  const closePermit=write('close-2.json',envelope);
+  const at=Date.parse(timestamp(66));
+  const auth=readNativePermit(envelope,provider,authorities,at);
+  const {handoff,sql,readbackSql}=prepareEditorHandoff(auth,envelope.keyId,'b'.repeat(64),at);
+  const stem=releaseId+'-after-not-applied-native-close-primary';
+  const packet=stem+'-'+handoff.challenge.slice(0,24);
+  writeFileSync(join(directory,packet+'.sql'),sql);
+  writeFileSync(join(directory,packet+'-readback.sql'),readbackSql);
+  const intentSha256=write(stem+'-intent.json',handoff).sha256;
+  const readback={...f.readback,permitSha256:auth.permitSha256,challenge:handoff.challenge,observedAt:timestamp(72)};
+  const observation={...f.observation,sqlSha256:handoff.sqlSha256,readbackSqlSha256:handoff.readbackSqlSha256,readback};
+  const resultName=packet+'-signed-readback.json';
+  const signedReadbackSha256=write(resultName,observer.seal(observation)).sha256;
+  const policy={...f.policy,cleanupOnly:{windowSha256:previousWindowSha256,intentSha256,signedReadbackSha256,
+    resumePermitSha256:resumePermit.sha256,closePermitSha256:closePermit.sha256,authorities}};
+  const lease={...f.lease,reference:'cleanup-2',startsAt:timestamp(91),expiresAt:timestamp(110)};
+  const witness={schema:'smartkpi.production-stage-resume-cleanup-witness.v1',operation:'cleanup-stage-resume',releaseId,
+    databaseProject:provider.databaseProject,scopeSha256:provider.scopeSha256,database:'postgres',sessionUser:'postgres',effectiveUser:'pm_cutover_owner',
+    phase:'open',epoch:1,activeDeployment:predecessor.deployment,cutoff:null,observedAt:timestamp(92),
+    nativeReadback:{...readback,observedAt:timestamp(92)},standbyBindings:0};
+  const cleanup:StageResumeCleanupPermit={schema:'smartkpi.production-stage-resume-cleanup.v1',operation:'cleanup-stage-resume',
+    approvalReference:'approved-cleanup-only',releaseId,provider,pair,predecessor,lease,baseEpoch:1,
+    verification:resume.verification,databaseWitness:write('cleanup-2-db.json',witness),previousResumeLease:resume.lease,
+    previousResumePermitSha256:history.permitSha256,previousWindowSha256,
+    unappliedClose:{resumePermit,closePermit,intentSha256,signedReadbackSha256}};
+  const issuer=signer('cleanup-only',['cleanup-stage-resume','cleanup-after-unapplied-close']);
+  const now=Date.parse(timestamp(93));
+  const authorize=(value=cleanup)=>readStageResumeCleanupPermit(issuer.seal(value),provider,[issuer.authority],now);
+  const context={issuer:issuer.authority,stageAuthorities:[f.oldSigner.authority],readEvidence:f.read};
+  const target=(command:'apply'|'retry'|'reconcile'='apply')=>{
+    const {plan,permitSha256}=authorize();
+    return readStageCleanupTarget(directory,plan,permitSha256,command,policy,context);
+  };
+  const request:WindowRecord={...open,action:'cleanup',status:'REQUESTED',leaseReference:lease.reference,requestedAt:timestamp(93),
+    observedAt:undefined,cleanup:{permitSha256:authorize().permitSha256,previousWindowSha256,lease}};
+  return {...f,resume,open,checkpoint,authority:operator.authority,secondObserver:observer,secondObservation:observation,packet2:packet,
+    resultName2:resultName,policy,cleanup,witness,issuer,now,authorizeCleanup:authorize,context,target,request};
+}
+
+test('two expired, signed closes allow only restoration and read-only reconciliation after a lost reply',async t=>{
+  const f=cleanupCloseFixture(t);
+  const {directory,target,request,cleanup,now,witness}=f;
+  assert.throws(()=>f.sources(),/FOLLOW_ON_INTENT/);
+  const refs=[f.archive.file,f.intent.file,...[f.priorName,f.resultName,f.resultName2,f.checkpoint].map(name=>join(directory,name))];
+  const before=refs.map(file=>readFileSync(file));
+  const start=target();
+  validateStageCleanupWitness(cleanup,witness,now,start.expectedReadback);
+  preserveCleanupTarget(start.archive,start.originalBytes);
+  saveWindow(directory,request);
+  target('retry');
+  target('reconcile');
+  const calls:boolean[]=[];
+  const result=await sendWindowChange(directory,request,cleanup.lease.expiresAt,enabled=>{
+    calls.push(enabled);
+    throw new Error('response lost');
+  },async()=>true);
+  assert.deepEqual(calls,[true]);
+  assert.equal(result.status,'RESTORED');
+  assert.deepEqual(target('reconcile').current.target,predecessor);
+  assert.throws(()=>target('retry'),/REQUEST_MISMATCH/);
+  assert.throws(()=>target(),/ALREADY_CLOSED/);
+  assert.throws(()=>f.sources(),/FOLLOW_ON_INTENT/);
+  assert.deepEqual(refs.map(file=>readFileSync(file)),before);
+});
+
+test('cleanup requires a distinct limited issuer, pinned history and non-overlapping lease',t=>{
+  const f=cleanupCloseFixture(t);
+  const {plan,permitSha256}=f.authorizeCleanup();
+  const ordinary=signer('ordinary',['cleanup-stage-resume']);
+  assert.throws(()=>readStageResumeCleanupPermit(ordinary.seal(plan),provider,[ordinary.authority],f.now),/CLEANUP_ONLY_AUTHORITY/);
+  assert.throws(()=>f.authorizeCleanup({...plan,unappliedClose:undefined}),/CLEANUP_ONLY_AUTHORITY/);
+  assert.throws(()=>f.authorizeCleanup({...plan,lease:{...plan.lease,expiresAt:f.timestamp(122)}}),/LEASE_INVALID/);
+  assert.throws(()=>readStageCleanupTarget(f.directory,plan,permitSha256,'apply',f.policy),/CLOSE_PINS/);
+  const alias={...f.issuer.authority,keyId:'privileged',operations:['promote']};
+  assert.throws(()=>readStageResumeCleanupPermit(f.issuer.seal(plan),provider,[f.issuer.authority,alias],f.now),/INDEPENDENT_ISSUER/);
+  const inspect=()=>readStageCleanupTarget(f.directory,plan,permitSha256,'apply',f.policy,f.context);
+  plan.lease.startsAt=f.timestamp(89);
+  assert.throws(inspect,/UNAPPLIED_HISTORY/);
+  plan.lease.startsAt=f.timestamp(91);
+  for(const key of ['windowSha256','signedReadbackSha256','intentSha256','resumePermitSha256','closePermitSha256'] as const){
+    const original=f.policy.cleanupOnly[key];
+    f.policy.cleanupOnly[key]='f'.repeat(64);
+    assert.throws(inspect,/CLOSE_PINS/);
+    f.policy.cleanupOnly[key]=original;
+  }
+  f.context.issuer={...f.issuer.authority,publicKeyPem:f.authority.publicKeyPem};
+  assert.throws(inspect,/INDEPENDENT_ISSUER/);
+});
+
+test('fresh cleanup needs all nine original writers, zero bindings, open epoch and idle work',t=>{
+  const f=cleanupCloseFixture(t);
+  const {expectedReadback}=f.target();
+  const check=(value:unknown,at=f.now)=>validateStageCleanupWitness(f.cleanup,value,at,expectedReadback);
+  assert.throws(()=>validateStageCleanupWitness(f.cleanup,f.witness,f.now),/FRESH_ROSTER/);
+  assert.throws(()=>check(f.witness,Date.parse(f.timestamp(98))),/INCUMBENT_WITNESS/);
+  for(const change of [{cutoff:{}},{phase:'closed'},{epoch:2},{activeDeployment:staged.primary.deployment},
+    {standbyBindings:1},{standbyBindings:undefined},{nativeReadback:undefined}]) {
+    assert.throws(()=>check({...f.witness,...change}),/INCUMBENT_WITNESS|FRESH_ROSTER/);
+  }
+  const row=f.witness.nativeReadback;
+  for(const change of [{observedAt:f.timestamp(72)},{unresolvedAdmissions:1},{unresolvedDispatches:1},
+    {lanes:row.lanes.map(item=>({...item,held:true}))},{cohorts:row.cohorts.slice(1)}]) {
+    assert.throws(()=>check({...f.witness,nativeReadback:{...row,...change}}),/FRESH_ROSTER/);
+  }
+  for(const [i,group] of row.cohorts.entries()) for(const [j] of group.writers.entries()){
+    const copy=structuredClone(f.witness);
+    copy.nativeReadback.cohorts[i].writers[j].oid='777';
+    assert.throws(()=>check(copy),/FRESH_ROSTER/);
+  }
+});
+
+test('a route, another intent or an altered archive blocks cleanup even on retry or reconcile',t=>{
+  const f=cleanupCloseFixture(t);
+  const start=f.target();
+  preserveCleanupTarget(start.archive,start.originalBytes);
+  saveWindow(f.directory,f.request);
+  for(const suffix of ['-promote.json','-rollback.json','-native-close-primary-intent.json.before-retry',
+    '-after-not-applied-native-close-primary-intent.json.before-retry','-after-not-applied-native-close-fallback-intent.json',
+    '-pipeline-route-primary.json','-pipeline-resumed-'+'a'.repeat(64)+'-resume-window.json']){
+    const file=f.write(releaseId+suffix,{});
+    for(const action of ['retry','reconcile'] as const) assert.throws(()=>f.target(action),/FOLLOW_ON_INTENT|INCOMPATIBLE_CHECKPOINT/);
+    rmSync(file.file);
+  }
+  const record=readFileSync(join(f.directory,f.checkpoint));
+  f.write(f.checkpoint,{status:'OPEN'});
+  assert.throws(()=>f.target('retry'),/CHECKPOINT_MISMATCH/);
+  writeFileSync(join(f.directory,f.checkpoint),record);
+  for(const name of [f.priorName,f.resultName,f.packet2+'.sql',f.packet2+'-readback.sql',f.resultName2]){
+    const bytes=readFileSync(join(f.directory,name));
+    f.write(name,{});
+    assert.throws(()=>f.target('retry'),/HISTORY_CHANGED/);
+    writeFileSync(join(f.directory,name),bytes);
+  }
+  writeFileSync(start.archive,'{}');
+  assert.throws(()=>f.target('reconcile'),/WINDOW_CHANGED/);
+});
+
+test('the second close signature and expired idle outcome are mandatory even when re-pinned',t=>{
+  const f=cleanupCloseFixture(t);
+  const replace=(value:unknown)=>{
+    const hash=f.write(f.resultName2,value).sha256;
+    f.policy.cleanupOnly.signedReadbackSha256=hash;
+    f.cleanup.unappliedClose!.signedReadbackSha256=hash;
+  };
+  replace({...f.secondObserver.seal(f.secondObservation),signature:'invalid'});
+  assert.throws(()=>f.target(),/SIGNATURE_INVALID/);
+  for(const change of [{observedAt:f.timestamp(70)},{observedAt:f.timestamp(90)},{cutoff:{}},{unresolvedDispatches:1},
+    {cohorts:f.readback.cohorts.map(item=>({...item,registered:3}))}]){
+    replace(f.secondObserver.seal({...f.secondObservation,readback:{...f.secondObservation.readback,...change}}));
+    assert.throws(()=>f.target(),/PRODUCTION_/);
+  }
+  const drifted=structuredClone(f.secondObservation);
+  drifted.readback.cohorts[0].writers[0].passwordExpiresAt=f.timestamp(122);
+  replace(f.secondObserver.seal(drifted));
+  assert.throws(()=>f.target(),/CLEANUP_ROSTER_CHANGED/);
+});
+
+test('a pending cleanup can be observed after expiry but cannot substitute a permit, extend time or reset retry',t=>{
+  const f=cleanupCloseFixture(t);
+  const start=f.target();
+  preserveCleanupTarget(start.archive,start.originalBytes);
+  saveWindow(f.directory,f.request);
+  const {plan,permitSha256}=readStageResumeCleanupPermit(f.issuer.seal(f.cleanup),provider,[f.issuer.authority],Date.parse(f.timestamp(120)),true);
+  const pending=readStageCleanupTarget(f.directory,plan,permitSha256,'reconcile',f.policy,f.context);
+  assert.equal(pending.current.status,'REQUESTED');
+  assert.throws(()=>validateStageCleanupWitness(plan,f.witness,Date.parse(f.timestamp(98)),pending.expectedReadback),/INCUMBENT_WITNESS/);
+  assert.throws(()=>readStageCleanupTarget(f.directory,plan,'c'.repeat(64),'retry',f.policy,f.context),/REQUEST_MISMATCH/);
+  const retry={...f.request,retryOf:windowRetryOf(f.request)};
+  saveWindow(f.directory,retry);
+  assert.throws(()=>windowRetryOf(f.target('retry').current),/RETRY_ALREADY_USED/);
+});
+
 test('a signed, expired and unapplied close allows one separately authorized window without touching old files', async t=>{
   const f=unappliedFixture(t);
   const {directory,plan,now}=f;

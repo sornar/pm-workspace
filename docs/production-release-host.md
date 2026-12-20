@@ -188,7 +188,7 @@ node --experimental-strip-types scripts/operate-production-stage-resume.ts recon
 
 ### คืน Auto-assign เมื่อ resumed window ค้างก่อน cutover
 
-หาก lease ของ resumed window หมดอายุขณะ Auto-assign ยัง OFF หรือบัญชี standby ถูกปิดจน `abort` ปกติใช้ไม่ได้ ให้ใช้สิทธิ์ `cleanup-stage-resume` ที่ PM อนุมัติแยก เริ่ม lease ใหม่ไม่เกิน 30 นาที ผูกกับ `releaseId`, `provider`, `pair`, `predecessor`, `baseEpoch`, `verification`, `databaseWitness` และ `approvalReference` ใน schema `smartkpi.production-stage-resume-cleanup.v1` ใส่ `previousResumeLease` และ `previousResumePermitSha256` จาก `resumedFrom` และคำนวณ `previousWindowSha256` จากไบต์ของ window journal ปัจจุบัน การขอ cleanup ใช้ได้ก่อนมี route หรือ native intent ของรอบนี้เท่านั้น
+หาก lease ของ resumed window หมดอายุขณะ Auto-assign ยัง OFF หรือบัญชี standby ถูกปิดจน `abort` ปกติใช้ไม่ได้ ให้ใช้สิทธิ์ `cleanup-stage-resume` ที่ PM อนุมัติแยก เริ่ม lease ใหม่ไม่เกิน 30 นาที ผูกกับ `releaseId`, `provider`, `pair`, `predecessor`, `baseEpoch`, `verification`, `databaseWitness` และ `approvalReference` ใน schema `smartkpi.production-stage-resume-cleanup.v1` ใส่ `previousResumeLease` และ `previousResumePermitSha256` จาก `resumedFrom` และคำนวณ `previousWindowSha256` จากไบต์ของ window journal ปัจจุบัน ขั้นตอนปกติใช้ได้ก่อนมี route หรือ native intent ของรอบนี้เท่านั้น กรณีคำสั่งปิด writer สองครั้งหมดอายุโดยไม่มีผล ให้ใช้เงื่อนไขเฉพาะด้านล่าง
 
 อ่าน witness จาก Supabase SQL Editor ของ Production project ที่ได้รับอนุมัติ แทน `<release-id>` และ `<project-ref>` ด้วยค่าจากขอบเขต PM เก็บ JSON object ในคอลัมน์ `cleanup_witness` เป็นไฟล์ และอ้าง SHA-256 ของไฟล์นั้นใน `databaseWitness`
 
@@ -214,6 +214,34 @@ node --experimental-strip-types scripts/operate-production-stage-resume-cleanup.
 ```
 
 Controller ตรวจว่า Production ยังเสิร์ฟ incumbent ที่ healthy และ PostgreSQL ยัง open ใน epoch เดิมโดยมี `cutoff: null` ใช้ witness อายุไม่เกินห้านาที และตรวจ inventory ตั้งแต่เริ่ม resumed lease ก่อนคืน Auto-assign เป็น ON หากอ่านพบ ON อยู่แล้วจะบันทึกผลจาก readback จาก `REQUEST_NOT_APPLIED` ใช้ `retry` ได้หนึ่งครั้งภายใน lease และอายุ witness เดิม ไฟล์ `production-assignment-window-<release-id>-before-cleanup-<sha256>.json` เก็บไบต์ journal ที่ลงนามไว้เพื่อใช้ตรวจครั้งต่อไป
+
+### คืน Auto-assign เมื่อคำสั่งปิด writer ทั้งสองครั้งเป็น `NOT_APPLIED`
+
+ใช้เฉพาะรอบที่ PM ระบุและอนุมัติแยก หลัง lease ที่สองหมดอายุและ window เดิมยังเป็น `resume / OPEN` เท่านั้น เครื่องมือจะตรวจลายเซ็นของ Stage ทั้งคู่ การปิดครั้งแรกและ abort รวมถึง resume และการปิดครั้งที่สอง ต้องมีผลอ่านลงนามโดยผู้สังเกตอิสระหลังคำสั่งหมดเวลาทั้งสองครั้ง checkpoint เปิดรอบตรงสองรายการ และไม่มี cutoff, route, การลองปิดซ้ำหรือคำสั่งถัดไป เก็บไฟล์ต้นฉบับทุกชุดไว้ในพื้นที่ที่ host ป้องกัน
+
+1. ใช้โปรไฟล์เฉพาะที่มีผู้ลงนามปัจจุบันรายเดียว แยกกุญแจจากประวัติทั้งหมด ให้เฉพาะ `cleanup-stage-resume` และ `cleanup-after-unapplied-close` คง `stageHistoryAuthorities` และ `unappliedHistory` เดิม เพิ่ม `unappliedHistory.cleanupOnly` พร้อม `authorities` สำหรับตรวจลายเซ็นย้อนหลังของรอบที่สอง และ SHA-256 ของไบต์จริงทั้งห้ารายการ ได้แก่ `windowSha256` ของ OPEN, `resumePermitSha256`, `closePermitSha256` ของซองลงนาม, `intentSha256` และ `signedReadbackSha256` ของการปิดครั้งที่สอง
+2. ใช้ permit cleanup ตามหัวข้อก่อนหน้า คงคู่รุ่น ผู้ให้บริการ การตรวจสอบ และ epoch เดิม ใช้ lease ใหม่ไม่เกิน 30 นาที เพิ่ม `unappliedClose` ที่มี `resumePermit` และ `closePermit` เป็นคู่ `file` กับ `sha256` ของซองเดิม พร้อม `intentSha256` และ `signedReadbackSha256` ที่ตรงกับโปรไฟล์ ห้ามนำหลักฐานนี้กลับไปเปิด Stage, ปิด writer หรือ Promote
+3. ก่อนลงนาม ให้เก็บ `databaseWitness` สดจาก SQL Editor ในธุรกรรมอ่านอย่างเดียว ใช้สำเนาไฟล์ **readback** ที่ตรวจ hash แล้วของครั้งที่สอง เก็บส่วนเปิด transaction, role, ขอบเขตฐานข้อมูล, subquery `facts(result)` และ commit ไว้ครบ แทนเฉพาะ `select result as native_editor_readback from` ด้วยส่วนด้านล่าง ห้ามใช้ไฟล์เปลี่ยนสิทธิ์หรือแก้ไฟล์ต้นฉบับ ผล `nativeReadback` ต้องตรงกับผลลงนามครั้งที่สองทุกค่านอกจากเวลาที่อ่าน ตรวจทั้งเก้าบัญชีและการผูก standby ข้าม deployment จาก snapshot เดียวกัน เก็บผลและคำสั่งไว้เฉพาะใน host
+
+```sql
+select jsonb_build_object(
+  'schema','smartkpi.production-stage-resume-cleanup-witness.v1',
+  'operation','cleanup-stage-resume','releaseId',result->'releaseId',
+  'databaseProject',result->'databaseProject','scopeSha256',result->'stateScopeSha256',
+  'database',result->'database','sessionUser',result->'sessionUser','effectiveUser',result->'effectiveUser',
+  'phase',result->'phase','epoch',result->'epoch','activeDeployment',result->'activeDeployment',
+  'cutoff',result->'cutoff','observedAt',result->'observedAt','nativeReadback',result,
+  'standbyBindings',(
+    select count(*) from jsonb_array_elements(result->'cohorts') as c(cohort)
+    cross join lateral jsonb_array_elements(cohort->'writers') as a(writer)
+    join pg_roles p on p.oid::text = writer->>'oid'
+    join pm_cutover.writer w on w.login_oid = p.oid or w.login_name::text = p.rolname::text
+    where cohort->>'name' in ('primary','fallback')
+  )
+) as cleanup_witness from
+```
+
+ใช้คำสั่ง cleanup เดิมด้านบน ตรวจ alias, SHA, health, readiness และ inventory ก่อนคืน Auto-assign เป็น ON และตรวจซ้ำหลังเปลี่ยน หากผลยังไม่ชัดให้ `reconcile` ด้วยซองเดิมเท่านั้น เมื่อยืนยัน OFF จึงใช้ `retry` ได้ครั้งเดียวในช่วงที่ lease และผลอ่านห้านาทียังใช้ได้ หากค้างที่ `REQUESTED` จนหมดเวลาและยัง OFF ให้หยุด เก็บ OPEN เดิมกับบันทึกคำขอและผลอ่านล่าสุดไว้ ขอสิทธิ์กู้คืนกรณีนี้แยก ห้ามเปลี่ยนซอง รีเซ็ตจำนวน retry หรือเขียนค่าโดยตรง
 
 ## รัน pipeline ตามลำดับด้วยคำสั่งเดียว
 

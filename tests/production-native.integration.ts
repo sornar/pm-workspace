@@ -260,6 +260,20 @@ test('a signed subsequent release and SQL Editor handoffs fence, reopen and fall
     await assert.rejects(client.query(packet.sql),/LEASE_NOT_CURRENT/);
     await client.query('ROLLBACK');
     assert.equal(verify(signReadback(await read())).status,'NOT_APPLIED');
+    // Exercise the documented read-only projection on the disposable registry before and after binding.
+    const guide=readFileSync(new URL('../docs/production-release-host.md',import.meta.url),'utf8').replaceAll('\r','');
+    const projection=guide.split('\n```sql\n').map(part=>part.split('\n```')[0])
+     .find(part=>part.startsWith('select jsonb_build_object(') && part.endsWith(') as cleanup_witness from'));
+    assert.ok(projection && !projection.includes(';'));
+    const query=packet.readbackSql.replace('select result as native_editor_readback from',()=>projection);
+    const results=await client.query(query);
+    const rows=Array.isArray(results)?results:[results];
+    const fresh=rows.find(item=>item.command==='SELECT')?.rows[0]?.cleanup_witness;
+    assert.equal(fresh?.standbyBindings,operation==='native-close-primary'?0:6);
+    assert.equal(fresh.operation,'cleanup-stage-resume');
+    assert.equal(fresh.epoch,before.epoch);
+    assert.equal(fresh.scopeSha256,before.stateScopeSha256);
+    assert.deepEqual(fresh.nativeReadback,{...before,observedAt:fresh.observedAt});
     return null;
    }
    if(!overrides.existingFence)assert.equal(verify(signReadback(before)).status,'AWAITING_SQL_EDITOR');

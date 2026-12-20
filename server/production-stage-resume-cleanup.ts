@@ -1,9 +1,11 @@
+import {createPublicKey} from 'node:crypto';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import type {UnappliedPolicy} from './production-unapplied.ts';
-import {need, readAuthorizedPayload, requirePermitScope, sha256, utc, type Authority, type Permit, type PermitScope, type Provider} from './production-host.ts';
-import {assertNoReleaseFollowOnIntent, type StageResumeCommand} from './production-stage-resume.ts';
+import type {EditorReadback} from './production-native-editor.ts';
+import type {CleanupCloseProof, UnappliedPolicy} from './production-unapplied.ts';
+import {need, readAuthorizedPayload, requirePermitScope, sha256, utc, type Authority, type EvidenceFile, type Permit, type PermitScope, type Provider} from './production-host.ts';
+import {assertNoReleaseFollowOnIntent, verifyCleanupHistory, type StageResumeCommand} from './production-stage-resume.ts';
 import {assertStageResumeHistory, matchesWindow, readWindow, sameDeployment, windowArchivePath, windowFile, type WindowRecord} from './production-window.ts';
 
 const digest = /^[a-f0-9]{64}$/;
@@ -15,8 +17,39 @@ export type StageResumeCleanupPermit = PermitScope & {
   baseEpoch: number;
   previousResumeLease: Permit['lease'];
   previousResumePermitSha256: string;
+  unappliedClose?: CleanupCloseProof;
   previousWindowSha256: string;
 };
+
+type CleanupContext = {
+  issuer: Authority;
+  stageAuthorities: readonly Authority[];
+  readEvidence: (ref:EvidenceFile)=>unknown;
+};
+
+function requireCleanupScope(plan:StageResumeCleanupPermit, issuer:Authority) {
+  const proof=plan.unappliedClose;
+  need(issuer.operations.includes('cleanup-after-unapplied-close') && issuer.operations.includes('cleanup-stage-resume') &&
+    issuer.operations.length===2 && proof && [proof.resumePermit,proof.closePermit].every(ref=>
+      typeof ref?.file==='string' && ref.file.length>0 && digest.test(ref.sha256)) &&
+    digest.test(proof.intentSha256) && digest.test(proof.signedReadbackSha256) &&
+    !('releaseCenter' in plan) && !('assignmentWindow' in plan),'PRODUCTION_HOST_CLEANUP_ONLY_AUTHORITY_REQUIRED');
+}
+
+function requireCleanupPins(plan:StageResumeCleanupPermit, policy?:UnappliedPolicy, context?:CleanupContext) {
+  const pins=policy?.cleanupOnly;
+  const proof=plan.unappliedClose;
+  need(context && proof && policy?.releaseId===plan.releaseId && pins && pins.windowSha256===plan.previousWindowSha256 &&
+    pins.intentSha256===proof.intentSha256 && pins.signedReadbackSha256===proof.signedReadbackSha256 &&
+    pins.resumePermitSha256===proof.resumePermit.sha256 && pins.closePermitSha256===proof.closePermit.sha256 &&
+    Array.isArray(pins.authorities) && Array.isArray(policy.authorities),'PRODUCTION_HOST_CLEANUP_CLOSE_PINS_REQUIRED');
+  requireCleanupScope(plan,context.issuer);
+  const issuer=createPublicKey(context.issuer.publicKeyPem);
+  need([...context.stageAuthorities,...policy.authorities,...pins.authorities].every(key=>
+    key.keyId!==context.issuer.keyId && !issuer.equals(createPublicKey(key.publicKeyPem))),
+  'PRODUCTION_HOST_CLEANUP_INDEPENDENT_ISSUER_REQUIRED');
+  return {proof,policy,context};
+}
 
 export function readStageResumeCleanupPermit(input: unknown, provider: Provider, authorities: readonly Authority[], at = Date.now(), historical = false) {
   const {payload, permitSha256} = readAuthorizedPayload(input, authorities);
@@ -31,11 +64,16 @@ export function readStageResumeCleanupPermit(input: unknown, provider: Provider,
   need(plan.lease.reference !== plan.previousResumeLease.reference &&
     Date.parse(plan.lease.expiresAt) - Date.parse(plan.lease.startsAt) <= maxCleanupLease,
   'PRODUCTION_HOST_STAGE_CLEANUP_LEASE_INVALID');
-  return {plan, permitSha256};
+  const issuer=authorities.find(key=>key.keyId===(input as {keyId:string}).keyId)!;
+  if (plan.unappliedClose!==undefined || issuer.operations.includes('cleanup-after-unapplied-close')) {
+    requireCleanupScope(plan,issuer);
+    need(authorities.length===1,'PRODUCTION_HOST_CLEANUP_INDEPENDENT_ISSUER_REQUIRED');
+  }
+  return {plan, permitSha256, issuer};
 }
 
 export function readStageCleanupTarget(directory: string, plan: StageResumeCleanupPermit, permitSha256: string,
-  command: StageResumeCommand, policy?:UnappliedPolicy) {
+  command: StageResumeCommand, policy?:UnappliedPolicy, context?:CleanupContext) {
   const current = readWindow(directory);
   const retained=current?.resumedFrom?.afterNotApplied;
   if (retained) {
@@ -44,7 +82,9 @@ export function readStageCleanupTarget(directory: string, plan: StageResumeClean
       Date.parse(plan.previousResumeLease.expiresAt)<=Date.parse(plan.lease.startsAt),
     'PRODUCTION_HOST_UNAPPLIED_HISTORY_REQUIRED');
   }
-  assertNoReleaseFollowOnIntent(directory, plan.releaseId,retained);
+  const special=plan.unappliedClose!==undefined || policy?.cleanupOnly!==undefined
+    ? requireCleanupPins(plan,policy,context) : undefined;
+  if (!special) assertNoReleaseFollowOnIntent(directory,plan.releaseId,retained);
   const archive = join(directory, `production-assignment-window-${plan.releaseId}-before-cleanup-${plan.previousWindowSha256}.json`);
   if (command === 'apply') {
     need(current && !existsSync(windowArchivePath(directory, plan.releaseId, current.resumedFrom ?? true)), 'PRODUCTION_HOST_STAGE_CLEANUP_ALREADY_CLOSED');
@@ -71,7 +111,14 @@ export function readStageCleanupTarget(directory: string, plan: StageResumeClean
     (previous.observedAt === undefined || (utc(previous.observedAt) && Date.parse(previous.observedAt) <= Date.parse(plan.lease.startsAt))),
   'PRODUCTION_HOST_STAGE_CLEANUP_WINDOW_SCOPE_INVALID');
   assertStageResumeHistory(directory, plan.releaseId, history);
-  return {current:current!,previous,history,archive,originalBytes};
+  const expectedReadback=special && verifyCleanupHistory(directory,previous,special.proof,special.policy,
+    special.context.stageAuthorities,special.context.readEvidence,plan.provider,plan.verification,Date.parse(plan.lease.startsAt));
+  if (special) {
+    const terminal=windowArchivePath(directory,plan.releaseId,history);
+    need(!existsSync(terminal) || (command==='reconcile' && current?.status==='RESTORED' &&
+      readFileSync(terminal).equals(readFileSync(windowFile(directory)))),'PRODUCTION_HOST_STAGE_CLEANUP_ALREADY_CLOSED');
+  }
+  return {current:current!,previous,history,archive,originalBytes,expectedReadback};
 }
 
 export function preserveCleanupTarget(archive: string, originalBytes: Buffer) {
@@ -79,7 +126,7 @@ export function preserveCleanupTarget(archive: string, originalBytes: Buffer) {
   else writeFileSync(archive, originalBytes, {flag:'wx',flush:true});
 }
 
-export function validateStageCleanupWitness(plan: StageResumeCleanupPermit, input: unknown, at = Date.now()) {
+export function validateStageCleanupWitness(plan: StageResumeCleanupPermit, input: unknown, at = Date.now(), expected?:EditorReadback) {
   const row = input as {schema:string; operation:string; releaseId:string; databaseProject:string; scopeSha256:string; database:string;
     sessionUser:string; effectiveUser:string; phase:string; epoch:number; activeDeployment:string; cutoff:unknown; observedAt:string};
   need(row?.schema === 'smartkpi.production-stage-resume-cleanup-witness.v1' && row.operation === plan.operation && row.releaseId === plan.releaseId &&
@@ -88,4 +135,12 @@ export function validateStageCleanupWitness(plan: StageResumeCleanupPermit, inpu
     row.activeDeployment === plan.predecessor.deployment && row.cutoff === null && utc(row.observedAt) && Date.parse(row.observedAt) >= Date.parse(plan.lease.startsAt) &&
     Date.parse(row.observedAt) <= at && at - Date.parse(row.observedAt) <= 5 * 60_000,
   'PRODUCTION_HOST_STAGE_CLEANUP_INCUMBENT_WITNESS_INVALID');
+  if (plan.unappliedClose!==undefined) {
+    const fresh=input as {nativeReadback?:EditorReadback; standbyBindings?:number};
+    need(expected && at<Date.parse(plan.lease.expiresAt) && fresh.standbyBindings===0 &&
+      isDeepStrictEqual(fresh.nativeReadback,{...expected,observedAt:row.observedAt}) &&
+      expected.cohorts.every(group=>group.writers.every(writer=>writer.passwordExpiresAt!==null &&
+        Date.parse(writer.passwordExpiresAt)>=Date.parse(plan.lease.expiresAt))),
+    'PRODUCTION_HOST_CLEANUP_FRESH_ROSTER_REQUIRED');
+  }
 }

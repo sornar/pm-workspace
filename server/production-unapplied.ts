@@ -11,7 +11,12 @@ import type {WindowRecord} from './production-window.ts';
 type Digests = {windowSha256:string; intentSha256:string; signedReadbackSha256:string};
 export type UnappliedProof = Digests & {resumePermit:EvidenceFile; closePermit:EvidenceFile; abortPermit:EvidenceFile};
 export type UnappliedHistory = Digests & {rosterSha256:string};
-export type UnappliedPolicy = Pick<Digests,'windowSha256'|'signedReadbackSha256'> & {releaseId:string; authorities:Authority[]};
+export type CleanupCloseProof = Omit<UnappliedProof,'abortPermit'|'windowSha256'>;
+export type UnappliedPolicy = Pick<Digests,'windowSha256'|'signedReadbackSha256'> & {
+  releaseId:string;
+  authorities:Authority[];
+  cleanupOnly?:Digests & {resumePermitSha256:string; closePermitSha256:string; authorities:Authority[]};
+};
 
 const slots = ['primary','fallback'] as const;
 const digest = /^[a-f0-9]{64}$/;
@@ -40,20 +45,25 @@ export function readUnappliedHistory(directory:string, id:string, proof:Digests)
   need([proof.windowSha256,proof.intentSha256,proof.signedReadbackSha256].every(hash=>digest.test(hash)),
     'PRODUCTION_HOST_UNAPPLIED_HISTORY_CHANGED');
   const archived=JSON.parse(readProtectedRecord(directory,'production-assignment-window-'+id+'-resumed.json',proof.windowSha256)) as WindowRecord;
-  const stem=id+'-native-close-primary';
+  return {archived,...readClosePacket(directory,id,proof,false)};
+}
+
+function readClosePacket(directory:string, id:string, proof:Omit<Digests,'windowSha256'>, resumed:boolean) {
+  const prefix=id+(resumed?'-after-not-applied-':'-native-');
+  const stem=prefix+(resumed?'native-':'')+'close-primary';
   const intent=stem+'-intent.json';
   const handoff=JSON.parse(readProtectedRecord(directory,intent,proof.intentSha256)) as EditorHandoff;
   need(typeof handoff.challenge==='string' && digest.test(handoff.challenge) &&
     digest.test(handoff.sqlSha256) && digest.test(handoff.readbackSqlSha256),'PRODUCTION_HOST_UNAPPLIED_HANDOFF_REQUIRED');
   const packet=stem+'-'+handoff.challenge.slice(0,24);
   const retained=[intent,packet+'.sql',packet+'-readback.sql',packet+'-signed-readback.json'];
-  const nativeFiles=readdirSync(directory).filter(name=>name.toLowerCase().startsWith(id+'-native-'));
+  const nativeFiles=readdirSync(directory).filter(name=>name.toLowerCase().startsWith(prefix));
   need(nativeFiles.length===retained.length && retained.every(name=>nativeFiles.includes(name)),
     'PRODUCTION_HOST_STAGE_RESUME_FOLLOW_ON_INTENT_EXISTS');
   readProtectedRecord(directory,retained[1],handoff.sqlSha256);
   readProtectedRecord(directory,retained[2],handoff.readbackSqlSha256);
   const observation=JSON.parse(readProtectedRecord(directory,retained[3],proof.signedReadbackSha256)) as {payload:string};
-  return {archived,handoff,observation};
+  return {handoff,observation};
 }
 
 export function nativeRosterDigest(plan:NativePermit) {
@@ -115,16 +125,25 @@ export function verifyUnappliedClose(directory:string, plan:StageResumePermit, p
     authorities.some(key=>key.keyId===abortInput.keyId && key.operations.includes('assignment-window')) &&
     isDeepStrictEqual(abort.artifact,fallback.artifact) && isDeepStrictEqual(abort.predecessor,prior.predecessor),
   'PRODUCTION_HOST_UNAPPLIED_ABORT_REQUIRED');
+  const {observed,writers,createdAt}=verifyExpiredClose(plan,auth,closeInput.keyId,handoff,observation,authorities);
+  const history:UnappliedHistory={windowSha256:proof.windowSha256,intentSha256:proof.intentSha256,
+    signedReadbackSha256:proof.signedReadbackSha256,rosterSha256:nativeRosterDigest(close)};
+  return {archived,history,abort,selection,version,observed,writers,createdAt};
+}
+
+function verifyExpiredClose(plan:StageResumePermit, auth:ReturnType<typeof readNativePermit>, keyId:string,
+  handoff:EditorHandoff, observation:{payload:string}, authorities:readonly Authority[]) {
+  const close=auth.plan;
   need(close.operation==='native-close-primary' && close.operatorLogin==='postgres' && !close.existingFence &&
     close.baseEpoch===plan.baseEpoch && close.predecessor.candidate===plan.predecessor.candidate &&
     close.predecessor.deployment===plan.predecessor.deployment && slots.every(slot=>close.staged[slot].deployment===plan.staged[slot].deployment) &&
-    handoff.permitKeyId===closeInput.keyId && utc(handoff.createdAt),'PRODUCTION_HOST_UNAPPLIED_CLOSE_REQUIRED');
+    handoff.permitKeyId===keyId && utc(handoff.createdAt),'PRODUCTION_HOST_UNAPPLIED_CLOSE_REQUIRED');
 
   // The signed time is historical. It can never establish freshness for a new operation.
   const row=JSON.parse(observation.payload).readback as EditorReadback;
   const observed=Date.parse(row?.observedAt);
   const result=verifyEditorReadback(auth,handoff,observation,authorities,observed);
-  need(result.status==='NOT_APPLIED' && observed<Date.parse(prior.lease.expiresAt) &&
+  need(result.status==='NOT_APPLIED' && observed<Date.parse(close.lease.expiresAt) &&
     row.unresolvedAdmissions===0 && row.unresolvedDispatches===0 && row.lanes.every(lane=>!lane.held) &&
     row.cohorts.find(group=>group.name==='predecessor')?.writers.every(writer=>writer.eligible===true),
     'PRODUCTION_HOST_UNAPPLIED_EXPIRED_CLOSE_REQUIRED');
@@ -139,7 +158,23 @@ export function verifyUnappliedClose(directory:string, plan:StageResumePermit, p
         Date.parse(w.passwordExpiresAt!)>=Date.parse(close.writerValidThrough))), 'PRODUCTION_HOST_UNAPPLIED_WRITERS_CHANGED');
     return group.writers;
   });
-  const history:UnappliedHistory={windowSha256:proof.windowSha256,intentSha256:proof.intentSha256,
-    signedReadbackSha256:proof.signedReadbackSha256,rosterSha256:nativeRosterDigest(close)};
-  return {archived,history,abort,selection,version,observed,writers,createdAt:Date.parse(handoff.createdAt)};
+  return {observed,writers,createdAt:Date.parse(handoff.createdAt),row};
+}
+
+// Historical evidence only. This function never issues a handoff or makes a window reusable.
+export function verifyCleanupClose(directory:string, resume:StageResumePermit, proof:CleanupCloseProof,
+  authorities:readonly Authority[], readEvidence:(ref:EvidenceFile)=>unknown, at:number,
+  expected:{rosterSha256:string; selection:string; openedAt:number}) {
+  const {handoff,observation}=readClosePacket(directory,resume.releaseId,proof,true);
+  const input=readEvidence(proof.closePermit) as {keyId:string};
+  const auth=readNativePermit(input,resume.provider,authorities,at,true);
+  const close=auth.plan;
+  const version=issueScope(close)?.version;
+  need(close.releaseId===resume.releaseId && isDeepStrictEqual(close.lease,resume.lease) &&
+    isDeepStrictEqual(close.pair,resume.pair) && isDeepStrictEqual(close.verification,resume.verification) &&
+    typeof version==='string' && !issueScope(close)?.recovery && releaseSelection(close,version).digest===expected.selection &&
+    nativeRosterDigest(close)===expected.rosterSha256,'PRODUCTION_HOST_UNAPPLIED_SCOPE_MISMATCH');
+  const {row,createdAt}=verifyExpiredClose(resume,auth,input.keyId,handoff,observation,authorities);
+  need(createdAt>=expected.openedAt,'PRODUCTION_HOST_UNAPPLIED_HISTORY_ORDER');
+  return row;
 }

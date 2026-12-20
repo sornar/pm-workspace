@@ -3,7 +3,7 @@ import {basename, join} from 'node:path';
 import {nativeLanes} from './production-native.ts';
 import type {EditorReadback} from './production-native-editor.ts';
 import {isDeepStrictEqual} from 'node:util';
-import {readProtectedRecord, readUnappliedHistory, requireUnappliedScope, verifyCloseRefresh, verifyUnappliedClose, type UnappliedPolicy, type UnappliedProof} from './production-unapplied.ts';
+import {readProtectedRecord, readUnappliedHistory, requireUnappliedScope, verifyCloseRefresh, verifyCleanupClose, verifyUnappliedClose, type CleanupCloseProof, type UnappliedPolicy, type UnappliedProof} from './production-unapplied.ts';
 import {releaseSelection} from './release-issue-gate.ts';
 import {
   checkedPackaging, deploymentHost, deploymentId, freshDatabaseWitness, need, readAuthorizedPayload, readPermit, requirePermitScope, sha256, utc,
@@ -120,10 +120,16 @@ export function assertResumeEntry(directory:string, plan:StageResumePermit, star
 
 export function readOriginalStagePair(directory: string, plan: StageResumePermit, permitSha256: string,
   authorities: readonly Authority[], readEvidence: (ref: EvidenceFile) => unknown, at = Date.now(), policy?:UnappliedPolicy) {
+  assertResumeEntry(directory,plan,false);
+  return readStageHistory(directory,plan,permitSha256,authorities,readEvidence,at,policy);
+}
+
+// Only the ordinary entry guard or the closed, cleanup-only path below may inspect these stages.
+function readStageHistory(directory:string, plan:StageResumePermit, permitSha256:string,
+  authorities:readonly Authority[], readEvidence:(ref:EvidenceFile)=>unknown, at:number, policy?:UnappliedPolicy) {
   const history: StageResumeWindow = {permitSha256, archiveSha256:plan.originalWindowSha256, lease:plan.lease, baseEpoch:plan.baseEpoch,
     journalSha256:{fallback:plan.originalStages.fallback.journalSha256, primary:plan.originalStages.primary.journalSha256}};
   assertStageResumeHistory(directory, plan.releaseId, history);
-  assertResumeEntry(directory,plan,false);
   if (!plan.afterNotApplied) {
     need(!existsSync(windowArchivePath(directory, plan.releaseId, true)), 'PRODUCTION_HOST_STAGE_RESUME_FOLLOW_ON_INTENT_EXISTS');
     assertNoReleaseFollowOnIntent(directory, plan.releaseId);
@@ -182,6 +188,49 @@ export function readOriginalStagePair(directory: string, plan: StageResumePermit
     return result;
   }
   return {archived, history, original};
+}
+
+export function verifyCleanupHistory(directory:string, previous:WindowRecord, proof:CleanupCloseProof,
+  policy:UnappliedPolicy, stageAuthorities:readonly Authority[], readEvidence:(ref:EvidenceFile)=>unknown,
+  provider:Provider, verification:PermitScope['verification'], at:number) {
+  const {releaseId:id, resumedFrom:history}=previous;
+  const pinned=policy.cleanupOnly;
+  need(pinned && history?.afterNotApplied && previous.action==='resume' && previous.status==='OPEN' &&
+    !previous.cleanup && !previous.retryOf && !previous.recoverySha256 && utc(previous.observedAt) &&
+    Date.parse(history.lease.startsAt)<=Date.parse(previous.requestedAt) &&
+    Date.parse(previous.requestedAt)<=Date.parse(previous.observedAt!) &&
+    Date.parse(previous.observedAt!)<Date.parse(history.lease.expiresAt),'PRODUCTION_HOST_CLEANUP_OPEN_WINDOW_REQUIRED');
+  assertNoIncompatibleStageResumeCheckpoints(directory,id);
+  need(!readdirSync(directory).some(name=>[id+'-promote',id+'-rollback'].some(prefix=>name.toLowerCase().startsWith(prefix))),
+    'PRODUCTION_HOST_STAGE_RESUME_FOLLOW_ON_INTENT_EXISTS');
+
+  const {plan:resume,permitSha256}=readStageResumePermit(readEvidence(proof.resumePermit),provider,pinned.authorities,at,true);
+  need(resume.afterNotApplied && matchesWindow(previous,resume) && sameDeployment(resume.predecessor,previous.initial) &&
+    isDeepStrictEqual(resume.verification,verification) && permitSha256===history.permitSha256,
+  'PRODUCTION_HOST_CLEANUP_RESUME_MISMATCH');
+  const record=JSON.parse(readProtectedRecord(directory,stageResumeCheckpointPrefix(resume)+'-resume-window.json'));
+  need(record.round===id && record.project===previous.project && record.step==='resume-window' &&
+    record.status==='OPEN' && record.resumePermitSha256===permitSha256 && record.recoverySha256===undefined,
+  'PRODUCTION_HOST_UNAPPLIED_CHECKPOINT_MISMATCH');
+  const verified=readStageHistory(directory,resume,permitSha256,stageAuthorities,readEvidence,at,policy);
+  const priorLease=verified.archived.resumedFrom?.lease;
+  need(priorLease,'PRODUCTION_HOST_UNAPPLIED_HISTORY_REQUIRED');
+  const allowed=[priorLease,resume.lease].map(lease=>stageResumeCheckpointPrefix({releaseId:id,lease})+'-resume-window.json');
+  const resumed=readdirSync(directory).filter(name=>name.toLowerCase().startsWith(id+'-pipeline-resumed-'));
+  need(resumed.length===2 && allowed.every(name=>resumed.includes(name)),'PRODUCTION_HOST_STAGE_RESUME_INCOMPATIBLE_CHECKPOINT');
+  const selection=verified.original.primary.journal.releaseCenterSha256;
+  need(selection && isDeepStrictEqual(verified.history,history),'PRODUCTION_HOST_CLEANUP_RESUME_MISMATCH');
+  const before=validateStageResumeDatabase(resume,readEvidence(resume.databaseWitness),verified.original,Date.parse(previous.requestedAt));
+  const row=verifyCleanupClose(directory,resume,proof,pinned.authorities,readEvidence,at,{
+    rosterSha256:history.afterNotApplied.rosterSha256,selection,openedAt:Date.parse(previous.observedAt!),
+  });
+  const first=readUnappliedHistory(directory,id,history.afterNotApplied);
+  const originalRow=JSON.parse(first.observation.payload).readback as EditorReadback;
+  need(isDeepStrictEqual(originalRow.cohorts,row.cohorts),'PRODUCTION_HOST_CLEANUP_ROSTER_CHANGED');
+  need(before.writers.every(writer=>row.cohorts.find(group=>group.name===writer.slot)?.writers.some(actual=>
+    actual.store===writer.store && actual.oid===writer.oid && actual.identitySha256===writer.identitySha256 &&
+    actual.passwordExpiresAt===writer.passwordExpiresAt)),'PRODUCTION_HOST_UNAPPLIED_DATABASE_MISMATCH');
+  return row;
 }
 
 export function requireStageResumeWindow(command: StageResumeCommand, current: WindowRecord | undefined, archived: WindowRecord,
