@@ -6,8 +6,8 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {external, hostConfig, json, snapshotProductionRoute} from './operate-production-release.ts';
 import {need, sha256, stores, type Journal, type Permit, type Slot} from '../server/production-host.ts';
-import {assertNoIncompatibleStageResumeCheckpoints, readStageResumePermit, requireStageResumeTerminal, stageResumeCheckpointPrefix} from '../server/production-stage-resume.ts';
-import {assertStageResumeHistory, readWindow, windowArchivePath} from '../server/production-window.ts';
+import {assertNoIncompatibleStageResumeCheckpoints, assertResumeEntry, readStageResumePermit, requireStageResumeTerminal, stageResumeCheckpointPrefix} from '../server/production-stage-resume.ts';
+import {assertStageResumeHistory, matchesWindow, nativeOperationStem, readWindow, windowFile, windowArchivePath} from '../server/production-window.ts';
 
 type Tool = 'window' | 'release' | 'native' | 'stage-resume';
 type Flow = 'primary' | 'primary-resume' | 'fallback' | 'recovery';
@@ -82,7 +82,8 @@ export function childAction(directory:string, round:string, current:Step) {
     if (w?.releaseId === round && w.action === action) return 'reconcile';
   } else if (current.action === 'apply') {
     const suffix = current.tool === 'native' ? '-intent.json' : '.json';
-    if (existsSync(join(directory, round + '-' + current.operation + suffix))) return 'reconcile';
+    const stem = current.tool === 'native' ? nativeOperationStem(directory,round,current.operation) : round + '-' + current.operation;
+    if (existsSync(join(directory,stem+suffix))) return 'reconcile';
   }
   return current.action;
 }
@@ -176,6 +177,19 @@ function storeOnce(path:string, bytes:Buffer|string) {
   need(readFileSync(path).equals(contents),'PRODUCTION_HOST_PIPELINE_IMMUTABLE_RECORD_CONFLICT');
 }
 
+export function requireResumeInput(resume:ResumeContext|undefined, payload:string) {
+  need(resume && sha256(payload)===resume.permitSha256,'PRODUCTION_HOST_STAGE_RESUME_INPUT_CHANGED');
+}
+
+export function requireResumeOpen(directory:string, resume:ResumeContext|undefined) {
+  const window=readWindow(directory);
+  need(resume && window?.action==='resume' && window.status==='OPEN' && matchesWindow(window,resume.plan) &&
+    window.resumedFrom?.permitSha256===resume.permitSha256 &&
+    window.resumedFrom.afterNotApplied?.windowSha256===resume.plan.afterNotApplied?.windowSha256,
+  'PRODUCTION_HOST_STAGE_RESUME_OPEN_MISMATCH');
+  assertStageResumeHistory(directory,resume.plan.releaseId,window.resumedFrom);
+}
+
 function runCycle(flow:Flow, round:string, inbox:string, directory:string, project:string, prefix:string, resume?:ResumeContext) {
   const window=readWindow(directory);
   let digest=window?.releaseId===round?window.recoverySha256:undefined;
@@ -198,6 +212,7 @@ function runCycle(flow:Flow, round:string, inbox:string, directory:string, proje
       return {status:'AWAITING_SIGNED_INPUT',...(evidence && {nativeEvidence:evidence})};
     }
     const envelope = json(path,256*1024) as {payload:string};
+    if (current.tool==='stage-resume') requireResumeInput(resume,envelope.payload);
     const payload = JSON.parse(envelope.payload) as {releaseId:string;operation:string;verification:{candidateRepo:string};lease?:Permit['lease'];releaseCenter?:{recovery?:{sha256:string}}};
     digest=pipelineRecoveryDigest(flow,payload.releaseCenter?.recovery?.sha256,digest);
     need(payload.releaseId === round && payload.operation === current.operation,'PRODUCTION_HOST_PIPELINE_ENVELOPE_SCOPE_MISMATCH');
@@ -218,11 +233,33 @@ function runCycle(flow:Flow, round:string, inbox:string, directory:string, proje
   };
   return runSteps(pipelineSteps(flow),completed,execute,(current,result)=>{
     // Child controls serialize mutations. Concurrent drivers can only record the same verified step.
+    if (current.tool==='stage-resume') requireResumeOpen(directory,resume);
     const record = JSON.stringify({round,project,step:current.id,status:result.status,recoverySha256:digest,
       ...(resume && {resumePermitSha256:resume.permitSha256}),
       ...(result.nativeEvidence && {nativeEvidence:result.nativeEvidence})}) + '\n';
     storeOnce(checkpointPath(current),record);
   });
+}
+
+export function requireResumePipelineEntry(directory:string, mode:Flow, round:string, resume:ResumeContext) {
+  const active=readWindow(directory);
+  const {plan,permitSha256}=resume;
+  const existing=active?.releaseId===round ? active.resumedFrom : undefined;
+  need(plan.releaseId===round,'PRODUCTION_HOST_STAGE_RESUME_PIPELINE_LEASE_MISMATCH');
+  if (existing?.permitSha256===permitSha256) {
+    need(existing.afterNotApplied?.windowSha256===plan.afterNotApplied?.windowSha256,
+      'PRODUCTION_HOST_STAGE_RESUME_PIPELINE_LEASE_MISMATCH');
+    return;
+  }
+  if (!plan.afterNotApplied) {
+    need(!existing,'PRODUCTION_HOST_STAGE_RESUME_PIPELINE_LEASE_MISMATCH');
+    return;
+  }
+  need(mode==='primary-resume' && existing && !existing.afterNotApplied && active?.action==='abort' && active.status==='RESTORED' &&
+    sha256(readFileSync(windowFile(directory)))===plan.afterNotApplied.windowSha256 &&
+    sha256(readFileSync(windowArchivePath(directory,round,true)))===plan.afterNotApplied.windowSha256,
+  'PRODUCTION_HOST_STAGE_RESUME_PIPELINE_LEASE_MISMATCH');
+  assertResumeEntry(directory,plan,true);
 }
 
 async function main([mode,round,path,waitSeconds='0',...extra]:string[]) {
@@ -245,8 +282,7 @@ async function main([mode,round,path,waitSeconds='0',...extra]:string[]) {
     while (!existsSync(resumeFile) && Date.now() < deadline) await wait(Math.min(10_000,Math.max(0,deadline-Date.now())));
     if (!existsSync(resumeFile)) return {status:'AWAITING_SIGNED_INPUT',step:'resume-window',round,flow};
     resume = readStageResumePermit(json(resumeFile,256*1024),host.provider,host.authorities,Date.now(),true);
-    need(resume.plan.releaseId===round && (!previouslyResumed || active.resumedFrom!.permitSha256===resume.permitSha256),
-      'PRODUCTION_HOST_STAGE_RESUME_PIPELINE_LEASE_MISMATCH');
+    requireResumePipelineEntry(directory,mode,round,resume);
     external(resumeFile,resume.plan.verification.candidateRepo);
   }
   const prefix = resume ? stageResumeCheckpointPrefix(resume.plan) : round + '-pipeline';
@@ -277,7 +313,7 @@ async function main([mode,round,path,waitSeconds='0',...extra]:string[]) {
         const window = readWindow(directory);
         const target = requireStageResumeTerminal(plan,permitSha256,slot,window,journal);
         assertStageResumeHistory(directory,round,window!.resumedFrom!);
-        need(readFileSync(windowArchivePath(directory,round,true),'utf8')===JSON.stringify(window,null,2)+'\n',
+        need(readFileSync(windowArchivePath(directory,round,window!.resumedFrom),'utf8')===JSON.stringify(window,null,2)+'\n',
           'PRODUCTION_HOST_STAGE_RESUME_WINDOW_ARCHIVE_CHANGED');
         await snapshotProductionRoute(host,plan,target,plan.staged,false,true);
       }

@@ -64,7 +64,7 @@ async function main(){
    assertRecoveryDelivery(recovery,proof,stages);
    if(proof.previous){
     const original=proof.previous.proof;
-    const archived=windowArchivePath(directory,original.journal.releaseId,!!original.window.resumedFrom);
+    const archived=windowArchivePath(directory,original.journal.releaseId,original.window.resumedFrom);
     need(isDeepStrictEqual(original.window,json(archived))&&
      isDeepStrictEqual(original.journal,json(join(directory,original.journal.releaseId+'-promote.json'))),'HOST_PROMOTION_HISTORY_CHANGED');
    }

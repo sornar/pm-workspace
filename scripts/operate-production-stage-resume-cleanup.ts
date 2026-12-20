@@ -2,7 +2,6 @@ import {realpathSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {need} from '../server/production-host.ts';
 import {preserveCleanupTarget, readStageCleanupTarget, readStageResumeCleanupPermit, validateStageCleanupWitness} from '../server/production-stage-resume-cleanup.ts';
-import {assertNoReleaseFollowOnIntent} from '../server/production-stage-resume.ts';
 import {observeWindow, saveWindow, sendWindowChange, windowRetryOf, type WindowRecord} from '../server/production-window.ts';
 import {checkedFile, cliFor, external, hostConfig, inspectRoute, json, probeHealth, verifyServing, withProductionHostLock} from './operate-production-release.ts';
 
@@ -17,7 +16,7 @@ async function cleanupStageResume(command: string, envelope: string) {
   const cli = cliFor(host,candidate);
 
   return withProductionHostLock(directory,plan,async () => {
-    const target = readStageCleanupTarget(directory,plan,permitSha256,command);
+    const target = readStageCleanupTarget(directory,plan,permitSha256,command,host.unappliedHistory);
     const routeScope = {...plan,lease:target.history.lease};
     function verifyRoute() {
       const route = inspectRoute(cli,host,routeScope,null);
@@ -35,7 +34,7 @@ async function cleanupStageResume(command: string, envelope: string) {
     const witness = json(checkedFile(plan.databaseWitness,candidate));
     validateStageCleanupWitness(plan,witness);
     await observe(before);
-    assertNoReleaseFollowOnIntent(directory,plan.releaseId);
+    readStageCleanupTarget(directory,plan,permitSha256,command,host.unappliedHistory);
     need(Date.now() < Date.parse(plan.lease.expiresAt),'PRODUCTION_HOST_LEASE_EXPIRED_BEFORE_ASSIGNMENT');
     validateStageCleanupWitness(plan,witness);
     preserveCleanupTarget(target.archive,target.originalBytes);

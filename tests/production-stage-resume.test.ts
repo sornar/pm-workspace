@@ -6,10 +6,14 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import {sha256, type EvidenceFile, type Journal, type Permit, type Provider} from '../server/production-host.ts';
-import {assertNoIncompatibleStageResumeCheckpoints, readOriginalStagePair, readStageResumePermit, requireStageResumeTerminal, requireStageResumeWindow, stageResumeCheckpointPrefix, validateStageResumeDatabase, type StageResumePermit} from '../server/production-stage-resume.ts';
+import {assertNoIncompatibleStageResumeCheckpoints, readOriginalStagePair, readStageResumePermit, requireUnappliedWitness, requireStageResumeTerminal, requireStageResumeWindow, stageResumeCheckpointPrefix, validateStageResumeDatabase, type StageResumePermit} from '../server/production-stage-resume.ts';
+import {releaseSelection} from '../server/release-issue-gate.ts';
 import {preserveCleanupTarget, readStageCleanupTarget, readStageResumeCleanupPermit, validateStageCleanupWitness, type StageResumeCleanupPermit} from '../server/production-stage-resume-cleanup.ts';
-import {assertActiveWindow, readWindow, saveWindow, sendWindowChange, windowArchivePath, windowRetryOf, type WindowRecord} from '../server/production-window.ts';
-import {childAction, pipelineSteps, requiresChildRetry} from '../scripts/run-production-pipeline.ts';
+import {assertActiveWindow, nativeOperationStem, readWindow, saveWindow, sendWindowChange, windowArchivePath, windowRetryOf, type WindowRecord} from '../server/production-window.ts';
+import {childAction, pipelineSteps, requireResumeInput, requireResumeOpen, requireResumePipelineEntry, requiresChildRetry} from '../scripts/run-production-pipeline.ts';
+import {nativeRosterDigest} from '../server/production-unapplied.ts';
+import {nativeLanes, readNativePermit, type NativePermit} from '../server/production-native.ts';
+import {prepareEditorHandoff, verifyEditorReadback} from '../server/production-native-editor.ts';
 
 const provider: Provider = {project:'prj_fixture', projectName:'fixture', team:'test', teamId:'team_fixture', domain:'fixture.vercel.app',
   region:'sin1', databaseProject:'abcdefghijklmnopqrst', databasePooler:'aws-1-synthetic.pooler.supabase.com', scopeSha256:'a'.repeat(64)};
@@ -18,6 +22,7 @@ const pair = {primary:'1'.repeat(40), fallback:'2'.repeat(40)};
 const staged = {primary:{deployment:'dpl_Primary',candidate:pair.primary}, fallback:{deployment:'dpl_Fallback', candidate:pair.fallback}};
 const predecessor = {deployment:'dpl_Incumbent',candidate:'3'.repeat(40)};
 const releaseId = 'a1b2c3d4';
+const releaseCenter={version:'2.9.1',issueIds:[],actorId:'fixture-operator'};
 
 function signer(keyId: string, operations: string[]) {
   const {publicKey,privateKey} = generateKeyPairSync('ed25519');
@@ -49,7 +54,7 @@ function fixture(t: TestContext) {
     return JSON.parse(bytes.toString());
   };
   const writers = slots.flatMap((slot, i) => (['workspace','kpi','ingress'] as const).map((store,j) => ({slot,store,
-    oid:String(1001+i*3+j), eligible:true, activatedEpoch:null, passwordExpiresAt:timestamp(120),identitySha256:sha256(slot+'-'+store)})));
+    oid:String(1001+i*3+j), eligible:true, activatedEpoch:null, passwordExpiresAt:timestamp(120),identitySha256:sha256(JSON.stringify([store,'postgres',slot+'_'+store]))})));
   const witness = {schema:'smartkpi.production-host-database-witness.v1',releaseId,databaseProject:provider.databaseProject,scopeSha256:provider.scopeSha256,
     database:'postgres',sessionUser:'postgres',effectiveUser:'pm_cutover_owner',activeDeployment:predecessor.deployment,phase:'open',epoch:1,writers};
   const verification = {candidateRepo:directory,manifest:write('manifest.json',{}),bundle:write('bundle.json',{}),hostedCi:write('ci.json',{})};
@@ -65,12 +70,13 @@ function fixture(t: TestContext) {
       toolingCommit:pair[slot],packagerSha256:sha256('tool'),attempt:1,artifactSha256:sha256('zip'),archiveSha256};
     const originalWitness = write(slot+'-db.json',{...witness,operation,observedAt:timestamp(-24+i*2)});
     const slotWriters = writers.filter(writer => writer.slot === slot).map(({store,identitySha256}) => ({store,identitySha256}));
-    const permit: Permit = {schema:'smartkpi.production-host-permit.v1',operation,releaseId,provider,pair,predecessor,lease:oldLease,
+    const permit: Permit & {releaseCenter:typeof releaseCenter} = {schema:'smartkpi.production-host-permit.v1',operation,releaseId,releaseCenter,provider,pair,predecessor,lease:oldLease,
       verification,databaseWitness:originalWitness,artifact:{directory,archiveSha256,inputSha256,packaging:write(slot+'-package.json',packaging),writers:slotWriters}};
     const envelope = oldSigner.seal(permit);
     const host = slot + '.vercel.app';
     const journal = write(`${releaseId}-${operation}.json`,{releaseId,project:provider.project,pair,predecessor,operation,permitSha256:sha256(envelope.payload),
       status:'STAGED_AND_BOUND',nonce:sha256('nonce-'+slot),leaseReference:oldLease.reference,leaseExpiresAt:oldLease.expiresAt,databaseEpoch:1,
+      releaseCenterSha256:releaseSelection(permit,releaseCenter.version).digest,
       requestedAt:timestamp(-23+i*2),verifiedAt:timestamp(-22+i*2),expiresAt:oldLease.expiresAt,archiveSha256,inputSha256,packaging,
       deployment:target.deployment,host,binding:{...target,host,archiveSha256,writers:slotWriters}});
     originalStages[slot] = {permit:write(slot+'-signed.json',envelope),journalSha256:journal.sha256};
@@ -84,6 +90,360 @@ function fixture(t: TestContext) {
   const sources = () => readOriginalStagePair(directory,plan,authorize().permitSha256,authorities,read,now);
   return {directory,now,oldLease,lease,oldSigner,resumeSigner,authorities,plan,envelope,authorize,sources,read,write,timestamp,freshWitness,archive};
 }
+
+function unappliedFixture(t: TestContext) {
+  const f = fixture(t);
+  const {lease, plan:prior, freshWitness, timestamp, directory, write} = f;
+  const operator = signer('old-operator',['resume-stage-window','native-close-primary','stage-fallback','assignment-window']);
+  const observer = signer('old-observer',['native-sql-editor-observe']);
+  const current = signer('new-operator',['resume-stage-window','resume-after-not-applied']);
+  const authorities = [operator.authority,observer.authority];
+  const {history,original} = f.sources();
+  const roster = (slot: typeof slots[number] | 'predecessor') => ({
+    ...(slot==='predecessor'?predecessor:staged[slot]),
+    writers:freshWitness.writers.filter(row=>row.slot===(slot==='predecessor'?'primary':slot)).map(({store,oid},i)=>{
+      const login=slot+'_'+store;
+      return {store,oid:slot==='predecessor'?String(2001+i):oid,login,identitySha256:sha256(JSON.stringify([store,'postgres',login]))};
+    }),
+  });
+  const close:NativePermit={schema:'smartkpi.production-native-permit.v1',operation:'native-close-primary',releaseId,provider,pair,
+    ...{releaseCenter},lease,verification:prior.verification,operatorLogin:'postgres',baseEpoch:1,fenceEpoch:1,writerValidThrough:timestamp(90),
+    predecessor:roster('predecessor'),staged:{primary:roster('primary'),fallback:roster('fallback')}};
+  const signedClose=operator.seal(close);
+  const auth=readNativePermit(signedClose,provider,authorities,f.now);
+  const {handoff,sql,readbackSql}=prepareEditorHandoff(auth,signedClose.keyId,'a'.repeat(64),f.now);
+  const stem=releaseId+'-native-close-primary';
+  const packet=stem+'-'+handoff.challenge.slice(0,24);
+  writeFileSync(join(directory,packet+'.sql'),sql);
+  writeFileSync(join(directory,packet+'-readback.sql'),readbackSql);
+  const intent=write(stem+'-intent.json',handoff);
+  const cohorts=Object.entries({predecessor:close.predecessor,...close.staged}).map(([name,cohort])=>{
+    const active=name==='predecessor';
+    return {name,registered:active?3:0,exact:active?3:0,epochs:active?[1]:[],
+      writers:cohort.writers.map(({store,oid,identitySha256})=>({slot:name,store,oid,identitySha256,deployment:cohort.deployment,
+        activatedEpoch:active?1:null,eligible:true,passwordExpiresAt:timestamp(120)}))};
+  });
+  const readback={schema:'smartkpi.native-sql-editor-readback.v1',releaseId,operation:close.operation,project:provider.project,
+    databaseProject:provider.databaseProject,challenge:handoff.challenge,permitSha256:auth.permitSha256,observedAt:timestamp(6),
+    database:'postgres',sessionUser:'postgres',effectiveUser:'pm_cutover_owner',phase:'open',epoch:1,activeDeployment:predecessor.deployment,
+    stateScopeSha256:provider.scopeSha256,cutoff:null,unresolvedAdmissions:0,unresolvedDispatches:0,
+    lanes:nativeLanes.map(lane=>({lane,held:false})),cohorts};
+  const observation={schema:'smartkpi.native-sql-editor-observation.v1',operation:'native-sql-editor-observe',source:'supabase-sql-editor',
+    observedDatabaseProject:provider.databaseProject,readbackSqlSha256:handoff.readbackSqlSha256,sqlSha256:handoff.sqlSha256,readback};
+  const resultName=packet+'-signed-readback.json';
+  const result=write(resultName,observer.seal(observation));
+  const abort={...original.fallback.permit,lease,verification:prior.verification,assignmentWindow:['abort'],
+    databaseWitness:write('abort-db.json',{...freshWitness,observedAt:timestamp(7)})};
+  const archived:WindowRecord={releaseId,project:provider.project,pair,leaseReference:lease.reference,initial:predecessor,target:predecessor,
+    action:'abort',status:'RESTORED',requestedAt:timestamp(8),observedAt:timestamp(61),resumedFrom:history};
+  const priorName='production-assignment-window-'+releaseId+'-resumed.json';
+  const windowSha256=write(priorName,archived).sha256;
+  write(stageResumeCheckpointPrefix(prior)+'-resume-window.json',{round:releaseId,project:provider.project,step:'resume-window',
+    status:'OPEN',resumePermitSha256:history.permitSha256});
+  saveWindow(directory,archived);
+  const proof={windowSha256,resumePermit:write('prior.json',operator.seal(prior)),closePermit:write('close.json',signedClose),
+    abortPermit:write('abort.json',operator.seal(abort)),intentSha256:intent.sha256,signedReadbackSha256:result.sha256};
+  const policy={releaseId,windowSha256,signedReadbackSha256:result.sha256,authorities};
+  const witness={...freshWitness,observedAt:timestamp(63),cutoff:null,unresolvedAdmissions:0,unresolvedDispatches:0,
+    lanes:nativeLanes.map(lane=>({lane,held:false})),writers:freshWitness.writers.map(w=>({...w,deployment:null}))};
+  const plan:StageResumePermit={...prior,...{releaseCenter},lease:{...lease,reference:'new-exact-lease',startsAt:timestamp(62),expiresAt:timestamp(90)},
+    approvalReference:'new-approval',databaseWitness:write('fresh.json',witness),afterNotApplied:proof};
+  const now=Date.parse(timestamp(64));
+  const authorize=()=>readStageResumePermit(current.seal(plan),provider,[current.authority],now);
+  const sources=()=>readOriginalStagePair(directory,plan,authorize().permitSha256,f.authorities,f.read,now,policy);
+  return {...f,prior,current,operator,observer,close,abort,archived,priorName,observation,readback,packet,intent,resultName,
+    proof,policy,witness,plan,now,authorize,sources};
+}
+
+test('a signed, expired and unapplied close allows one separately authorized window without touching old files', async t=>{
+  const f=unappliedFixture(t);
+  const {directory,plan,now}=f;
+  const {permitSha256}=f.authorize();
+  const {archived,history,original}=f.sources();
+  const before=[f.archive.file,join(directory,f.priorName),f.intent.file,join(directory,f.resultName)];
+  const bytes=before.map(file=>readFileSync(file));
+  requireStageResumeWindow('apply',readWindow(directory),archived,plan,permitSha256);
+  validateStageResumeDatabase(plan,f.witness,original,now);
+  const request:WindowRecord={...archived,action:'resume',status:'REQUESTED',observedAt:undefined,leaseReference:plan.lease.reference,
+    requestedAt:f.timestamp(64),resumedFrom:history};
+  assert.equal((await sendWindowChange(directory,request,plan.lease.expiresAt,enabled=>assert.equal(enabled,false),async()=>false)).status,'OPEN');
+  assertActiveWindow(directory,plan);
+  requireStageResumeWindow('reconcile',readWindow(directory),archived,plan,permitSha256);
+  const step=pipelineSteps('primary-resume').find(s=>s.operation==='native-close-primary')!;
+  assert.equal(childAction(directory,releaseId,step),'apply');
+  const fresh=f.write(releaseId+'-after-not-applied-native-close-primary-intent.json',{status:'REQUESTED'});
+  assert.equal(childAction(directory,releaseId,step),'reconcile');
+  assert.throws(f.sources,/FOLLOW_ON_INTENT/);
+  rmSync(fresh.file);
+  const abort={...request,action:'abort' as const};
+  assert.equal((await sendWindowChange(directory,abort,plan.lease.expiresAt,enabled=>assert.equal(enabled,true),async()=>true)).status,'RESTORED');
+  assert.deepEqual(before.map(file=>readFileSync(file)),bytes);
+  assert.match(windowArchivePath(directory,releaseId,history),/-resumed-after-not-applied.json$/);
+  assert.throws(f.sources,/FOLLOW_ON_INTENT/);
+});
+
+test('an ordinary permit, wrong history pins or reused lease cannot authorize another resume',t=>{
+  const f=unappliedFixture(t);
+  assert.throws(()=>readStageResumePermit(f.resumeSigner.seal(f.plan),provider,f.authorities,f.now),/UNAPPLIED_AUTHORITY/);
+  assert.throws(()=>readOriginalStagePair(f.directory,f.plan,f.authorize().permitSha256,f.authorities,f.read,f.now),/UNAPPLIED_HISTORY/);
+  f.policy.releaseId='ffffffff';
+  assert.throws(f.sources,/UNAPPLIED_HISTORY/);
+  f.policy.releaseId=releaseId;
+  f.plan.lease.reference=f.lease.reference;
+  assert.throws(f.sources,/UNAPPLIED/);
+  f.plan.lease.reference='new-exact-lease';
+  f.plan.lease.startsAt=f.timestamp(59);
+  assert.throws(f.sources,/UNAPPLIED/);
+});
+
+test('signed historical readbacks must prove the exact unapplied transition, chronology and untouched writers',t=>{
+  const f=unappliedFixture(t);
+  for(const patch of [{observedAt:f.timestamp(4)},{observedAt:f.timestamp(8)},{phase:'closed'},{epoch:2},{cutoff:{epoch:1}},
+    {unresolvedAdmissions:1},{unresolvedDispatches:1},{lanes:f.readback.lanes.map(l=>({...l,held:true}))},
+    {challenge:'b'.repeat(64)},{cohorts:f.readback.cohorts.map((c,i)=>i!==1?c:{...c,epochs:[1]})},
+    ...[{oid:'4567'},{activatedEpoch:1},{eligible:false},{passwordExpiresAt:f.timestamp(30)}].map(change=>({
+      cohorts:f.readback.cohorts.map((c,i)=>i!==1?c:{...c,writers:c.writers.map((w,j)=>j?w:{...w,...change})})}))]){
+    const signed=f.observer.seal({...f.observation,readback:{...f.readback,...patch}});
+    f.proof.signedReadbackSha256=f.policy.signedReadbackSha256=f.write(f.resultName,signed).sha256;
+    assert.throws(f.sources,/PRODUCTION_(HOST|NATIVE)/);
+  }
+  f.proof.signedReadbackSha256=f.policy.signedReadbackSha256=f.write(f.resultName,f.operator.seal(f.observation)).sha256;
+  assert.throws(f.sources,/INDEPENDENT_OBSERVER/);
+});
+
+test('prior attempts, extra native files, route receipts, SQL changes and stale historical authorities block reuse',t=>{
+  const f=unappliedFixture(t);
+  for(const suffix of ['-native-close-primary-intent.json.before-retry','-native-close-fallback-intent.json','-promote.json','-rollback.json',
+    '-pipeline-recovery.json','-after-not-applied-native-reopen-primary-intent.json']){
+    const file=f.write(releaseId+suffix,{});
+    assert.throws(f.sources,/FOLLOW_ON_INTENT|INCOMPATIBLE_CHECKPOINT/);
+    rmSync(file.file);
+  }
+  const backup=f.policy.authorities[0].operations;
+  f.policy.authorities[0].operations=backup.filter(x=>x!=='assignment-window');
+  assert.throws(f.sources,/UNAPPLIED_ABORT/);
+  f.policy.authorities[0].operations=backup;
+  writeFileSync(join(f.directory,f.packet+'.sql'),'changed');
+  assert.throws(f.sources,/UNAPPLIED/);
+});
+
+test('the driver starts only against the exact restored archive, never a fallback or a pre-seeded lease',t=>{
+  const f=unappliedFixture(t);
+  const resume=f.authorize();
+  const enter=()=>requireResumePipelineEntry(f.directory,'primary-resume',releaseId,resume);
+  enter();
+  assert.throws(()=>requireResumePipelineEntry(f.directory,'fallback',releaseId,resume),/LEASE_MISMATCH/);
+  const fake=f.write(stageResumeCheckpointPrefix(f.plan)+'-resume-window.json',{status:'OPEN'});
+  assert.throws(enter,/FOLLOW_ON_INTENT/);
+  rmSync(fake.file);
+  saveWindow(f.directory,{...f.archived,status:'OPEN'});
+  assert.throws(enter,/LEASE_MISMATCH/);
+  saveWindow(f.directory,f.archived);
+  const {original,history}=f.sources();
+  for(const patch of [{cutoff:{epoch:1}},{epoch:2},{observedAt:f.timestamp(58)},
+    {cutoff:undefined},{unresolvedAdmissions:1},{unresolvedDispatches:1},{lanes:[]},
+    {lanes:f.witness.lanes.map(l=>({...l,held:true}))},
+    {writers:f.witness.writers.map(w=>({...w,deployment:staged[w.slot].deployment}))},{writers:f.freshWitness.writers},
+    {writers:f.witness.writers.map((w,i)=>i?w:{...w,oid:'5555'})}]){
+    assert.throws(()=>validateStageResumeDatabase(f.plan,{...f.witness,...patch},original,f.now),/DATABASE/);
+  }
+  const active:WindowRecord={...f.archived,action:'resume',status:'OPEN',resumedFrom:history,leaseReference:f.plan.lease.reference};
+  saveWindow(f.directory,active);
+  enter();
+  requireResumePipelineEntry(f.directory,'fallback',releaseId,resume);
+  requireResumeInput(resume,f.current.seal(f.plan).payload);
+  const changed=f.current.seal({...f.plan,approvalReference:'same-lease-other-approval'});
+  assert.throws(()=>requireResumeInput(resume,changed.payload),/INPUT_CHANGED/);
+  requireResumeOpen(f.directory,resume);
+  assert.throws(()=>requireResumeOpen(f.directory,{...resume,permitSha256:sha256(changed.payload)}),/OPEN_MISMATCH/);
+  assert.equal(history.afterNotApplied?.rosterSha256,nativeRosterDigest(f.close));
+  const other=structuredClone(f.close);
+  other.staged.primary.writers[0].oid='4567';
+  assert.notEqual(history.afterNotApplied?.rosterSha256,nativeRosterDigest(other));
+  for(const flow of ['primary-resume','fallback'] as const) {
+    for(const step of pipelineSteps(flow).filter(s=>s.tool==='native')) {
+      assert.equal(nativeOperationStem(f.directory,releaseId,step.operation),releaseId+'-after-not-applied-'+step.operation);
+    }
+  }
+  f.write(f.resultName,{status:'NOT_APPLIED'});
+  assert.throws(()=>assertActiveWindow(f.directory,f.plan),/UNAPPLIED_HISTORY_CHANGED/);
+});
+
+test('a fresh signature cannot replace missing abort authorization, old binding or independent verification',t=>{
+  const f=unappliedFixture(t);
+  const saved={...f.proof};
+  for(const change of [{assignmentWindow:['abort','open']},{lease:f.plan.lease},{releaseCenter:{recovery:{sha256:'x'}}},
+    {verification:{...f.abort.verification,manifest:f.write('swapped.json',{different:true})}},
+    {databaseWitness:f.write('expired-abort.json',{...f.freshWitness,observedAt:f.timestamp(3)})}]){
+    f.proof.abortPermit=f.write('bad-abort.json',f.operator.seal({...f.abort,...change}));
+    assert.throws(f.sources,/UNAPPLIED/);
+  }
+  Object.assign(f.proof,saved);
+  const old=f.operator.seal(f.close);
+  f.proof.closePermit=f.write('wrong-close.json',{...old,payload:JSON.stringify({...f.close,fenceEpoch:3})});
+  assert.throws(f.sources,/SIGNATURE_INVALID/);
+  Object.assign(f.proof,saved);
+  f.write(stageResumeCheckpointPrefix(f.prior)+'-resume-window.json',{status:'OPEN',step:'resume-window'});
+  assert.throws(f.sources,/UNAPPLIED_CHECKPOINT/);
+});
+
+test('a separately permitted cleanup can restore an expired second resume only before any new native work',async t=>{
+  const f=unappliedFixture(t);
+  const {directory,plan:resume}=f;
+  const {history}=f.sources();
+  const oldFiles=[f.archive.file,join(directory,f.priorName),f.intent.file,join(directory,f.resultName)];
+  const before=oldFiles.map(file=>readFileSync(file));
+  const open:WindowRecord={...f.archived,action:'resume',status:'OPEN',leaseReference:resume.lease.reference,
+    resumedFrom:history,requestedAt:f.timestamp(64),observedAt:f.timestamp(65)};
+  saveWindow(directory,open);
+  const witness={schema:'smartkpi.production-stage-resume-cleanup-witness.v1',operation:'cleanup-stage-resume',releaseId,
+    databaseProject:provider.databaseProject,scopeSha256:provider.scopeSha256,database:'postgres',sessionUser:'postgres',effectiveUser:'pm_cutover_owner',
+    phase:'open',epoch:1,activeDeployment:predecessor.deployment,cutoff:null,observedAt:f.timestamp(92)};
+  const lease={...f.lease,reference:'separate-cleanup',startsAt:f.timestamp(91),expiresAt:f.timestamp(110)};
+  const cleanup:StageResumeCleanupPermit={schema:'smartkpi.production-stage-resume-cleanup.v1',operation:'cleanup-stage-resume',
+    approvalReference:'approved-cleanup-only',releaseId,provider,pair,predecessor,lease,baseEpoch:1,
+    verification:resume.verification,databaseWitness:f.write('cleanup-db.json',witness),previousResumeLease:resume.lease,
+    previousResumePermitSha256:history.permitSha256,previousWindowSha256:sha256(readFileSync(join(directory,'production-assignment-window.json')))};
+  const issuer=signer('cleanup-only',['cleanup-stage-resume']);
+  const now=Date.parse(f.timestamp(93));
+  const {plan,permitSha256}=readStageResumeCleanupPermit(issuer.seal(cleanup),provider,[issuer.authority],now);
+  validateStageCleanupWitness(plan,witness,now);
+  const target=(command:'apply'|'retry'|'reconcile')=>readStageCleanupTarget(directory,plan,permitSha256,command,f.policy);
+  assert.throws(()=>readStageCleanupTarget(directory,plan,permitSha256,'apply'),/UNAPPLIED_HISTORY/);
+  const start=target('apply');
+  preserveCleanupTarget(start.archive,start.originalBytes);
+  const request:WindowRecord={...open,action:'cleanup',status:'REQUESTED',leaseReference:lease.reference,requestedAt:f.timestamp(93),
+    observedAt:undefined,cleanup:{permitSha256,previousWindowSha256:plan.previousWindowSha256,lease}};
+  saveWindow(directory,request);
+  target('retry');
+  target('reconcile');
+  for(const suffix of ['-after-not-applied-native-close-primary-intent.json','-promote.json','-native-close-primary-intent.json.before-retry']){
+    const extra=f.write(releaseId+suffix,{status:'REQUESTED'});
+    assert.throws(()=>target('retry'),/FOLLOW_ON_INTENT/);
+    assert.throws(()=>target('reconcile'),/FOLLOW_ON_INTENT/);
+    rmSync(extra.file);
+  }
+  assert.equal((await sendWindowChange(directory,request,lease.expiresAt,on=>assert.equal(on,true),async()=>true)).status,'RESTORED');
+  assert.equal(target('reconcile').current.status,'RESTORED');
+  assert.throws(()=>target('apply'),/CLEANUP_ALREADY_CLOSED/);
+  assert.deepEqual(oldFiles.map(file=>readFileSync(file)),before);
+});
+
+test('the route consumes the exact close receipt and all later witnesses preserve the six OIDs',t=>{
+  const f=unappliedFixture(t);
+  const {directory,plan,now}=f;
+  const {history}=f.sources();
+  saveWindow(directory,{...f.archived,resumedFrom:history,action:'resume',status:'OPEN',leaseReference:plan.lease.reference});
+  const changed=(row:typeof f.witness)=>({...row,writers:row.writers.map((w,i)=>i?w:{...w,oid:'4567'})});
+  const abort={...f.abort,lease:plan.lease,databaseWitness:plan.databaseWitness};
+  requireUnappliedWitness(directory,abort,f.witness,'abort',now);
+  const pending=f.write(releaseId+'-after-not-applied-native-close-primary-intent.json',{status:'REQUESTED'});
+  assert.throws(()=>requireUnappliedWitness(directory,abort,f.witness,'abort',now),/FOLLOW_ON_INTENT/);
+  rmSync(pending.file);
+  assert.throws(()=>requireUnappliedWitness(directory,abort,changed(f.witness),'abort',now),/WRITERS_CHANGED/);
+  assert.throws(()=>requireUnappliedWitness(directory,abort,{...f.witness,epoch:2},'abort',now),/ABORT_REQUIRED/);
+  for (const slot of slots) {
+    const operation=slot==='primary'?'promote':'rollback';
+    for (const phase of ['close','reopen'] as const) {
+      const step=phase+'-'+slot;
+      const closed=phase==='close';
+      const snapshot={...f.witness,operation,observedAt:f.timestamp(63),phase:closed?'closed':'open',epoch:closed?1:2,
+        activeDeployment:closed?null:staged[slot].deployment,cutoff:{epoch:1,highWater:2,closedAt:f.timestamp(62)},
+        writers:f.witness.writers.map(w=>({...w,deployment:staged[w.slot].deployment,activatedEpoch:!closed&&w.slot===slot?2:null}))};
+      const witness=f.write(releaseId+'-after-not-applied-native-'+step+'-witness-fixture.json',snapshot);
+      const permit:Permit={schema:'smartkpi.production-host-permit.v1',operation,provider,releaseId,predecessor,pair,
+        lease:plan.lease,verification:plan.verification,staged,databaseWitness:witness};
+      const record={round:releaseId,project:provider.project,step,status:'VERIFIED',resumePermitSha256:history.permitSha256,
+        nativeEvidence:{epoch:snapshot.epoch,phase:snapshot.phase,witness:witness.file,sha256:witness.sha256,cutoff:snapshot.cutoff}};
+      const path=stageResumeCheckpointPrefix(plan)+'-'+step+'.json';
+      f.write(path,record);
+      requireUnappliedWitness(directory,permit,snapshot,phase,now);
+      const substituted={...snapshot,writers:snapshot.writers.map((w,i)=>i?w:{...w,oid:'4321'})};
+      assert.throws(()=>requireUnappliedWitness(directory,permit,substituted,phase,now),/WRITERS_CHANGED/);
+      assert.throws(()=>requireUnappliedWitness(directory,permit,{...snapshot,epoch:3},phase,now),/NATIVE_CHECKPOINT/);
+      const refreshed={...snapshot,observedAt:f.timestamp(64)};
+      const other={...permit,databaseWitness:f.write('other.json',refreshed)};
+      if(closed) assert.throws(()=>requireUnappliedWitness(directory,other,refreshed,phase,now),/EVIDENCE_MISMATCH/);
+      else requireUnappliedWitness(directory,other,refreshed,phase,now);
+      f.write(path,{...record,resumePermitSha256:sha256('different')});
+      assert.throws(()=>requireUnappliedWitness(directory,permit,snapshot,phase,now),/NATIVE_CHECKPOINT/);
+    }
+  }
+});
+
+test('a delayed route can re-observe only its original signed SQL Editor close under the same live lease',t=>{
+  const f=unappliedFixture(t);
+  const {directory,plan,readback,timestamp}=f;
+  const {history}=f.sources();
+  saveWindow(directory,{...f.archived,resumedFrom:history,action:'resume',status:'OPEN',leaseReference:plan.lease.reference});
+  const issuer=signer('new-close',['native-close-primary','native-close-fallback']);
+  const observer=signer('new-observer',['native-sql-editor-observe']);
+  const authorities=[issuer.authority,observer.authority];
+  const at=Date.parse(timestamp(73));
+  for (const slot of slots) {
+    const operation=slot==='primary'?'promote':'rollback';
+    const step='close-'+slot;
+    const cutoff={epoch:1,highWater:2,closedAt:timestamp(slot==='primary'?65:63)};
+    const close:NativePermit={...f.close,lease:plan.lease,operation:slot==='primary'?'native-close-primary':'native-close-fallback',
+      ...(slot==='fallback' && {existingFence:{canonical:predecessor,cutoff}})};
+    const envelope=issuer.seal(close), bytes=JSON.stringify(envelope), envelopeSha256=sha256(bytes);
+    writeFileSync(join(directory,releaseId+'-permit-'+envelopeSha256+'.json'),bytes);
+    const auth=readNativePermit(envelope,provider,authorities,at);
+    const {handoff,sql,readbackSql}=prepareEditorHandoff(auth,envelope.keyId,sha256(slot),Date.parse(timestamp(64)));
+    const stem=releaseId+'-after-not-applied-native-'+step;
+    const prefix=stem+'-'+handoff.challenge.slice(0,24);
+    f.write(stem+'-intent.json',handoff);
+    writeFileSync(join(directory,prefix+'.sql'),sql);
+    writeFileSync(join(directory,prefix+'-readback.sql'),readbackSql);
+    const challenge=handoff.challenge;
+    const observation={...f.observation,sqlSha256:handoff.sqlSha256,readbackSqlSha256:handoff.readbackSqlSha256,
+      readback:{...readback,operation:close.operation,challenge,permitSha256:auth.permitSha256,phase:'closed',cutoff,
+        activeDeployment:null,stateScopeSha256:null,observedAt:timestamp(66),cohorts:readback.cohorts.map(group=>
+          group.name==='predecessor'?group:{...group,registered:3,exact:3,epochs:[null]})}};
+    const first=observer.seal(observation);
+    f.write(prefix+'-signed-readback.json',first);
+    const verified=verifyEditorReadback(auth,handoff,first,authorities,Date.parse(timestamp(67)));
+    assert.equal(verified.status,'VERIFIED');
+    const original=verified.witness;
+    const saved=f.write(stem+'-witness-fixture.json',original);
+    const record={round:releaseId,project:provider.project,step,status:'VERIFIED',resumePermitSha256:history.permitSha256,
+      nativeEvidence:{epoch:1,phase:'closed',witness:saved.file,sha256:saved.sha256,cutoff}};
+    const checkpoint=f.write(stageResumeCheckpointPrefix(plan)+'-'+step+'.json',record);
+    const permit:Permit={schema:'smartkpi.production-host-permit.v1',operation,provider,releaseId,predecessor,pair,
+      lease:plan.lease,verification:plan.verification,staged,databaseWitness:saved};
+    assert.throws(()=>requireUnappliedWitness(directory,permit,original,'close',at,authorities),/FRESH_DATABASE_SCOPE/);
+    const fresh={...original,observedAt:timestamp(72)};
+    const refresh=(change:object={},newSigner=observer)=>{
+      const signed=newSigner.seal({...observation,readback:{...observation.readback,observedAt:fresh.observedAt,...change}});
+      const payload=JSON.stringify(signed), observationSha256=sha256(payload);
+      const path=join(directory,prefix+'-refresh-'+observationSha256+'.json');
+      writeFileSync(path,payload,{flag:'wx'});
+      return {...permit,databaseWitness:f.write(step+'-refresh.json',fresh),closeRefresh:{envelopeSha256,observationSha256}};
+    };
+    const updated=refresh();
+    requireUnappliedWitness(directory,updated,fresh,'close',at,authorities);
+    assert.throws(()=>requireUnappliedWitness(directory,refresh({challenge:sha256('other')}),fresh,'close',at,authorities),/SCOPE_MISMATCH/);
+    assert.throws(()=>requireUnappliedWitness(directory,refresh({},issuer),fresh,'close',at,authorities),/INDEPENDENT_OBSERVER/);
+    assert.throws(()=>requireUnappliedWitness(directory,updated,{...fresh,cutoff:{...cutoff,highWater:3}},'close',at,authorities),/EVIDENCE_MISMATCH/);
+    assert.throws(()=>requireUnappliedWitness(directory,updated,{...fresh,unresolvedAdmissions:1},'close',at,authorities),/READBACK_CHANGED/);
+    assert.equal(sha256(readFileSync(checkpoint.file)),checkpoint.sha256);
+    assert.equal(sha256(readFileSync(saved.file)),saved.sha256);
+  }
+});
+
+test('a close must identify the Issue selection that Stage authorized even for a legacy resume',t=>{
+  const f=unappliedFixture(t);
+  f.sources();
+  const proof={...f.proof};
+  f.proof.closePermit=f.write('missing.json',f.operator.seal({...f.close,releaseCenter:undefined}));
+  assert.throws(f.sources,/UNAPPLIED_SCOPE/);
+  Object.assign(f.proof,proof);
+  Object.assign(f.plan,{releaseCenter:{...releaseCenter,actorId:'different-operator'}});
+  assert.throws(f.sources,/UNAPPLIED_SCOPE/);
+  Object.assign(f.plan,{releaseCenter});
+  f.write(stageResumeCheckpointPrefix(f.prior)+'-resume-window.json',{padding:'x'.repeat(1024*1024)});
+  assert.throws(f.sources,/UNAPPLIED_FILE_REQUIRED/);
+});
 
 test('the staged pair binds to its two signed original actions and the fresh native roster in a distinct lease', t => {
   const f = fixture(t);

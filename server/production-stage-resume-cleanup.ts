@@ -1,5 +1,7 @@
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
+import type {UnappliedPolicy} from './production-unapplied.ts';
 import {need, readAuthorizedPayload, requirePermitScope, sha256, utc, type Authority, type Permit, type PermitScope, type Provider} from './production-host.ts';
 import {assertNoReleaseFollowOnIntent, type StageResumeCommand} from './production-stage-resume.ts';
 import {assertStageResumeHistory, matchesWindow, readWindow, sameDeployment, windowArchivePath, windowFile, type WindowRecord} from './production-window.ts';
@@ -32,12 +34,20 @@ export function readStageResumeCleanupPermit(input: unknown, provider: Provider,
   return {plan, permitSha256};
 }
 
-export function readStageCleanupTarget(directory: string, plan: StageResumeCleanupPermit, permitSha256: string, command: StageResumeCommand) {
-  assertNoReleaseFollowOnIntent(directory, plan.releaseId);
+export function readStageCleanupTarget(directory: string, plan: StageResumeCleanupPermit, permitSha256: string,
+  command: StageResumeCommand, policy?:UnappliedPolicy) {
   const current = readWindow(directory);
+  const retained=current?.resumedFrom?.afterNotApplied;
+  if (retained) {
+    need(policy?.releaseId===plan.releaseId && policy.windowSha256===retained.windowSha256 &&
+      policy.signedReadbackSha256===retained.signedReadbackSha256 &&
+      Date.parse(plan.previousResumeLease.expiresAt)<=Date.parse(plan.lease.startsAt),
+    'PRODUCTION_HOST_UNAPPLIED_HISTORY_REQUIRED');
+  }
+  assertNoReleaseFollowOnIntent(directory, plan.releaseId,retained);
   const archive = join(directory, `production-assignment-window-${plan.releaseId}-before-cleanup-${plan.previousWindowSha256}.json`);
   if (command === 'apply') {
-    need(current && !existsSync(windowArchivePath(directory, plan.releaseId, true)), 'PRODUCTION_HOST_STAGE_CLEANUP_ALREADY_CLOSED');
+    need(current && !existsSync(windowArchivePath(directory, plan.releaseId, current.resumedFrom ?? true)), 'PRODUCTION_HOST_STAGE_CLEANUP_ALREADY_CLOSED');
   } else {
     need(current?.action === 'cleanup' && matchesWindow(current, plan) && current.cleanup?.permitSha256 === permitSha256 &&
       current.cleanup.previousWindowSha256 === plan.previousWindowSha256 && sameDeployment(current.initial, plan.predecessor) &&
@@ -48,6 +58,7 @@ export function readStageCleanupTarget(directory: string, plan: StageResumeClean
   need(sha256(originalBytes) === plan.previousWindowSha256, 'PRODUCTION_HOST_STAGE_CLEANUP_WINDOW_CHANGED');
   const previous = JSON.parse(originalBytes.toString('utf8')) as WindowRecord;
   const history = previous.resumedFrom;
+  need(isDeepStrictEqual(history,current?.resumedFrom),'PRODUCTION_HOST_STAGE_CLEANUP_WINDOW_CHANGED');
   const formerLease = previous.cleanup?.lease ?? history?.lease;
   need(history && previous.leaseReference === formerLease?.reference && previous.leaseReference !== plan.lease.reference &&
     previous.releaseId === plan.releaseId && previous.project === plan.provider.project && previous.pair.primary === plan.pair.primary &&

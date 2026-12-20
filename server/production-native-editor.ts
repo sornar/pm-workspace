@@ -10,7 +10,7 @@ export type EditorHandoff={schema:'smartkpi.native-sql-editor-handoff.v1';releas
  project:string;databaseProject:string;permitSha256:string;permitKeyId:string;challenge:string;createdAt:string;expiresAt:string;
  sqlSha256:string;readbackSqlSha256:string};
 type CohortReadback={name:'predecessor'|Slot;registered:number;exact:number;epochs:(number|null)[];writers:NativeWitness['writers']};
-type EditorReadback={schema:'smartkpi.native-sql-editor-readback.v1';releaseId:string;operation:NativePermit['operation'];
+export type EditorReadback={schema:'smartkpi.native-sql-editor-readback.v1';releaseId:string;operation:NativePermit['operation'];
  project:string;databaseProject:string;challenge:string;permitSha256:string;observedAt:string;database:string;sessionUser:string;
  effectiveUser:string;phase:string;epoch:number;activeDeployment:string|null;stateScopeSha256:string|null;cutoff:Cutoff|null;
  unresolvedAdmissions:number;unresolvedDispatches:number;lanes:NativeWitness['lanes'];cohorts:CohortReadback[]};

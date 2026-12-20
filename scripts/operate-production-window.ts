@@ -1,5 +1,6 @@
 import {existsSync, realpathSync} from 'node:fs';
 import {join} from 'node:path';
+import {requireUnappliedWitness} from '../server/production-stage-resume.ts';
 import {fileURLToPath} from 'node:url';
 import {
   need, readPermit, validateDatabaseWitness, validateOpenedDatabaseWitness,
@@ -83,6 +84,7 @@ export async function operateWindow(command: Command, envelope: string) {
           primary:readBound(directory, plan, 'primary'), fallback:readBound(directory, plan, 'fallback'),
         }, journal);
       } else validateDatabaseWitness(plan, witness, {});
+      if (action==='restore' || action==='abort') requireUnappliedWitness(directory,plan,witness,action==='abort'?'abort':'reopen');
     }
     requireFreshWitness();
     if (action === 'open') releaseVerdict(plan, host, candidate, 'stage-preflight');

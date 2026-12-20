@@ -6,7 +6,8 @@ import {dispatchIssueGate,recoveryBinding,external,hostConfig,json,releaseVerdic
 import {need,sha256,type Binding,type Slot} from '../server/production-host.ts';
 import {expectedNativeCanonical,nativeSlot,readNativePermit,requireNativeReopenRoute,type NativePermit,type NativeWitness} from '../server/production-native.ts';
 import {prepareEditorHandoff,verifyEditorReadback,type EditorHandoff} from '../server/production-native-editor.ts';
-import {assertActiveWindow} from '../server/production-window.ts';
+import {assertActiveWindow,matchesWindow,nativeOperationStem,readWindow,assertStageResumeHistory} from '../server/production-window.ts';
+import {nativeRosterDigest} from '../server/production-unapplied.ts';
 
 const slots=['primary','fallback'] as const;
 
@@ -79,9 +80,15 @@ async function run([mode,permitPath,...extra]:string[]){
  const candidate=external(plan.verification.candidateRepo);
  external(input,candidate);
  const directory=external(host.stateDirectory,candidate);
- const stem=plan.releaseId+'-'+plan.operation;
- const intentPath=join(directory,stem+'-intent.json');
  return withProductionHostLock(directory,plan,async()=>{
+  const window=readWindow(directory);
+  if(window?.releaseId===plan.releaseId && window.resumedFrom?.afterNotApplied){
+   need(matchesWindow(window,plan) && nativeRosterDigest(plan)===window.resumedFrom.afterNotApplied.rosterSha256,
+    'PRODUCTION_NATIVE_UNAPPLIED_ROSTER_MISMATCH');
+   assertStageResumeHistory(directory,plan.releaseId,window.resumedFrom);
+  }
+  const stem=nativeOperationStem(directory,plan.releaseId,plan.operation);
+  const intentPath=join(directory,stem+'-intent.json');
   recoveryBinding(directory,plan);
   if(mode==='apply')need(!existsSync(intentPath),'PRODUCTION_NATIVE_EXISTING_INTENT_RECONCILE_FIRST');
   else{

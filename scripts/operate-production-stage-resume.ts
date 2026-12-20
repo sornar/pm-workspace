@@ -1,7 +1,7 @@
 import {realpathSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {need} from '../server/production-host.ts';
-import {readOriginalStagePair, readStageResumePermit, requireStageResumeWindow, validateStageResumeDatabase} from '../server/production-stage-resume.ts';
+import {assertResumeEntry, readOriginalStagePair, readStageResumePermit, requireStageResumeWindow, validateStageResumeDatabase} from '../server/production-stage-resume.ts';
 import {assertStageResumeHistory, observeWindow, readWindow, sendWindowChange, windowRetryOf, type WindowRecord} from '../server/production-window.ts';
 import {checkedFile, cliFor, external, historicalStageAuthorities, hostConfig, inspectRoute, json, probeHealth, releaseVerdict, verifyProtectedStage, verifyServing, withProductionHostLock} from './operate-production-release.ts';
 
@@ -19,9 +19,12 @@ async function operateStageResume(command: string, envelope: string) {
   }));
 
   return withProductionHostLock(directory, plan, async () => {
-    const {archived, history, original} = readOriginalStagePair(directory, plan, permitSha256, trustedHistory, ref => json(checkedFile(ref, candidate)));
+    const {archived, history, original} = readOriginalStagePair(directory, plan, permitSha256, trustedHistory,
+      ref => json(checkedFile(ref, candidate)),Date.now(),host.unappliedHistory);
     const previous = readWindow(directory);
     requireStageResumeWindow(command, previous, archived, plan, permitSha256);
+    if (command!=='apply' && plan.afterNotApplied) need(JSON.stringify(previous!.resumedFrom?.afterNotApplied)===JSON.stringify(history.afterNotApplied),
+      'PRODUCTION_HOST_RESUME_REQUEST_MISMATCH');
 
     const stages = (['fallback', 'primary'] as const).map(slot => original[slot]);
     const expectedStages = stages.map(({binding,journal}) => ({deployment:binding.deployment,nonce:journal.nonce!}));
@@ -46,6 +49,7 @@ async function operateStageResume(command: string, envelope: string) {
     validateStageResumeDatabase(plan, witness, original);
     releaseVerdict(plan, host, candidate, 'preflight');
     need(await observe(before), 'PRODUCTION_HOST_STAGE_RESUME_ASSIGNMENT_CHANGED');
+    if (plan.afterNotApplied) assertResumeEntry(directory,plan,command==='apply');
     assertStageResumeHistory(directory, plan.releaseId, history);
     validateStageResumeDatabase(plan, witness, original);
     const request: WindowRecord = {releaseId:plan.releaseId, project:host.provider.project, pair:plan.pair, leaseReference:plan.lease.reference,

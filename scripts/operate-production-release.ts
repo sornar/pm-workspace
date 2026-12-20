@@ -1,6 +1,8 @@
 import {assertRecoveryTarget,verifyRecovery,type TerminalRecovery,type RecoveryPacket} from '../server/release-recovery.ts';
 import {readIssueGate,releaseSelection,type CenterScope} from '../server/release-issue-gate.ts';
 import {assertActiveWindow,readWindow,windowArchivePath,type WindowRecord} from '../server/production-window.ts';
+import type {UnappliedPolicy} from '../server/production-unapplied.ts';
+import {requireUnappliedWitness} from '../server/production-stage-resume.ts';
 import {assertDistinctStageRetirementAuthority,makeStageRetirementReceipt,publishStageRetirementReceipt,readOriginalPartialStage,readStageRetirementPermit,readStageRetirementReceipt,stageRetirementReceiptPath,validateStageRetirementWitness} from '../server/production-stage-retirement.ts';
 import {spawnSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
@@ -18,7 +20,7 @@ const hex64=/^[a-f0-9]{64}$/;
 const hex40=/^[a-f0-9]{40}$/;
 const privateFile=/(?:^|\/)(?:\.env(?:\.[^/]*)?|\.npmrc|id_rsa|id_ed25519|credentials\.json)$|\.(?:pem|key|pfx|p12|dpapi)$/i;
 const routed=['ROUTE_VERIFIED','PRODUCTION_VERIFIED','ROLLBACK_VERIFIED'];
-export type Host={schema:string;provider:Provider;authorities:Authority[];stageHistoryAuthorities?:Authority[];stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
+export type Host={schema:string;provider:Provider;authorities:Authority[];stageHistoryAuthorities?:Authority[];unappliedHistory?:UnappliedPolicy;stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
 type StagingJournal=Journal&{host?:string;binding?:Binding;probeAccepted?:boolean};
 export type Remote={autoAssignCustomDomains:boolean;alias:{alias:string;projectId:string;deploymentId?:string;deployment?:{id:string}};deployments:Array<{uid?:string;id?:string;projectId:string;createdAt?:number;created?:number;target?:string|null;readyState?:string;state?:string;meta?:Record<string,string>}>};
 type ListedDeployment=Remote['deployments'][number];
@@ -362,7 +364,7 @@ export function recoveryProof(host:Host,directory:string,candidate:string,plan:G
  const original=packet.previous.proof;
  const id=original.journal.releaseId;
  need(/^[a-f0-9]{8,32}$/.test(id)&&hex40.test(plan.pair.fallback),'RECOVERY_SOURCE_MISMATCH');
- const archive=windowArchivePath(directory,id,!!original.window.resumedFrom);
+ const archive=windowArchivePath(directory,id,original.window.resumedFrom);
  const prior={journal:json(join(directory,id+'-promote.json')) as Journal,window:json(archive) as WindowRecord};
  const result=spawnSync('git',['--no-replace-objects','-C',candidate,'show',plan.pair.fallback+':package.json'],{
   cwd:sourceRoot,windowsHide:true,timeout:10000,maxBuffer:256*1024,encoding:'utf8',
@@ -682,6 +684,7 @@ async function main(args:string[]){
    const witness=json(checkedFile(plan.databaseWitness,candidate));
    const bound={primary:readBound(directory,plan,'primary'),fallback:readBound(directory,plan,'fallback')};
    const databaseEpoch=validateOpenedDatabaseWitness(plan,witness,bound,journal);
+   requireUnappliedWitness(directory,plan,witness,'reopen');
    await health(host);
    verifyServing(cli,host,inspectRoute(cli,host,plan),target);
    journalSave(name,{...journal,status:livePrimary?'PRODUCTION_VERIFIED':'ROLLBACK_VERIFIED'});
@@ -711,6 +714,7 @@ async function main(args:string[]){
   verifyServing(cli,host,remote,plan.predecessor);
   if(plan.operation!=='rollback')await health(host);
   const databaseEpoch=validateDatabaseWitness(plan,witness,bound);
+  if(!isStage(plan.operation))requireUnappliedWitness(directory,plan,witness,'close',Date.now(),host.authorities);
   if(plan.operation!=='stage-fallback'){
    const initial=stageJournal(directory,plan,'fallback')?.predecessor;
    const expected=plan.operation==='rollback'&&plan.predecessor.deployment===bound.primary?.deployment
@@ -724,6 +728,7 @@ async function main(args:string[]){
    await dispatchIssueGate(host,directory,candidate,plan,plan.artifact,plan.operation==='stage-fallback');
   assertActiveWindow(directory,plan);
   need(validateDatabaseWitness(plan,witness,bound)===databaseEpoch,'PRODUCTION_HOST_EPOCH_CHANGED');
+  if(!isStage(plan.operation))requireUnappliedWitness(directory,plan,witness,'close',Date.now(),host.authorities);
   const now=Date.now();
   need(now<Date.parse(plan.lease.expiresAt),'PRODUCTION_HOST_LEASE_EXPIRED_BEFORE_EXECUTION');
   const nonce=artifact?randomBytes(32).toString('hex'):undefined;

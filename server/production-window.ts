@@ -2,6 +2,7 @@ import {randomBytes} from 'node:crypto';
 import {existsSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {need, sha256, type Immutable, type Permit} from './production-host.ts';
+import {readUnappliedHistory, type UnappliedHistory} from './production-unapplied.ts';
 
 export type WindowAction = 'open' | 'resume' | 'restore' | 'abort' | 'cleanup';
 export type StageResumeWindow = {
@@ -10,6 +11,7 @@ export type StageResumeWindow = {
   journalSha256: Record<'primary' | 'fallback', string>;
   lease: Permit['lease'];
   baseEpoch: number;
+  afterNotApplied?: UnappliedHistory;
 };
 export type StageResumeCleanupWindow = {permitSha256:string; previousWindowSha256:string; lease:Permit['lease']};
 export type WindowRecord = {
@@ -69,12 +71,20 @@ export function windowRetryOf(record: WindowRecord) {
   return sha256(JSON.stringify(record));
 }
 
-export function windowArchivePath(directory: string, releaseId: string, resumed = false) {
+export function nativeOperationStem(directory:string, releaseId:string, operation:string) {
+  const current=readWindow(directory);
+  const separate=current?.releaseId===releaseId && current.resumedFrom?.afterNotApplied;
+  return releaseId+(separate?'-after-not-applied-':'-')+operation;
+}
+
+export function windowArchivePath(directory: string, releaseId: string, resumed: boolean | StageResumeWindow = false) {
   need(/^[a-f0-9]{8,32}$/.test(releaseId), 'PRODUCTION_HOST_ARCHIVE_RELEASE_ID_INVALID');
-  return join(directory, 'production-assignment-window-' + releaseId + (resumed ? '-resumed' : '') + '.json');
+  const suffix = typeof resumed==='object' && resumed.afterNotApplied ? '-resumed-after-not-applied' : resumed ? '-resumed' : '';
+  return join(directory, 'production-assignment-window-' + releaseId + suffix + '.json');
 }
 
 export function assertStageResumeHistory(directory: string, releaseId: string, source: StageResumeWindow) {
+  if (source.afterNotApplied) readUnappliedHistory(directory,releaseId,source.afterNotApplied);
   const archive = windowArchivePath(directory, releaseId);
   need(existsSync(archive) && sha256(readFileSync(archive)) === source.archiveSha256 &&
     (['fallback', 'primary'] as const).every(slot => {
@@ -86,7 +96,7 @@ export function assertStageResumeHistory(directory: string, releaseId: string, s
 export function archiveWindow(directory: string, record: WindowRecord) {
   need(record.status === 'RESTORED',
     'PRODUCTION_HOST_PREVIOUS_WINDOW_NOT_RESTORED');
-  const archive = windowArchivePath(directory, record.releaseId, !!record.resumedFrom);
+  const archive = windowArchivePath(directory, record.releaseId, record.resumedFrom);
   const bytes = JSON.stringify(record, null, 2) + '\n';
   if (existsSync(archive)) {
     need(readFileSync(archive, 'utf8') === bytes, 'PRODUCTION_HOST_WINDOW_ARCHIVE_CONFLICT');
