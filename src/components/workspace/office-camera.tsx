@@ -4,13 +4,21 @@ import {Vector3,MathUtils} from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {locationOf,roomAt,step,type Room} from './office-layout';
 
+export interface WalkPose {
+ destination:Room;resetId:number;approached:Room;turn:number;
+ x:number;z:number;yaw:number;pitch:number;
+}
 export interface Navigation {
+ walkPose:{current:WalkPose|null};
  destination:Room;onApproach:(room:Room)=>void;walk:boolean;turn:number;resetId:number;reduced:boolean;
 }
-export function CameraRig({destination:room,onApproach,walk,turn,resetId,reduced}:Navigation){
+export function CameraRig({destination:room,onApproach,walk,walkPose,turn,resetId,reduced}:Navigation){
  const {camera,gl,size,invalidate}=useThree();
  const animate=useRef<(delta:number)=>void>(()=>{});
  const previous=useRef('');
+ // Only Orbit fits its camera distance to the canvas. In Walk, the renderer
+ // handles resizing the projection without resetting controls or held keys.
+ const aspect=walk?1:size.height/Math.max(1,size.width);
  useFrame((_,dt)=>animate.current(dt));
  useEffect(()=>{
   const surface=gl.domElement;
@@ -22,21 +30,34 @@ export function CameraRig({destination:room,onApproach,walk,turn,resetId,reduced
   const azimuth=side===1?0:Math.PI;
   controls.minAzimuthAngle=azimuth-.62;controls.maxAzimuthAngle=azimuth+.62;
   // Keep both workstations inside a portrait frame without changing walk stride.
-  const portrait=size.width<size.height;
+  const portrait=aspect>1;
   const angle=walk?turn*.061:(portrait?.068:.16)+turn*.032;
-  let approached=room;
+  // Explicit room visits (even to the same room) and resets start a new walk.
+  const last=walkPose.current;
+  const resume=walk&&last?.destination===room&&last.resetId===resetId?last:null;
+  let approached=resume?.approached??room;
   const moveTo=(x:number,z:number)=>{
    camera.position.set(x,1.69,z);
    if(Math.abs(z)<=1.14)return;
    const next=roomAt(x,z);
    if(approached!==next){approached=next;onApproach(next)}
   };
-  const distance=Math.min(5.08,4.67*Math.max(1,1.24*size.height/size.width));
+  const distance=Math.min(5.08,4.67*Math.max(1,1.24*aspect));
   const from=camera.position.clone(),heading=camera.getWorldDirection(new Vector3());
   const target=new Vector3(x,1.47,-4.51*side);
-  const eye=walk?new Vector3(x+.68*side,1.69,-1.23*side):new Vector3(x+side*distance*Math.sin(angle),1.81,side*(distance*Math.cos(angle)-4.51));
-  let yaw=(side===1?0:Math.PI)+angle,pitch=0;
+  const eye=walk
+   ?new Vector3(resume?.x??x+.68*side,1.69,resume?.z??-1.23*side)
+   :new Vector3(x+side*distance*Math.sin(angle),1.81,side*(distance*Math.cos(angle)-4.51));
+  let yaw=resume?resume.yaw+(turn-resume.turn)*.061:(side===1?0:Math.PI)+angle;
+  let pitch=resume?.pitch??0;
   const look=()=>new Vector3(-Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch));
+  const pose:WalkPose={destination:room,resetId,approached,turn,x:eye.x,z:eye.z,yaw,pitch};
+  const applyWalk=()=>{
+   camera.lookAt(camera.position.clone().add(look()));
+   pose.x=camera.position.x;pose.z=camera.position.z;
+   pose.approached=approached;pose.yaw=yaw;pose.pitch=pitch;
+   walkPose.current=pose;
+  };
   const end=walk?look():target.clone().sub(eye).normalize();
   const startYaw=Math.atan2(-heading.x,-heading.z),endYaw=Math.atan2(-end.x,-end.z);
   const arc=Math.atan2(Math.sin(endYaw-startYaw),Math.cos(endYaw-startYaw));
@@ -47,7 +68,7 @@ export function CameraRig({destination:room,onApproach,walk,turn,resetId,reduced
   const change=()=>invalidate();
   const arrive=()=>{
    camera.position.copy(eye);
-   if(walk){camera.lookAt(eye.clone().add(end))}
+   if(walk){applyWalk()}
    else{
     controls.target.copy(target);controls.enabled=true;controls.update();
     controls.addEventListener('change',change);
@@ -62,7 +83,7 @@ export function CameraRig({destination:room,onApproach,walk,turn,resetId,reduced
    if(!drag||!walk||t<1)return;
    yaw-=(e.clientX-drag.x)*.005;pitch=MathUtils.clamp(pitch-(e.clientY-drag.y)*.004,-.58,.49);
    drag={x:e.clientX,y:e.clientY};
-   camera.lookAt(camera.position.clone().add(look()));invalidate();
+   applyWalk();invalidate();
   };
   const up=()=>{drag=null};
   const clear=()=>{pressed.clear();up()};
@@ -93,7 +114,7 @@ export function CameraRig({destination:room,onApproach,walk,turn,resetId,reduced
     const d=dir==='forward'?.38:-.38,p=step(camera.position.x,camera.position.z,-Math.sin(yaw)*d,-Math.cos(yaw)*d);
     moveTo(p.x,p.z);
    }
-   camera.lookAt(camera.position.clone().add(look()));invalidate();
+   applyWalk();invalidate();
   };
   surface.addEventListener('office-step',nudge);
   animate.current=dt=>{
@@ -110,7 +131,7 @@ export function CameraRig({destination:room,onApproach,walk,turn,resetId,reduced
    const f=dir('w')+dir('arrowup')-dir('s')-dir('arrowdown'),r=dir('d')-dir('a');
    const scale=speed/Math.max(1,Math.hypot(f,r));
    const pos=step(camera.position.x,camera.position.z,scale*(r*Math.cos(yaw)-f*Math.sin(yaw)),scale*(-r*Math.sin(yaw)-f*Math.cos(yaw)));
-   moveTo(pos.x,pos.z);camera.lookAt(camera.position.clone().add(look()));invalidate();
+   moveTo(pos.x,pos.z);applyWalk();invalidate();
   };
   invalidate();
   return ()=>{
@@ -120,6 +141,6 @@ export function CameraRig({destination:room,onApproach,walk,turn,resetId,reduced
    surface.removeEventListener('keydown',key);surface.removeEventListener('keyup',key);
    surface.removeEventListener('blur',clear);window.removeEventListener('blur',clear);
   };
- },[camera,gl,room,onApproach,walk,turn,resetId,size.width,size.height,invalidate,reduced]);
+ },[camera,gl,room,onApproach,walk,walkPose,turn,resetId,aspect,invalidate,reduced]);
  return null;
 }

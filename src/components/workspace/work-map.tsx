@@ -12,6 +12,7 @@ import {api} from '@/lib/client';
 import {useScopedRead} from './use-scoped-read';
 import {Empty,StatusBadge} from './shared';
 import {rooms,roomTitles,type Room,type Quality} from './office-layout';
+import type {WalkPose} from './office-camera';
 import {OfficePanel,useOffice} from './office-panel';
 import {Maximize2,Minimize2,Building2,Users,Presentation,ClipboardList,ChartNoAxesCombined,Repeat2,Sun,Moon,Footprints,Orbit,House} from 'lucide-react';
 import './work-map.css';
@@ -88,6 +89,8 @@ function WorkMapTasks({detailTaskId,quality,setQuality,capacity,reduced,query,ov
  const [room,setRoom]=useState<Room>('Team'),[walk,setWalk]=useState(false),[night,setNight]=useState(false);
  const [destination,setDestination]=useState<Room>('Team');
  const [visit,setVisit]=useState(0);
+ // Keep only the local camera pose across quality changes and 2D fallback.
+ const walkPose=useRef<WalkPose|null>(null);
  const stage=useRef<HTMLDivElement>(null),detail=useRef<HTMLElement>(null);
  const office=useOffice(overview,items,capacity,loading||error?'Team':room,th);
  const enter=(next:Room)=>{setDestination(next);setRoom(next);onTurn(0);setVisit(n=>n+1)};
@@ -135,7 +138,7 @@ function WorkMapTasks({detailTaskId,quality,setQuality,capacity,reduced,query,ov
     </div>
     <div className="workplace-stage" ref={stage}>
      <WorkplaceScene worker={chosen} onSelect={()=>{enter('Team');requestAnimationFrame(()=>detail.current?.focus())}} playing={playing} turn={turn} resetId={resetId+visit} onFallback={()=>onFlat(true)} th={th}
-      displays={office.displays} destination={destination} onApproach={setRoom} room={room} onRoom={enter} walk={walk} reduced={reduced} night={night} quality={quality}/>
+      displays={office.displays} destination={destination} walkPose={walkPose} onApproach={setRoom} room={room} onRoom={enter} walk={walk} reduced={reduced} night={night} quality={quality}/>
      <div className="office-plan" role="group" aria-label={th?'แผนผังสำนักงาน':'Floor plan'}>
       {rooms.map(id=>{const Icon=roomIcons[id];return <button type="button" key={id} aria-label={(th?'ไปที่ ':'Go to ')+roomTitles[id][th?1:0]} title={roomTitles[id][th?1:0]} aria-pressed={room===id} onClick={()=>enter(id)}><Icon size={16}/></button>})}
      </div>

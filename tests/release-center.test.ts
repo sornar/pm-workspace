@@ -28,7 +28,11 @@ const rollback:TrustedReleaseEvent={
 test('only a trusted release can set build, status, date and fixed version',()=>{
  const s=fixture(),[pm,user]=s.members;
  assert.equal(releaseAnnouncement(s,user),null);
- assert.equal(releaseCenterView(s,user).releases[0].status,'UNVERIFIED');
+ const [candidate,previous]=releaseCenterView(s,user).releases;
+ assert.equal(candidate.status,'UNVERIFIED');
+ assert.equal(candidate.category,'FIX');
+ assert.equal(previous.version,'2.9.0');
+ assert.equal(previous.category,'FEATURE');
  for(const raw of [
   verified,{...edit,type:'release.verify'},{...edit,commit:verified.commit},
   {...edit,status:'PRODUCTION_VERIFIED'},{...edit,fixedVersion:version},
