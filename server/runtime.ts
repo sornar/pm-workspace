@@ -1,4 +1,5 @@
 import {createReadiness} from './readiness.ts';
+import {createReviewAdvisor} from './review-responses.ts';
 import {postgresWriteCutover} from './write-cutover.ts';
 import {KpiPeriodService} from './kpi-period-service.ts';
 import {BauService} from './bau-service.ts';
@@ -25,5 +26,5 @@ export async function createRuntime(){
  const webhookDelivery=createWebhookOutboxDelivery(repo,cfg.integrationEncryptionKey??(cfg.mode==='demo'?cfg.secret:''),
   {guarded:store instanceof PostgresStateStore?store.guardedOutbox:undefined});
  const googleGroups=cfg.mode==='google'&&cfg.serviceAccountEmail&&cfg.privateKey&&cfg.googleDirectoryAdminEmail?new GoogleGroupsProvisioner(repo,createGoogleGroupDirectory({serviceAccountEmail:cfg.serviceAccountEmail,privateKey:cfg.privateKey,delegatedAdminEmail:cfg.googleDirectoryAdminEmail})):undefined;
- return createApiHandler(cfg,repo,undefined,kpis,store instanceof PostgresStateStore?store.loginLimiter:new MemoryLoginLimiter(),{readiness:createReadiness(cfg)},{automationRuntime:createAutomationRuntime(repo,cfg.workspaceId??cfg.workspaceScopeId,webhookDelivery),scim:new ScimService(repo),googleGroups,kpiPeriods,recurringBau});
+ return createApiHandler(cfg,repo,undefined,kpis,store instanceof PostgresStateStore?store.loginLimiter:new MemoryLoginLimiter(),{readiness:createReadiness(cfg)},{automationRuntime:createAutomationRuntime(repo,cfg.workspaceId??cfg.workspaceScopeId,webhookDelivery),scim:new ScimService(repo),googleGroups,kpiPeriods,recurringBau,get reviewAdvisor(){return createReviewAdvisor(cfg.mode);}});
 }

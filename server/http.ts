@@ -23,6 +23,8 @@ import {createHmac,randomUUID} from 'node:crypto';
 import {isPlanningCommand} from '../src/domain/planning-validation.ts';
 import {jsonLog,requestRoute,safeErrorCode,type LogSink} from './observability.ts';
 import {normalizeProjectReviewQuery} from '../src/domain/project-review.ts';
+import {reviewCounts,reviewSnapshot} from '../src/domain/project-review-brief.ts';
+import type {ReviewAdvisor} from './review-responses.ts';
 import type {ReadinessCheck} from './readiness.ts';
 import type {AutomationRuntime} from './automation-runtime.ts';
 import type {ScimService} from './scim.ts';
@@ -33,7 +35,7 @@ import {dispatchKpiPeriod,kpiPeriodRoute} from './kpi-period-http.ts';
 import {dispatchRecurringBau,recurringBauRoute} from './bau-http.ts';
 import type {BauService} from './bau-service.ts';
 import type {KpiPeriodService} from './kpi-period-service.ts';
-export interface ApiServices {issueStorage?:IssueStorage;automationRuntime?:AutomationRuntime;webhookResolver?:DnsResolver;scim?:ScimService;googleGroups?:GoogleGroupsProvisioner;kpiPeriods?:KpiPeriodService;recurringBau?:BauService;}
+export interface ApiServices {issueStorage?:IssueStorage;automationRuntime?:AutomationRuntime;webhookResolver?:DnsResolver;scim?:ScimService;googleGroups?:GoogleGroupsProvisioner;kpiPeriods?:KpiPeriodService;recurringBau?:BauService;reviewAdvisor?:ReviewAdvisor;}
 import {MemoryLoginLimiter,loginBucket,callerAddress,type LoginLimiter} from './login-limiter.ts';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import type {Repository} from './store.ts';import type {Identity,SessionClaims,ChallengeClaims} from './auth.ts';
@@ -55,6 +57,7 @@ export interface ApiConfig {workspaceId?:string;mode:'demo'|'google';vercel?:boo
 const SESSION='pm_session',CHALLENGE='pm_challenge';
 const legacyKpiWrites=new Set(['/api/kpi/records','/api/kpi/delete']);
 const heldPostRoutes=new Set([
+ '/api/project-review/brief',
  '/api/commands','/api/issues/files','/api/kpi/commands','/api/kpi-periods/commands','/api/kpi-periods/outcome/check',
  '/api/recurring-bau/commands','/api/auth/demo','/api/auth/google',...legacyKpiWrites,
 ]);
@@ -251,6 +254,31 @@ export function createApiHandler(config:ApiConfig,repository:Repository,verify?:
     const s=session(),query=normalizeProjectReviewQuery(url.searchParams),checked=await scoped(s);
     const page=await repository.projectReviewPage(checked.scope,query,new Date(),{...(kpis?{kpis:ids=>kpis.get(ids)}:{})});
     json(res,200,page);return true;
+   }
+   if(path==='/api/project-review/brief'&&method==='POST'){
+    const s=session();csrf(s);
+    const query=normalizeProjectReviewQuery(url.searchParams),input=record(await body(req,512));
+    const {language,snapshot}=input;
+    if(Object.keys(input).length!==2||(language!=='th'&&language!=='en')||
+     typeof snapshot!=='string'||!/^\d{1,16}(?:\/\d{1,16}){6}$/.test(snapshot))fail('VALIDATION','Invalid review request.');
+    const checked=await scoped(s);
+    const page=await repository.projectReviewPage(checked.scope,query,new Date(),{fteAvailable:false});
+    const counts=reviewCounts(page.facts);
+    if(snapshot!==reviewSnapshot(counts))fail('REVIEW_CHANGED','Refresh the review before requesting a brief.',409);
+    const local=()=>{json(res,200,{source:'local'});return true;};
+    const advisor=services.reviewAdvisor;
+    if(!advisor||!counts.open)return local();
+    // Use the same cross-instance admission and cutover controls as other limited routes.
+    const intent=await reserveInternalWrite(repository.cutover,config.secret,'limiter','review-brief',requestId);
+    try{
+     await loginLimiter.consume([loginBucket(config.secret,'review-brief','workspace',1)],intent);
+    }catch(error){
+     if(error instanceof DomainError&&error.code==='RATE_LIMIT')return local();
+     throw error;
+    }
+    const advice=await advisor(counts,language);
+    if(!advice)return local();
+    json(res,200,{source:'arsa',...advice});return true;
    }
    if(path==='/api/task-context'&&method==='GET'){
     strictQuery(url,[],'Invalid task context query parameter.');const s=session(),page=await repository.taskContext(s.uid),actor=page.actor;

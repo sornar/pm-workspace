@@ -49,6 +49,7 @@ test('opt-in HTTP hold protects affected routes on this instance before applicat
  try{
   const before=await h.read();
   const routes=[
+   ['POST','/api/project-review/brief'],
    ['POST','/api/commands'],['POST','/api/kpi/commands'],['POST','/api/kpi/records'],['POST','/api/kpi/delete'],
    ['POST','/api/kpi-periods/commands'],['POST','/api/kpi-periods/outcome/check'],['POST','/api/recurring-bau/commands'],
    ['GET','/api/kpi/outcome?requestId=held-01'],['GET','/api/kpi-periods/outcome/held-01'],

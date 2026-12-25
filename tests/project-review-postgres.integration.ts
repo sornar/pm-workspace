@@ -18,6 +18,7 @@ import {DomainError} from '../src/domain/validation.ts';
 import {projectReviewFixture} from './support/project-review-fixture.ts';
 import {emptyFteState} from '../src/domain/fte-model.ts';
 import type {ProjectReviewPage,ProjectReviewQuery} from '../src/domain/project-review.ts';
+import {reviewCounts,reviewSnapshot} from '../src/domain/project-review-brief.ts';
 import {fixture,NOW} from './fixtures.ts';
 
 const checked=new Date('2026-10-04T10:00:00.000Z'),week='2026-09-14',workspace='wr1-read';
@@ -149,15 +150,19 @@ test('WR1 scoped PostgreSQL projection: parity, fresh access, optional sources a
    const recovered=await store.projectReviewPage(scope('alice'),query,checked,{kpis:async()=>kpis});assert.equal(recovered.weeklyHours?.actualHours,2);
    assert.equal((await f.pool.query('select 1 as ok')).rows[0].ok,1);
   });
-  await t.test('authenticated HTTP uses the PostgreSQL adapter with no-store, permitted exports and no aggregate/write fallback',async()=>{
+  await t.test('authenticated HTTP uses the PostgreSQL adapter with no-store, permitted exports and no aggregate/write fallback',async http=>{
    let writes=0,aggregateReads=0;
    const store=Object.assign(Object.create(PostgresStateStore.prototype),{scope:workspace,pool:f.pool,load:()=>{aggregateReads++;throw new Error('Aggregate load forbidden');},save:()=>{writes++;throw new Error('Write forbidden');}}) as PostgresStateStore;
-   const kpiStore=new DemoKpiStore();kpiStore.get=async()=>kpis;
+   let kpiReads=0;
+   const kpiStore=new DemoKpiStore();kpiStore.get=async()=>{kpiReads++;return kpis;};
    const cfg={mode:'google' as const,origin:'http://127.0.0.1',secret:'isolated-test-secret-longer-than-thirty-two-characters',googleClientId:'test'};
-   const logs:Record<string,unknown>[]=[];const handler=createApiHandler(cfg,new Repository(store),undefined,kpiStore,undefined,{log:entry=>logs.push(entry)});
+   const logs:Record<string,unknown>[]=[],requests:unknown[]=[];
+   const handler=createApiHandler(cfg,new Repository(store),undefined,kpiStore,undefined,{log:entry=>logs.push(entry)},{
+    reviewAdvisor:async(counts,language)=>{requests.push({counts,language});return null;},
+   });
    const server=createServer((req,res)=>void handler(req,res));await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
    cfg.origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;
-   const token=issueSession(state.members.find(row=>row.id==='alice')!,cfg.secret).token;
+   const {token,claims}=issueSession(state.members.find(row=>row.id==='alice')!,cfg.secret);
    const get=(params:string,authenticated=true)=>fetch(cfg.origin+'/api/project-review?'+params,{headers:authenticated?{Cookie:'pm_session='+token}:{}});
    try{
     const params='project=cross&weekStart='+week,response=await get(params);assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'no-store');
@@ -166,6 +171,25 @@ test('WR1 scoped PostgreSQL projection: parity, fresh access, optional sources a
     assert.equal((await get(params,false)).status,401);assert.equal((await get('project=cross&weekStart=2026-09-15')).status,400);
     const hidden=await get('project=hidden&weekStart='+week);assert.equal(hidden.status,404);assert.ok(!(await hidden.text()).includes('HIDDEN PROJECT'));
     assert.equal(writes,0);assert.equal(aggregateReads,0);assert.equal(logs.at(-1)?.route,'/api/project-review');
+    await http.test('meeting brief rechecks the SQL scope and sends only scoped task counts to the advisor',async()=>{
+     const selection=params+'&owner=alice&team='+A;
+     const selected=await get(selection);assert.equal(selected.status,200);
+     const report:ProjectReviewPage=await selected.json(),initialKpiReads=kpiReads;
+     assert.ok(report.facts.open>0);
+     const brief=(filter:string,snapshot=reviewSnapshot(report.facts))=>fetch(cfg.origin+'/api/project-review/brief?'+filter,{
+      method:'POST',headers:{Cookie:'pm_session='+token,Origin:cfg.origin,'X-CSRF-Token':claims.csrf,'Content-Type':'application/json'},
+      body:JSON.stringify({language:'th',snapshot}),
+     });
+     assert.equal((await brief('project=hidden&weekStart='+week)).status,404);
+     assert.equal((await brief(params+'&team='+B)).status,403);
+     assert.equal((await brief(selection,'0/0/0/0/0/0/0')).status,409);
+     assert.equal(requests.length,0);
+     const result=await brief(selection);assert.equal(result.status,200);
+     assert.deepEqual(await result.json(),{source:'local'});
+     assert.deepEqual(requests,[{counts:reviewCounts(report.facts),language:'th'}]);
+     assert.equal(kpiReads,initialKpiReads);assert.equal(writes,0);assert.equal(aggregateReads,0);
+     assert.equal(logs.at(-1)?.route,'/api/project-review/brief');
+    });
    }finally{await new Promise<void>(resolve=>{server.closeAllConnections();server.close(()=>resolve());});}
   });
   await t.test('selected-column transport stays fixed with 12000 unrelated Tasks and uses existing project index',async()=>{
