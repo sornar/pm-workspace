@@ -4,6 +4,16 @@ export type ReviewAdvisor=(counts:ReviewCounts,language:BriefLanguage)=>Promise<
 const model='gpt-6.1-terra';
 const timeoutMs=8_000;
 
+function utcMillis(value:unknown){
+ if(typeof value!=='string')return NaN;
+ const match=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,3}))?(?:Z|\+00:00)$/.exec(value);
+ if(!match)return NaN;
+ // Round-trip the UTC components. Date.parse alone can roll February 30 into March.
+ const canonical=match[1]+'.'+(match[2]??'').padEnd(3,'0')+'Z';
+ const timestamp=Date.parse(canonical);
+ return Number.isFinite(timestamp)&&new Date(timestamp).toISOString()===canonical?timestamp:NaN;
+}
+
 // The deployment operator verifies zero-cost credit terms, reserve and expiry first.
 // A fixed minute bucket can admit two requests in a rolling minute. Reserve
 // 4096 input and 256 output tokens per call, with at most 61 calls per grant.
@@ -11,7 +21,7 @@ function grantExpiry(value:string|undefined,project:string,now:number){
  if(!value)return 0;
  try{
   const grant=JSON.parse(value);
-  const start=Date.parse(grant.verifiedAt),end=Date.parse(grant.expiresAt);
+  const start=utcMillis(grant.verifiedAt),end=utcMillis(grant.expiresAt);
   if(grant.project!==project||grant.model!==model||
    !Number.isFinite(grant.availableAfterReserveUsd)||grant.availableAfterReserveUsd<1||
    !Number.isSafeInteger(grant.requestsPerMinute)||grant.requestsPerMinute<2||
@@ -35,7 +45,9 @@ function parseAdvice(value:unknown,options:ReviewFocus[],language:BriefLanguage)
  const question=result.question.trim();
  // One plain discussion question, never model-supplied numbers, links or markup.
  if(question.length<8||question.length>180||!/^[\p{L}\p{M} ,’'-]+\?$/u.test(question))return null;
- if(language==='th'?!/[ก-ฮ]/u.test(question):!/^[A-Za-z ,’'-]+\?$/.test(question))return null;
+ if(language==='th'){
+  if((question.match(/[ก-ฮ]/gu)?.length??0)<3)return null;
+ }else if(!/^[A-Za-z ,’'-]+\?$/.test(question)||!/[A-Za-z]{3,}/.test(question)||(question.match(/[A-Za-z]+/g)?.length??0)<2)return null;
  return {focus:result.focus,question};
 }
 

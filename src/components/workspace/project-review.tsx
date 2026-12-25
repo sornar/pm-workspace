@@ -19,7 +19,7 @@ const reasonLabels:Record<string,[string,string]>={
 };
 const hours=(value:number)=>`${Number.isInteger(value)?value:Number(value.toFixed(2))}h`;
 
-export function ProjectReview({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstrap;refreshKey?:string}){
+export function ProjectReview({bootstrap,refreshKey,refreshing}:{bootstrap:WorkspaceBootstrap;refreshKey?:string;refreshing:boolean}){
  const {language}=useI18n(),params=useSearchParams(),th=language==='th',t=(thai:string,english:string)=>th?thai:english;
  const projectId=params?.get('project')??'',teamId=params?.get('team')??'',ownerId=params?.get('owner')??'';
  const weekStart=params?.get('weekStart')||bangkokWeekStart(new Date());
@@ -104,7 +104,7 @@ export function ProjectReview({bootstrap,refreshKey}:{bootstrap:WorkspaceBootstr
     <dt>{filter&&value>0?<Link className="project-review-metric-link" prefetch={false} href={{pathname:'/tasks',query:{...taskScope,...filter}}}>{label}</Link>:label}</dt>
     <dd>{value}</dd>
    </div>)}</dl></header>
-   {canExport&&<ProjectReviewBrief key={JSON.stringify([identity,language,page.latestStateCheckedAt,refreshKey])}
+   {canExport&&!refreshing&&<ProjectReviewBrief key={JSON.stringify([identity,language,page.latestStateCheckedAt,refreshKey])}
     page={page} query={query} language={language} csrf={bootstrap.session.csrf}
     refresh={()=>void load()} deny={status=>{
      setResult(null);

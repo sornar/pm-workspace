@@ -1,8 +1,8 @@
-import {useEffect,useRef} from 'react';
+import {useEffect,useLayoutEffect,useRef} from 'react';
 import {useFrame,useThree} from '@react-three/fiber';
 import {Vector3,MathUtils} from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
-import {locationOf,overviewEye,roomAt,step,type Room} from './office-layout';
+import {locationOf,officeZoom,overviewEye,roomAt,step,type Room} from './office-layout';
 
 export interface WalkPose {
  destination:Room;resetId:number;approached:Room;turn:number;
@@ -16,8 +16,13 @@ export function CameraRig({destination:room,onApproach,walk,walkPose,turn,resetI
  const {camera,gl,size,invalidate}=useThree();
  const animate=useRef<(delta:number)=>void>(()=>{});
  const previous=useRef('');
- // Only Orbit fits its camera distance to the canvas. In Walk, the renderer
- // handles resizing the projection without resetting controls or held keys.
+ // Update only the lens on a Walk resize. The saved pose and held keys survive.
+ const zoom=officeZoom(size.width,size.height,walk);
+ useLayoutEffect(()=>{
+  camera.zoom=zoom;
+  camera.updateProjectionMatrix();
+  invalidate();
+ },[camera,zoom,invalidate]);
  const aspect=walk?1:size.height/Math.max(1,size.width);
  useFrame((_,dt)=>animate.current(dt));
  useEffect(()=>{

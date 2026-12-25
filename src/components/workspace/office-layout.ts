@@ -20,6 +20,12 @@ export function locationOf(room:Room){
 export function signHeight(room:Room){
  return room==='Operations'?2.29:2.06;
 }
+// Keep the horizontal field of view wide enough for the whole sign, even
+// after OrbitControls limits the radius. Walk starts closer to the wall.
+export function officeZoom(width:number,height:number,walk:boolean){
+ if(width<=0||height<=0)return 1;
+ return Math.min(1,(walk?1.14:1.2)*width/height);
+}
 // Keep the seven presets clear of the moving Team worker and Operations
 // shelving. Manual orbit and walking have their own controls and limits.
 export function overviewEye(room:Room,aspect:number,turn:number):[number,number,number]{

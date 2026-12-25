@@ -89,6 +89,27 @@ test('no grant, unapproved projects, demo, CI, preview, stale and insufficient l
  assert.equal(calls,0);
 });
 
+test('ambiguous grant timestamps, coercion and calendar rollover never enable billing',()=>{
+ const badDates=[
+  {verifiedAt:[grant.verifiedAt]},
+  {expiresAt:[grant.expiresAt]},
+  {verifiedAt:'2026-12-25T08:00:00+07:00'},
+  {expiresAt:'2026-12-25 01:30:00Z'},
+  {verifiedAt:new Date(now-new Date(now).getTimezoneOffset()*60_000).toISOString().slice(0,-1)},
+ ];
+ const advisor=(patch:object,at=now)=>createReviewAdvisor('google',{...env,SMARTKPI_ARSA_GRANT:JSON.stringify({...grant,...patch})},async()=>{throw Error('No network');},()=>at);
+ for(const patch of badDates)assert.equal(advisor(patch),undefined);
+ assert.equal(advisor({verifiedAt:'2026-02-30T01:00:00Z',expiresAt:'2026-03-02T01:30:00Z'},Date.parse('2026-03-02T01:02:00Z')),undefined);
+ assert.ok(advisor({verifiedAt:'2026-12-25T01:00:00Z',expiresAt:'2026-12-25T01:30:00.1+00:00'}));
+});
+
+test('a question needs readable words in the selected language or the brief stays local',async()=>{
+ for(const [language,question] of [['en','--------?'],['en','        ,,,----?'],['en','A, B, C?'],['th','------ก?'],['th','Continue as planned ก?']] as const){
+  const advisor=createReviewAdvisor('google',env,async()=>response({...advice,question}),()=>now);
+  assert.ok(advisor);assert.equal(await advisor(counts,language),null);
+ }
+});
+
 test('incomplete output, refusal, incorrect focus, unsafe text, and unavailable upstream fall back without retries',async()=>{
  const goodMessage=message(JSON.stringify(advice));
  const cases=[

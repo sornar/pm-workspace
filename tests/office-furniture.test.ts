@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Matrix4,Raycaster,Texture,Vector3} from 'three';
+import {Matrix4,PerspectiveCamera,Raycaster,Texture,Vector3} from 'three';
 import {fitOut,leafBlade} from '../src/components/workspace/office-furniture.ts';
-import {overviewEye,rooms,signHeight} from '../src/components/workspace/office-layout.ts';
+import {officeZoom,overviewEye,rooms,signHeight} from '../src/components/workspace/office-layout.ts';
 
 test('room turns and the walk entry keep sign content clear of fixtures at both detail levels',()=>{
  const wood=new Texture();
@@ -25,6 +25,30 @@ test('room turns and the walk entry keep sign content clear of fixtures at both 
    }finally{outfit.dispose();}
   }
  }finally{wood.dispose();}
+});
+
+test('compact and expanded portrait views fit every sign after the orbit distance limit, including walk entry',()=>{
+ const target=new Vector3(0,1.47,-4.51);
+ for(const [width,height] of [[868,534],[354,420],[284,420],[354,574],[284,574],[284,780],[394,662]]){
+  for(const room of rooms)for(const walk of [false,true])for(const turn of walk?[0]:[-12,-8,-4,0,4,8,12]){
+   const camera=new PerspectiveCamera(54,width/height,.12,48);
+   camera.zoom=officeZoom(width,height,walk);
+   if(width>=height||(!walk&&width===354&&height===420))assert.equal(camera.zoom,1);
+   if(walk){
+    camera.position.set(.68,1.69,-1.23);
+   }else{
+    // Mirror OrbitControls.update() with the radius measured from the target in 3D.
+    camera.position.set(...overviewEye(room,height/width,turn)).sub(target).clampLength(1.9,5.1).add(target);
+    camera.lookAt(target);
+   }
+   camera.updateProjectionMatrix();camera.updateMatrixWorld();
+   for(const x of [-1.52,1.52])for(const dy of [-.76,.76]){
+    const p=new Vector3(x,signHeight(room)+dy,-6.237).project(camera);
+    assert.ok(Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z))<1,
+     `${room}, ${width}x${height}, walk=${walk}, turn=${turn}, projected ${p.toArray()}`);
+   }
+  }
+ }
 });
 
 test('leaf keeps a creased silhouette within the indexed geometry budget',()=>{

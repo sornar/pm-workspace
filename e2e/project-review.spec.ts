@@ -130,6 +130,80 @@ test('meeting brief drops late answers across owner changes, handles outages and
  await expect(review(page)).not.toContainText('PRIVATE');
 });
 
+for(const team of [undefined,'team-fixture']){
+ test('meeting brief distinguishes owner tasks and visible '+(team?'team':'project')+' hours on screen and clipboard',async({page})=>{
+  const snapshot=reviewPage();
+  snapshot.query.teamId=team;
+  await page.route('**/api/project-review?*',route=>{
+   snapshot.query.ownerId=new URL(route.request().url()).searchParams.get('owner')??undefined;
+   return route.fulfill({json:snapshot});
+  });
+  await page.route('**/api/project-review/brief?*',route=>route.fulfill({json:{source:'local'}}));
+  await login(page,'Pakkad · Demo PM',team);
+  await review(page).getByRole('combobox',{name:'Owner',exact:true}).selectOption('demo_mali');
+  await expect(review(page).getByText('Tasks assigned to',{exact:false})).toBeVisible();
+  await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(value:string)=>{document.body.dataset.brief=value;}}});});
+  for(const th of [false,true]){
+   if(th)await showRefreshedThaiReview(page,snapshot);
+   const brief=page.getByRole('region',{name:th?'สรุปสำหรับประชุม':'Meeting brief',exact:true});
+   await brief.getByRole('button',{name:th?'สร้างสรุป':'Create brief',exact:true}).click();
+   const scope=th?'งานล่าสุดของผู้รับผิดชอบที่เลือก':'Current tasks for the selected owner';
+   const effort=th?(team?'ทุกงานที่ดูได้ในโปรเจกต์และทีมที่เลือก':'ทุกงานที่ดูได้ในโปรเจกต์นี้')
+    :(team?'All visible project tasks for this team':'All visible tasks in this project');
+   await expect(brief).toContainText(scope);
+   await expect(brief).toContainText(effort);
+   await brief.getByRole('button',{name:th?'คัดลอกสรุป':'Copy brief',exact:true}).click();
+   await expect(brief).toContainText(th?'คัดลอกแล้ว':'Copied');
+   const copy=await page.locator('body').getAttribute('data-brief');
+   expect(copy).toContain(scope);
+   expect(copy).toContain(effort);
+   expect(copy).toContain(week);
+   expect(copy).not.toMatch(/Mali|demo_mali|team-fixture|fixture-project/i);
+   expect(await brief.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  }
+ });
+}
+
+for(const late of [false,true]){
+ test('meeting brief clears on workspace refresh when the previous reply arrives '+(late?'after':'before')+' a failed bootstrap',async({page})=>{
+  const snapshot=reviewPage();
+  await page.route('**/api/project-review?*',route=>route.fulfill({json:snapshot}));
+  let releaseBrief!:()=>void,releaseBootstrap!:()=>void,calls=0;
+  const waiting=new Promise<void>(resolve=>{releaseBrief=resolve;});
+  const bootstrap=new Promise<void>(resolve=>{releaseBootstrap=resolve;});
+  await page.route('**/api/project-review/brief?*',async route=>{
+   if(++calls===1){
+    await waiting;
+    return route.fulfill({json:{source:'arsa',focus:'blocked',question:'Old question before refresh?'}});
+   }
+   return route.fulfill({json:{source:'local'}});
+  });
+  await login(page);
+  const brief=page.getByRole('region',{name:'Meeting brief',exact:true});
+  const create=brief.getByRole('button',{name:'Create brief',exact:true});
+  const refresh=page.getByRole('button',{name:'Refresh',exact:true});
+  await create.click();await expect.poll(()=>calls).toBe(1);
+  await page.route('**/api/bootstrap',async route=>{
+   await bootstrap;
+   return route.fulfill({status:503,json:{error:{code:'UNAVAILABLE',message:'Refresh interrupted'}}});
+  },{times:1});
+  try{
+   await Promise.all([page.waitForRequest('**/api/bootstrap'),refresh.click()]);
+   await expect(refresh).toBeDisabled();
+   if(!late)releaseBrief();
+   await expect(brief).toHaveCount(0);
+   releaseBootstrap();
+   await expect(refresh).toBeEnabled();
+   if(late)releaseBrief();
+   await expect(create).toBeEnabled();
+   await create.click();
+   await expect(brief).toContainText('Local brief');
+   await expect(brief).not.toContainText('Old question');
+   expect(calls).toBe(2);
+  }finally{releaseBootstrap();releaseBrief();}
+ });
+}
+
 async function showRefreshedThaiReview(page:Page,snapshot:ProjectReviewPage) {
  await page.setViewportSize({width:320,height:844});
  // The previous report gets translated before the language-triggered refresh replaces it.
