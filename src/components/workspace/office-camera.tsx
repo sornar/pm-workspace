@@ -2,7 +2,7 @@ import {useEffect,useRef} from 'react';
 import {useFrame,useThree} from '@react-three/fiber';
 import {Vector3,MathUtils} from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
-import {locationOf,roomAt,step,type Room} from './office-layout';
+import {locationOf,overviewEye,roomAt,step,type Room} from './office-layout';
 
 export interface WalkPose {
  destination:Room;resetId:number;approached:Room;turn:number;
@@ -29,9 +29,6 @@ export function CameraRig({destination:room,onApproach,walk,walkPose,turn,resetI
   // Restrict the lens to the open front of the bay, clear of the back wall.
   const azimuth=side===1?0:Math.PI;
   controls.minAzimuthAngle=azimuth-.62;controls.maxAzimuthAngle=azimuth+.62;
-  // Keep both workstations inside a portrait frame without changing walk stride.
-  const portrait=aspect>1;
-  const angle=walk?turn*.061:(portrait?.068:.16)+turn*.032;
   // Explicit room visits (even to the same room) and resets start a new walk.
   const last=walkPose.current;
   const resume=walk&&last?.destination===room&&last.resetId===resetId?last:null;
@@ -42,13 +39,14 @@ export function CameraRig({destination:room,onApproach,walk,walkPose,turn,resetI
    const next=roomAt(x,z);
    if(approached!==next){approached=next;onApproach(next)}
   };
-  const distance=Math.min(5.08,4.67*Math.max(1,1.24*aspect));
   const from=camera.position.clone(),heading=camera.getWorldDirection(new Vector3());
   const target=new Vector3(x,1.47,-4.51*side);
+  // Look over the Team worker and Operations monitors in the room overview.
+  const [dx,height,z]=overviewEye(room,aspect,turn);
   const eye=walk
    ?new Vector3(resume?.x??x+.68*side,1.69,resume?.z??-1.23*side)
-   :new Vector3(x+side*distance*Math.sin(angle),1.81,side*(distance*Math.cos(angle)-4.51));
-  let yaw=resume?resume.yaw+(turn-resume.turn)*.061:(side===1?0:Math.PI)+angle;
+   :new Vector3(x+side*dx,height,side*z);
+  let yaw=resume?resume.yaw+(turn-resume.turn)*.061:(side===1?0:Math.PI)+turn*.061;
   let pitch=resume?.pitch??0;
   const look=()=>new Vector3(-Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch));
   const pose:WalkPose={destination:room,resetId,approached,turn,x:eye.x,z:eye.z,yaw,pitch};

@@ -1,6 +1,6 @@
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {BoxGeometry,CylinderGeometry,BufferGeometry,Float32BufferAttribute,DoubleSide,InstancedMesh,Group,Matrix4,Vector3,Euler,Quaternion,Color,MeshBasicMaterial,MeshStandardMaterial,type Texture} from 'three';
-import type {Room} from './office-layout';
+import {signHeight,type Room} from './office-layout.ts';
 
 type Point=[number,number,number];
 type Part={matrix:Matrix4;color:Color};
@@ -68,7 +68,7 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
  solid('stone',[0,1.78,-6.63],[3.45,3.45,.2],'#3a2921');
  // Recess the display in the wall. Full-height batten edges behind its
  // opaque face can bleed through on multisampled WebGL renderers.
- const panelY=2.062,panelHeight=1.641;
+ const panelY=signHeight(room)+.002,panelHeight=1.641;
  const bottom=panelY-panelHeight/2,top=panelY+panelHeight/2;
  for(let i=-17;i<=17;i++){
   const x=i*.098,color=i%3===0?'#d5c4ac':'#eee0ce';
@@ -132,9 +132,13 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
   }
  };
  const light=(z:number)=>{
-  for(const x of [-.93,.93])solid('bronze',[x,3.05,z],[.009,.62,.009],dark);
-  solid('bronze',[0,2.73,z],[2.48,.096,.117],dark);
-  solid('glow',[0,2.68,z],[2.45,.018,.113],warm);
+  // Shorten these pendants without moving their ceiling anchors.
+  const raised=room==='Team'||room==='Operations';
+  const height=raised?2.98:2.73;
+  const suspension=raised?.38:.62;
+  for(const x of [-.93,.93])solid('bronze',[x,3.36-suspension/2,z],[.009,suspension,.009],dark);
+  solid('bronze',[0,height,z],[2.48,.096,.117],dark);
+  solid('glow',[0,height-.05,z],[2.45,.018,.113],warm);
  };
  const monitor=(x:number,z:number,y:number)=>{
   solid('bronze',[x,y+.025,z],[.33,.027,.18],metal);

@@ -1,8 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Matrix4,Texture} from 'three';
+import {Matrix4,Raycaster,Texture,Vector3} from 'three';
 import {fitOut,leafBlade} from '../src/components/workspace/office-furniture.ts';
-import {rooms} from '../src/components/workspace/office-layout.ts';
+import {overviewEye,rooms,signHeight} from '../src/components/workspace/office-layout.ts';
+
+test('room turns and the walk entry keep sign content clear of fixtures at both detail levels',()=>{
+ const wood=new Texture();
+ try{
+  for(const room of rooms)for(const detail of [true,false]){
+   const outfit=fitOut(room,wood,!detail,detail);
+   try{
+    outfit.group.updateMatrixWorld(true);
+    const eyes=[new Vector3(.68,1.69,-1.23)];
+    for(const aspect of [534/868,420/354])for(const turn of [-12,-8,-4,0,4,8,12]){
+     eyes.push(new Vector3(...overviewEye(room,aspect,turn)));
+    }
+    for(const eye of eyes){
+     for(const u of [43,95,230,375,562,685,712])for(const v of [34,45,57,155,252,315,339]){
+      const delta=new Vector3((u/768-.5)*3.04,signHeight(room)+(.5-v/384)*1.52,-6.237).sub(eye);
+      const ray=new Raycaster(eye,delta.clone().normalize(),0,delta.length()-.01);
+      assert.equal(ray.intersectObjects(outfit.batches,false).length,0,`${room} sign at ${u},${v} from ${eye.toArray()}`);
+     }
+    }
+   }finally{outfit.dispose();}
+  }
+ }finally{wood.dispose();}
+});
 
 test('leaf keeps a creased silhouette within the indexed geometry budget',()=>{
  const blade=leafBlade();
@@ -65,11 +88,11 @@ test('oak battens frame the sign without crossing its face or adding a render ba
      if(Math.abs(m[12])-m[0]/2>=1.52){
       assert.ok(bottom<.03&&top>3.47);
       outer++;
-     }else if(top<=1.30){
-      assert.ok(bottom<.03&&top>=1.24);
+     }else if(top<=signHeight(room)-.76){
+      assert.ok(bottom<.03&&top>=signHeight(room)-.82);
       lower++;
      }else{
-      assert.ok(bottom>=2.82&&bottom<=2.89&&top>3.47,room+' batten crosses sign or leaves a gap');
+      assert.ok(bottom>=signHeight(room)+.76&&bottom<=signHeight(room)+.83&&top>3.47,room+' batten crosses sign or leaves a gap');
       upper++;
      }
     }

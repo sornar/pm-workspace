@@ -16,6 +16,20 @@ export function locationOf(room:Room){
  const index=rooms.indexOf(room);
  return {x:(index%3-1)*6.8,side:index<3?1:-1};
 }
+// The face, light surround and oak lining share one mounting height.
+export function signHeight(room:Room){
+ return room==='Operations'?2.29:2.06;
+}
+// Keep the seven presets clear of the moving Team worker and Operations
+// shelving. Manual orbit and walking have their own controls and limits.
+export function overviewEye(room:Room,aspect:number,turn:number):[number,number,number]{
+ const angle=room==='Team'?.45+turn*.012
+  :room==='Operations'?.25+turn*.026
+  :(aspect>1?.068:.16)+turn*.032;
+ const distance=Math.min(5.08,4.67*Math.max(1,1.24*aspect));
+ const height=room==='Team'?2.78:room==='Operations'?2.32:1.81;
+ return [distance*Math.sin(angle),height,distance*Math.cos(angle)-4.51];
+}
 export const roomTitles:Record<Room,[string,string]>={
  Projects:['Project office','บริหารโปรเจกต์'],Team:['Team studio','พื้นที่ทีม'],Executive:['Executive','ผู้บริหาร'],
  Review:['Weekly review','ทบทวนรายสัปดาห์'],KPI:['KPI performance','ผล KPI'],Operations:['BAU operations','งานประจำ'],
