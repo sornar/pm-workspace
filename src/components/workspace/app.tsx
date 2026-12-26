@@ -20,6 +20,7 @@ import type {WorkspaceData,SessionInfo,Command,CommandResult,Envelope} from '@/d
 import type {OverviewPage} from '@/domain/overview-view';
 import type {TaskDetailPage as ScopedTaskDetailPage} from '@/domain/task-detail-view';
 import {bangkokWeekStart} from '@/domain/fte-calculations';
+import {canRetainWorkspaceReads,type WorkspaceReadScope} from '@/domain/workspace-bootstrap';
 import {api,ApiError,getBootstrap,getOverview,getTaskContext,getTaskDetail,getWorkspace,sendCommand,type WorkspaceBootstrap} from '@/lib/client';
 import {Login} from './login';import {Dashboard} from './dashboard';import {ActionCenter} from './action-center';import {Portfolio} from './portfolio';import {GlobalSearch} from './global-search';import {Notifications} from './notifications';import {TaskList} from './task-list';import {RecurringBau,TaskSectionNav} from './recurring-bau';import {TaskEditor} from './task-editor';import {TaskDetail} from './task-detail';import {Projects} from './projects';import {FteWorkspace} from './fte';import {Reviews} from './reviews';import {Settings} from './settings';import {Avatar,Empty,type ViewProps} from './shared';
 const PAGES:Record<string,{title:string;subtitle:string;label:string}>={
@@ -69,7 +70,7 @@ export function WorkspaceApp(){
  const [themePreference,setThemePreference]=useState<ThemePreference>('system');
  const pending=useRef<Envelope|null>(null),flight=useRef(false),generation=useRef(0),controller=useRef<AbortController|null>(null),editorRef=useRef<string|null>(null);
  const journalOwner=useRef<string|null>(null);
- const readScope=useRef<string|null>(null);
+ const readScope=useRef<WorkspaceReadScope|null>(null);
  useEffect(()=>{editorRef.current=editor;},[editor]);
  useEffect(()=>{const preferred=localStorage.getItem('pm-theme');if(preferred==='dark'||preferred==='light')setThemePreference(preferred);},[]);
  useEffect(()=>{const media=window.matchMedia('(prefers-color-scheme: dark)');const apply=()=>{const d=themePreference==='dark'||(themePreference==='system'&&media.matches);setDark(d);document.documentElement.classList.toggle('dark',d);};apply();media.addEventListener('change',apply);return()=>media.removeEventListener('change',apply);},[themePreference]);
@@ -80,8 +81,11 @@ export function WorkspaceApp(){
   try{const shell=await getBootstrap(abort.signal);if(id!==generation.current)return;const key=recoveryKey(shell.session.workspaceId??shell.session.mode,shell.session.actor.id);journalOwner.current=key;let recovered:Envelope|null=null,blocked=false;
    // A new bootstrap may narrow access while its overview or detail read is
    // still pending. Never pair the new identity with the previous read models.
-   const scope=JSON.stringify([key,shell.session.mode,shell.actorScope,shell.teams.map(t=>t.id),shell.workstreams.map(w=>[w.id,w.teamId])]);
-   if(readScope.current!==null&&readScope.current!==scope){
+   const scope:WorkspaceReadScope={
+    identity:JSON.stringify([key,shell.session.mode,shell.session.actor.role,shell.actorScope,shell.teams.map(t=>t.id)]),
+    workstreamTeams:new Map(shell.workstreams.map(w=>[w.id,w.teamId]))
+   };
+   if(readScope.current!==null&&!canRetainWorkspaceReads(readScope.current,scope)){
     setOverview(null);setScopedTaskDetail(null);setData(null);setReviewTableRead(null);
     setSelected(null);setEditor(null);setSearchOpen(false);setIssueCount(0);
     taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);
