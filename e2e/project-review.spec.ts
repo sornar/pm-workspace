@@ -148,8 +148,9 @@ test('meeting brief drops late answers across owner changes, handles outages and
  await expect(review(page)).not.toContainText('PRIVATE');
 });
 
-for(const team of [undefined,'team-fixture']){
- test('meeting brief distinguishes owner tasks and visible '+(team?'team':'project')+' hours on screen and clipboard',async({page})=>{
+for(const {team,owner} of [{team:undefined,owner:true},{team:'team-fixture',owner:true},{team:'team-fixture',owner:false}]){
+ const scenario=owner?'distinguishes owner tasks and visible '+(team?'team':'project')+' hours':'labels task and effort scope for team alone';
+ test('meeting brief '+scenario+' on screen and clipboard',async({page})=>{
   const snapshot=reviewPage();
   snapshot.query.teamId=team;
   await page.route('**/api/project-review?*',route=>{
@@ -158,14 +159,17 @@ for(const team of [undefined,'team-fixture']){
   });
   await page.route('**/api/project-review/brief?*',route=>route.fulfill({json:{source:'local'}}));
   await login(page,'Pakkad · Demo PM',team);
-  await review(page).getByRole('combobox',{name:'Owner',exact:true}).selectOption('demo_mali');
-  await expect(review(page).getByText('Tasks assigned to',{exact:false})).toBeVisible();
+  if(owner){
+   await review(page).getByRole('combobox',{name:'Owner',exact:true}).selectOption('demo_mali');
+   await expect(review(page).getByText('Tasks assigned to',{exact:false})).toBeVisible();
+  }
   await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(value:string)=>{document.body.dataset.brief=value;}}});});
   for(const th of [false,true]){
    if(th)await showRefreshedThaiReview(page,snapshot);
    const brief=page.getByRole('region',{name:th?'สรุปสำหรับประชุม':'Meeting brief',exact:true});
    await brief.getByRole('button',{name:th?'สร้างสรุป':'Create brief',exact:true}).click();
-   const scope=th?'งานล่าสุดของผู้รับผิดชอบที่เลือก':'Current tasks for the selected owner';
+   const scope=owner?(th?'งานล่าสุดของผู้รับผิดชอบที่เลือก':'Current tasks for the selected owner')
+    :(th?'งานล่าสุดของทีมที่เลือก':'Current tasks for the selected team');
    const effort=th?(team?'ทุกงานที่ดูได้ในโปรเจกต์และทีมที่เลือก':'ทุกงานที่ดูได้ในโปรเจกต์นี้')
     :(team?'All visible project tasks for this team':'All visible tasks in this project');
    await expect(brief).toContainText(scope);

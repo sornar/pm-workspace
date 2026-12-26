@@ -104,7 +104,7 @@ test('ambiguous grant timestamps, coercion and calendar rollover never enable bi
 });
 
 test('a question needs readable words in the selected language or the brief stays local',async()=>{
- for(const [language,question] of [['en','--------?'],['en','        ,,,----?'],['en','A, B, C?'],['th','------ก?'],['th','Continue as planned ก?']] as const){
+ for(const [language,question] of [['en','--------?'],['en','        ,,,----?'],['en','A, B, C?'],['th','------ก?'],['th','Continue as planned ก?'],['th','Which task should we review first ทีมงาน?']] as const){
   const advisor=createReviewAdvisor('google',env,async()=>response({...advice,question}),()=>now);
   assert.ok(advisor);assert.equal(await advisor(counts,language),null);
  }

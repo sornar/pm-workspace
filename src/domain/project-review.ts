@@ -1,6 +1,6 @@
 import type {State} from './model.ts';
 import {accessEnforced,can,canManageProject,canManageTask,canReadMember,canReadProject,canReadTask,projectTeamIds,taskTeamId,workspaceAdmin,type ActorScope} from './access.ts';
-import {addDays,bangkokDate,isOpen,projectTracking} from './selectors.ts';
+import {addDays,bangkokDate,isOpen,projectTracking,reviewTaskReasons} from './selectors.ts';
 import {bangkokWeekStart} from './fte-calculations.ts';
 import {getGovernance} from './governance.ts';
 import {planningData} from './planning-selectors.ts';
@@ -74,10 +74,7 @@ export function projectReview(state:State,scope:ActorScope,query:ProjectReviewQu
  for(const task of rows){
   if(!isOpen(task))continue;
   const schedule=taskScheduleDocument(state,task.id);
-  const delivery=schedule?.deliveries.at(-1),reasons:string[]=[];
-  if(task.status==='BLOCKED')reasons.push('BLOCKED');
-  if(task.dueDate&&task.dueDate<today)reasons.push('OVERDUE');
-  if(task.status==='IN_REVIEW')reasons.push('IN_REVIEW');
+  const delivery=schedule?.deliveries.at(-1),reasons:string[]=reviewTaskReasons(task,today);
   if(delivery?.status==='RETURNED')reasons.push('RETURNED');
   if(reasons.length)items.push({id:'task:'+task.id,sourceKind:'TASK',sourceId:task.id,title:task.title,reasons,...owner(task.ownerId),dueDate:task.dueDate||undefined,sourceUpdatedAt:task.updatedAt,
    canAct:!project.archived&&(task.status==='IN_REVIEW'?canManageTask(state,scope,task,'task.review'):task.ownerId===actor.id||canManageTask(state,scope,task)),

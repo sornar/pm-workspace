@@ -45,13 +45,35 @@ test('Office rooms reuse authorized reads, support direct navigation in 2D and r
  await expect(panel.locator('a[href="/kpi?kpi=1"]')).toBeVisible();
  await expect(panel.locator('a[href="/kpi/periods?period=period-closed"]')).toBeVisible();
  await expect(map).not.toContainText(/PRIVATE|HIDDEN|period-hidden/);
+ const kpiGroup=(band:string)=>panel.locator('[data-performance-filter="'+band+'"]');
+ const kpiReads=()=>requests.filter(p=>p.startsWith('/api/kpi-periods')).length;
+ const loaded=kpiReads();
+ await expect(kpiGroup('ALL')).toHaveAttribute('aria-pressed','true');
+ await expect(kpiGroup('BELOW')).toContainText('1');
+ for(const band of ['MET','UNSCORED']){
+  await kpiGroup(band).press('Enter');
+  await expect(kpiGroup(band)).toHaveAttribute('aria-pressed','true');
+  await expect(panel.locator('article')).toHaveCount(0);
+  await expect(panel).toContainText('No indicators in this group');
+ }
+ await kpiGroup('BELOW').press('Space');
+ await expect(panel.locator('article')).toHaveCount(1);
+ await expect(panel.locator('article')).toContainText('Visible KPI');
+ assert.equal(kpiReads(),loaded);
  await zone('Team').click();await expect(panel).not.toContainText('Visible KPI');
  // Count procedural paint work independently of runner speed. Restore the
  // native methods before testing animation, navigation and quality changes.
  const probe=await page.evaluateHandle(()=>{
   const proto=CanvasRenderingContext2D.prototype,fill=proto.fillRect;
   const gradient=proto.createLinearGradient,put=proto.putImageData;
-  let count=0,daylightPasses=0,layers=0,boards=0,rug=0;
+  let count=0,daylightPasses=0,layers=0,boards=0,rug=0,cityFills=0,cityFaces=0;
+  const previousImage=proto.drawImage;
+  proto.drawImage=new Proxy(previousImage,{
+   apply(target,context,args){
+    if(context.canvas.width===1536&&context.canvas.height===512)cityFaces++;
+    return Reflect.apply(target,context,args);
+   }
+  });
   proto.putImageData=new Proxy(put,{
    apply(target,context,args){
     const image=args[0] as ImageData;
@@ -72,23 +94,25 @@ test('Office rooms reuse authorized reads, support direct navigation in 2D and r
    return gradient.call(this,x0,y0,x1,y1);
   };
   proto.fillRect=function(x,y,w,h){
+   if(this.canvas.width===1536&&this.canvas.height===512)cityFills++;
    if(this.canvas.width===768&&this.canvas.height===768)count++;
    fill.call(this,x,y,w,h);
   };
   return ()=>{
-   proto.fillRect=fill;proto.createLinearGradient=gradient;proto.putImageData=put;
-   return {fills:count,daylightPasses,layers,boards,rug};
+   proto.fillRect=fill;proto.createLinearGradient=gradient;proto.putImageData=put;proto.drawImage=previousImage;
+   return {fills:count,daylightPasses,layers,boards,rug,cityFills,cityFaces};
   };
  });
  await button('3D').click();
  const canvas=map.locator('canvas');
  await expect(canvas).toBeVisible();await canvas.scrollIntoViewIfNeeded();
  await expect(canvas).toHaveAttribute('aria-label','Explore the office with the arrow keys');
- const {fills,daylightPasses,layers,boards,rug}=await probe.evaluate(finish=>finish());
+ const {fills,daylightPasses,layers,boards,rug,cityFills,cityFaces}=await probe.evaluate(finish=>finish());
  await probe.dispose();
  assert.equal(daylightPasses,2,'Paint the sunlight once for Team and once for the five shared floors');
  assert.ok(fills>0&&fills<400,`Expected batched floor detail, got ${fills} fills`);
  assert.equal(layers,1,'Share the grain layer across the six rooms');
+ assert.ok(cityFills<1400&&cityFaces>=64&&cityFaces<400,'Reuse the window atlas. Skyline used '+cityFills+' fills and '+cityFaces+' facade copies');
  for(const coverage of [boards,rug])assert.ok(coverage>0&&coverage<96*576,'Keep both texture and gaps');
  await button('Expand').click();
  await expect(button('Compact')).toBeVisible();await page.keyboard.press('Escape');
@@ -99,6 +123,7 @@ test('Office rooms reuse authorized reads, support direct navigation in 2D and r
  for(let i=0;i<7;i++)await button('Step back').click();
  await expect(zone('KPI')).toHaveAttribute('aria-pressed','true');
  await expect(panel.getByText('Visible KPI',{exact:true})).toBeVisible();
+ await expect(kpiGroup('ALL')).toHaveAttribute('aria-pressed','true');
  // Expanding and restoring the canvas must not move the walker back to the
  // Team doorway while the active room still says KPI.
  const oldHeight=await canvas.evaluate(el=>el.clientHeight);

@@ -1,6 +1,6 @@
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import {BoxGeometry,CylinderGeometry,BufferGeometry,Float32BufferAttribute,DoubleSide,InstancedMesh,Group,Matrix4,Vector3,Euler,Quaternion,Color,MeshBasicMaterial,MeshStandardMaterial,type Texture} from 'three';
-import {signHeight,type Room} from './office-layout.ts';
+import {consolePose,rooms,signHeight,type Room} from './office-layout.ts';
 
 type Point=[number,number,number];
 type Part={matrix:Matrix4;color:Color};
@@ -26,14 +26,18 @@ export function leafBlade(){
  return geometry;
 }
 
-export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
+const dark='#202a2e',metal='#718085';
+
+// A room and the articulated workstation use the same part library. Only the
+// moving chair needs its own transform. Instances and finishes belong to the kit.
+function furnishings(wood:Texture|null,fabric:Texture|null){
  const group=new Group(),meshes:InstancedMesh[]=[];
  const finishes={
   stone:new MeshStandardMaterial({roughness:.83}),
   oak:new MeshStandardMaterial({map:wood,roughness:.48}),
   bronze:new MeshStandardMaterial({metalness:.55,roughness:.31}),
   glow:new MeshBasicMaterial({toneMapped:false}),
-  textile:new MeshStandardMaterial({roughness:.94}),
+  textile:new MeshStandardMaterial({map:fabric,roughness:.86}),
   leaf:new MeshStandardMaterial({roughness:.46,side:DoubleSide,vertexColors:true}),
   pot:new MeshStandardMaterial({roughness:.54})
  };
@@ -43,19 +47,66 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
   const matrix=new Matrix4().compose(new Vector3(...position),new Quaternion().setFromEuler(new Euler(...rotation,finish==='leaf'?'YXZ':'XYZ')),new Vector3(...size));
   const parts=batches.get(finish)??[];parts.push({matrix,color:new Color(color)});batches.set(finish,parts);
  };
- const dark='#202a2e',warm=night?'#ffcb87':'#fff4dc',metal='#718085';
+ const seat=(x:number,z:number,dir:number,color:string,back='#384c4f',moving=false)=>{
+  solid('textile',[x,moving?.462:.475,z],[.31,.078,.29],color);
+  solid('textile',[x,.814,z+.302*dir],[.292,.338,.036],back,[-.12*dir,0,0]);
+  solid('textile',[x,.809,z+.247*dir],[.306,.348,.073],color,[-.12*dir,0,0]);
+  // A raised bolster, stitched back and powder-coated upright share the existing batches.
+  solid('textile',[x,.756,z+.172*dir],[.258,.083,.026],color,[-.12*dir,0,0]);
+  for(const edge of [-1,1]){
+   solid('textile',[x+edge*.237,.817,z+.341*dir],[.008,.208,.012],color,[-.12*dir,0,0]);
+  }
+  solid('bronze',[x,.68,z+.35*dir],[.067,.29,.03],dark,[-.12*dir,0,0]);
+  solid('pot',[x,.23,z],[.07,.43,.07],metal);
+  solid('bronze',[x,.53,z+.24*dir],[.062,.51,.043],dark);
+  for(const s of [-1,1]){
+   solid('bronze',[x+s*.32,.56,z],[.029,.33,.032],dark);
+   solid('textile',[x+s*.32,.71,z],[.031,.026,.17],'#333639');
+  }
+  for(let i=0;i<5;i++){const a=i*Math.PI*.4;solid('bronze',[x+Math.sin(a)*.145,.084,z+Math.cos(a)*.145],[.04,.045,.31],dark,[0,a,0]);
+   solid('pot',[x+Math.sin(a)*.29,.049,z+Math.cos(a)*.29],[.098,.059,.098],dark,[0,a,Math.PI/2]);
+  }
+ };
+ const build=()=>{
+  for(const [finish,parts] of batches){
+   const geometry=finish==='pot'?new CylinderGeometry(.5,.44,1,16):
+    finish==='textile'?new RoundedBoxGeometry(2,2,2,1,.34):finish==='leaf'?leafBlade():new BoxGeometry();
+   const mesh=new InstancedMesh(geometry,finishes[finish],parts.length);
+   parts.forEach((p,i)=>{mesh.setMatrixAt(i,p.matrix);mesh.setColorAt(i,p.color)});
+   mesh.castShadow=finish!=='glow'&&finish!=='stone';mesh.receiveShadow=true;
+   mesh.computeBoundingBox();mesh.computeBoundingSphere();group.add(mesh);meshes.push(mesh);
+  }
+  return {group,batches:meshes,dispose(){
+   for(const m of group.children)if(m instanceof InstancedMesh){m.dispose();m.geometry.dispose()}
+   Object.values(finishes).forEach(m=>m.dispose());
+  }};
+ };
+ return {solid,seat,build};
+}
+
+export function deskChair(fabric:Texture){
+ const {seat,build}=furnishings(null,fabric);
+ seat(0,0,1,'#527e87','#385b6b',true);
+ return build();
+}
+
+export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean,fabric:Texture|null=null){
+ const {solid,seat,build}=furnishings(wood,fabric);
+ const warm=night?'#ffcb87':'#fff4dc';
  const plant=(x:number,z:number,h:number)=>{
+  const seed=(rooms.indexOf(room)+1)*1.79+(x<0?.42:2.87);
   solid('pot',[x,.28,z],[.56,.56,.56],'#aca18d');
   solid('pot',[x,.055,z],[.51,.105,.51],dark);
   solid('pot',[x,.56,z],[.568,.04,.568],'#dfd4c3');
   solid('pot',[x,.58,z],[.51,.025,.51],'#372b21');
   for(let i=0;i<(detail?28:16);i++){
-   const a=i*2.4,r=.124+Math.sin(i*3.17)*.097,reach=h*(.40+(i%9)*.046+.078*Math.sin(a*4));
+   const a=i*2.4+seed,r=.124+Math.sin(i*3.17+seed)*.097;
+   const reach=h*(.40+(i%9)*.046+.071*Math.sin(a*4))*(.95+.05*Math.cos(seed+i));
    const dx=Math.sin(a)*r,dz=Math.cos(a)*r;
    const stem=reach*.73;
    solid('stone',[x+dx*.5,.585+stem*.5,z+dz*.5],[.012,Math.hypot(r,stem),.012],'#405738',[Math.atan2(dz,stem),0,-Math.atan2(dx,Math.hypot(stem,dz))]);
-   solid('leaf',[x+dx,.585+stem,z+dz],[.092,reach*.59,.19],['#286e49','#57833e','#9ab458','#21553a'][i%4],
-    [.18+.84*(1-i%9/8),a,.22*Math.sin(i)]);
+   solid('leaf',[x+dx,.585+stem,z+dz],[.086+.021*Math.cos(seed+2*i),reach*.59,.19],
+    ['#397c54','#5d834c','#8da85f','#285e46'][i%4],[.18+.84*(1-i%9/8),a,.22*Math.sin(a)]);
   }
  };
  // Rear wall, glazed side lights, oak acoustic battens and recessed lighting.
@@ -108,20 +159,6 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
  solid('glow',[0,panelY,-6.40],[3.166,panelHeight,.04],night?'#ffbd71':'#f7deb2');
  solid('stone',[0,panelY,-6.37],[3.13,1.6,.105],'#111a20');
  plant(-2.62,-5.51,1.94);plant(2.57,-5.31,1.64);
- const seat=(x:number,z:number,dir:number,color:string)=>{
-  solid('textile',[x,.475,z],[.31,.078,.29],color);
-  solid('textile',[x,.814,z+.302*dir],[.292,.338,.036],room==='Executive'?'#81472e':'#384c4f',[-.12*dir,0,0]);
-  solid('textile',[x,.809,z+.247*dir],[.306,.348,.073],color,[-.12*dir,0,0]);
-  solid('pot',[x,.23,z],[.07,.43,.07],metal);
-  solid('bronze',[x,.53,z+.24*dir],[.062,.51,.043],dark);
-  for(const s of [-1,1]){
-   solid('bronze',[x+s*.32,.56,z],[.029,.33,.032],dark);
-   solid('textile',[x+s*.32,.71,z],[.031,.026,.17],'#333639');
-  }
-  for(let i=0;i<5;i++){const a=i*Math.PI*.4;solid('bronze',[x+Math.sin(a)*.145,.084,z+Math.cos(a)*.145],[.04,.045,.31],dark,[0,a,0]);
-   solid('pot',[x+Math.sin(a)*.29,.049,z+Math.cos(a)*.29],[.098,.059,.098],dark,[Math.PI/2,a,0]);
-  }
- };
  const desk=(x:number,z:number,w:number,d:number,height:number)=>{
   solid('oak',[x,height,z],[w,.063,d],'#fff7e9');
   solid('bronze',[x,height-.055,z],[w-.05,.041,d-.04],dark);
@@ -133,7 +170,7 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
  };
  const light=(z:number)=>{
   // Shorten these pendants without moving their ceiling anchors.
-  const raised=room==='Team'||room==='Operations';
+  const raised=room==='Team'||room==='Operations'||room==='Review';
   const height=raised?2.98:2.73;
   const suspension=raised?.38:.62;
   for(const x of [-.93,.93])solid('bronze',[x,3.36-suspension/2,z],[.009,suspension,.009],dark);
@@ -153,6 +190,12 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
   solid('stone',[x,y+.05,z-.29],[.48,.028,.16],'#2f373b');
   if(detail)for(let i=0;i<12;i++)solid('stone',[x+i*.037-.20,y+.068,z-.29],[.026,.01,.12],'#50585a');
  };
+ const consoleStand=(bay:keyof typeof consolePose,base:number)=>{
+  const {width,height,y,z,tilt}=consolePose[bay];
+  solid('bronze',[0,base,z-.065],[width+.06,.07,.51],dark);
+  solid('bronze',[0,y+.033*Math.sin(tilt),z-.033*Math.cos(tilt)],[width+.068,height+.062,.054],dark,[tilt,0,0]);
+  solid('glow',[0,base,z+.193],[2.11,.012,.009],night?'#7fe1d2':'#b7ede1');
+ };
  light(-3.97);
  if(room==='Team'){
   desk(0,-3.64,3.64,.89,.895);
@@ -162,15 +205,39 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
   for(const x of [-1.08,.89])solid('stone',[x,.93,-3.57],[.87,.012,.455],'#444642');
   for(const x of [-1.08,.89])monitor(x,-3.32,.93);
   seat(.89,-4.31,-1,'#384b51');
-  solid('pot',[.29,1.024,-3.65],[.13,.18,.13],'#d4b397');
-  solid('pot',[.29,1.115,-3.65],[.112,.008,.112],'#422e1d');
+  solid('pot',[.29,1.0165,-3.65],[.13,.18,.13],'#d4b397');
+  solid('pot',[.29,1.108,-3.65],[.112,.008,.112],'#422e1d');
   solid('stone',[1.53,.957,-3.55],[.27,.048,.32],'#364a46',[0,-.22,0]);
   solid('stone',[1.53,.986,-3.55],[.256,.014,.30],'#efe3cf',[0,-.22,0]);
- }else if(room==='Executive'||room==='Review'){
-  const executive=room==='Executive';
-  desk(0,-3.96,executive?2.46:3.46,1.18,.75);
-  for(const side of [-1,1])for(const x of executive?[-.57,.57]:[-1.17,0,1.17]){
-   seat(x,-3.96+.94*side,side,executive?'#915532':'#345a63');
+ }else if(room==='Review'){
+  // A clear near edge leaves room for a presenter, with chairs set back from the console.
+  solid('oak',[0,.746,-3.96],[3.82,.078,1.43],'#ecd6be');
+  solid('bronze',[0,.689,-3.96],[3.77,.037,1.38],'#836c56');
+  solid('glow',[0,.665,-3.96],[3.66,.012,1.26],night?'#dfad68':'#ffe2ac');
+  solid('bronze',[0,.622,-3.96],[3.56,.072,1.21],dark);
+  for(const s of [-1,1]){
+   solid('bronze',[s*1.37,.034,-3.96],[.49,.065,1.06],dark);
+   solid('oak',[s*1.37,.32,-3.96],[.35,.55,.89],'#ab856a');
+   for(let i=-4;i<=4;i++)solid('bronze',[s*1.37+.036*i,.32,-3.51],[.009,.51,.014],'#6d4c38');
+   seat(1.17*s,-5.11,-1,'#275565');
+   seat(1.76*s,-2.86,1,'#26515b');
+   solid('stone',[s*1.506,.797,-3.85],[.53,.021,.59],'#2a4646',[0,.14*s,0]);
+   solid('oak',[s*1.506,.832,-3.85],[.256,.044,.368],'#693722',[0,.14*s,0]);
+   solid('stone',[s*1.506,.859,-3.85],[.249,.012,.36],'#fff1d8',[0,.14*s,0]);
+   solid('bronze',[s*1.32,.817,-3.85],[.016,.015,.29],'#d1a675',[0,.14*s,0]);
+   solid('pot',[s*1.46,.8775,-4.34],[.134,.185,.134],'#d9ded8');
+   solid('pot',[s*1.46,.971,-4.34],[.112,.006,.112],'#3c2518');
+  }
+  seat(0,-5.11,-1,'#275565');
+  consoleStand('Review',.823);
+ }else if(room==='KPI'){
+  desk(0,-3.97,3.2,.88,1.01);
+  consoleStand('KPI',1.078);
+  for(const s of [-1,1])seat(1.43*s,-3.10,1,'#475775');
+ }else if(room==='Executive'){
+  desk(0,-3.96,2.46,1.18,.75);
+  for(const side of [-1,1])for(const x of [-.57,.57]){
+   seat(x,-3.96+.94*side,side,'#915532','#81472e');
    solid('stone',[x,.8,-3.96+.36*side],[.33,.028,.24],'#f2ebdb');
    solid('pot',[x+.27,.865,-3.96+.32*side],[.095,.16,.095],'#bcc7c4');
   }
@@ -182,7 +249,7 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
   else for(let i=-1;i<2;i++){
    solid('bronze',[i,1.086,-3.96],[.51,.055,.33],dark,[.22,0,0]);
    solid('glow',[i,1.119,-3.97],[.46,.008,.27],'#93cbc7',[.22,0,0]);
-   seat(i,-3.1,1,room==='KPI'?'#475775':'#886749');
+   seat(i,-3.1,1,'#886749');
   }
   if(control)for(let j=0;j<4;j++){
    solid('oak',[-1.87,.52+j*.53,-4.21],[1.48,.042,.47],'#efeeeb');
@@ -190,16 +257,5 @@ export function fitOut(room:Room,wood:Texture,night:boolean,detail:boolean){
    for(const side of [-1,1])solid('bronze',[-1.87+side*.72,.31+j*.53,-4.21],[.035,.62,.44],dark);
   }
  }
- for(const [finish,parts] of batches){
-  const geometry=finish==='pot'?new CylinderGeometry(.5,.44,1,16):
-   finish==='textile'?new RoundedBoxGeometry(2,2,2,1,.34):finish==='leaf'?leafBlade():new BoxGeometry();
-  const mesh=new InstancedMesh(geometry,finishes[finish],parts.length);
-  parts.forEach((p,i)=>{mesh.setMatrixAt(i,p.matrix);mesh.setColorAt(i,p.color)});
-  mesh.castShadow=finish!=='glow'&&finish!=='stone';mesh.receiveShadow=true;
-  mesh.computeBoundingBox();mesh.computeBoundingSphere();group.add(mesh);meshes.push(mesh);
- }
- return {group,batches:meshes,dispose(){
-  for(const m of group.children)if(m instanceof InstancedMesh){m.dispose();m.geometry.dispose()}
-  Object.values(finishes).forEach(m=>m.dispose());
- }};
+ return build();
 }

@@ -1,0 +1,247 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium,expect as baseExpect} from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import {PerspectiveCamera,Vector3} from 'three';
+import {consolePose,officeZoom,overviewEye} from '../src/components/workspace/office-layout.ts';
+import {postgresBrowserHarness} from './support/postgres-browser-harness.ts';
+
+const expect=baseExpect.configure({timeout:15000});
+test('meeting table and accessible list share scoped work and hand off to the same weekly report',{timeout:240000},async t=>{
+ const h=await postgresBrowserHarness({kpiPeriods:true,kpiHistory:true});
+ t.after(()=>h.close());
+ const browser=await chromium.launch({headless:true,executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE,
+  args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+ t.after(()=>browser.close());
+ const ctx=await browser.newContext({viewport:{width:1280,height:900},reducedMotion:'reduce',hasTouch:true});
+ await ctx.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ const escaped:string[]=[],errors:string[]=[];
+ let reads=0;
+ await ctx.route('**/*',route=>{
+  const request=route.request(),url=new URL(request.url());
+  if(!['blob:','data:'].includes(url.protocol)&&url.origin!==h.origin){escaped.push(url.origin);return route.abort()}
+  if(url.pathname==='/api/tasks')reads++;
+  return route.continue();
+ });
+ const page=await ctx.newPage();
+ page.on('pageerror',e=>errors.push(e.name));
+ await page.goto(h.origin+'/__test/session/alice');
+ await page.goto(h.origin+'/');
+ await page.getByRole('button',{name:'3D workspace',exact:true}).click();
+ const map=page.locator('.workmap'),room=map.locator('[data-room="Review"]');
+ const agenda=map.getByRole('region',{name:'Meeting agenda'}),canvas=map.locator('canvas');
+ const choice=(reason:string)=>agenda.locator('[data-agenda-filter="'+reason+'"]');
+ await expect(room).toBeVisible();
+ await room.focus();await expect(room).toBeFocused();await page.keyboard.press('Enter');
+ await expect(room).toHaveAttribute('aria-pressed','true');
+ await expect(agenda).toBeVisible();
+ await expect(canvas).toHaveCount(0);
+ await expect(agenda).not.toContainText('Blocked task');
+ await map.getByRole('combobox',{name:'Map team'}).selectOption('MASTER_ORDER_ALLOCATION');
+ await map.getByRole('combobox',{name:'Map project'}).selectOption('cross');
+ await agenda.getByRole('button',{name:'Include all open statuses'}).click();
+ await expect(choice('ALL')).toBeFocused();
+ await expect(agenda).toContainText('Blocked task');
+ await expect(agenda).toContainText('Review task');
+ await expect(agenda).not.toContainText(/HIDDEN|PRIVATE|archived-task|Sample task/);
+ await expect(choice('BLOCKED')).toContainText('1');
+ await expect(choice('IN_REVIEW')).toContainText('1');
+ const readsBefore=reads;
+ await choice('BLOCKED').focus();await expect(choice('BLOCKED')).toBeFocused();await page.keyboard.press('Space');
+ await expect(choice('BLOCKED')).toHaveAttribute('aria-pressed','true');
+ await expect(agenda.locator('[data-agenda-task]')).toHaveCount(1);
+ await expect(agenda).toContainText('Blocked task');
+ await expect(agenda).not.toContainText('Review task');
+ const blocked=agenda.locator('[data-agenda-task="blocked"]');
+ await blocked.press('Enter');
+ const detail=page.getByRole('dialog');
+ await expect(detail).toContainText('Blocked task');
+ await page.keyboard.press('Escape');
+ await expect(detail).not.toBeVisible();
+ await expect(blocked).toBeFocused();
+ await expect(choice('BLOCKED')).toHaveAttribute('aria-pressed','true');
+ const afterDrawer=reads;
+ await page.setViewportSize({width:320,height:760});
+ await expect(agenda).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+ const checks=await new AxeBuilder({page}).include('.meeting-agenda').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+ assert.deepEqual(checks.violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),[]);
+ await page.setViewportSize({width:1280,height:900});
+ await map.getByRole('button',{name:'3D',exact:true}).click();
+ await expect(canvas).toBeVisible();
+ await expect(canvas).toHaveAttribute('aria-label','Explore the office with the arrow keys');
+ await expect(choice('BLOCKED')).toHaveAttribute('aria-pressed','true');
+ // Project the actual panel centre into CSS pixels. Exercise canvas hit testing
+ // and pointer events rather than invoking a handler or a hidden HTML control.
+ async function pick(segment:0|1|2,touch=false,bay:'Review'|'KPI'='Review'){
+  await canvas.scrollIntoViewIfNeeded();
+  await canvas.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  const {width,height}=(await canvas.boundingBox())!;
+  const camera=new PerspectiveCamera(54,width/height,.12,48);
+  camera.zoom=officeZoom(width,height,false);camera.updateProjectionMatrix();
+  const target=new Vector3(0,1.47,-4.51);
+  camera.position.set(...overviewEye(bay,height/width,0));
+  camera.position.sub(target).clampLength(1.9,5.1).add(target);
+  camera.lookAt(target);camera.updateMatrixWorld();
+  const pose=consolePose[bay];
+  const point=new Vector3(pose.width*(segment-1)/3,pose.y,pose.z).project(camera);
+  const position={x:width*(1+point.x)/2,y:height*(1-point.y)/2};
+  if(touch)await canvas.tap({position});else await canvas.click({position});
+ }
+ await pick(2);
+ await expect(choice('IN_REVIEW')).toBeFocused();
+ await expect(choice('IN_REVIEW')).toHaveAttribute('aria-pressed','true');
+ await page.setViewportSize({width:390,height:844});
+ await pick(0,true);
+ await expect(choice('BLOCKED')).toHaveAttribute('aria-pressed','true');
+ await expect(choice('BLOCKED')).toBeFocused();
+ await map.getByRole('button',{name:'Walk',exact:true}).click();
+ const scene=(await canvas.boundingBox())!;
+ for(const selector of ['.office-plan','.office-pad']){
+  const controls=(await map.locator(selector).boundingBox())!;
+  assert.ok(controls.y>=scene.y+scene.height-1,selector+' obscures the touch console');
+  assert.ok(controls.x>=0&&controls.x+controls.width<=391,selector+' exceeds the viewport');
+ }
+ await map.getByRole('button',{name:'Orbit',exact:true}).click();
+ await page.setViewportSize({width:1280,height:900});
+ await map.getByRole('button',{name:'Open meeting agenda'}).click();
+ await expect(choice('ALL')).toBeFocused();
+ await choice('IN_REVIEW').click();
+ await expect(agenda.locator('[data-agenda-task]')).toHaveCount(1);
+ await expect(agenda).toContainText('Review task');
+ await agenda.getByRole('button',{name:'Back to room'}).click();
+ await expect(canvas).toBeFocused();
+ assert.ok(readsBefore>0);
+ assert.equal(reads,afterDrawer,'Selecting agenda items must use the current scoped page');
+ const kpis=map.locator('.office-panel'),band=(value:string)=>kpis.locator('[data-performance-filter="'+value+'"]');
+ const detailPath=h.origin+'/api/kpi-periods/period-closed';
+ let releaseDetail!:()=>void;
+ const pending=new Promise<void>(resolve=>{releaseDetail=resolve});
+ await page.route(detailPath,async route=>{
+  await pending;
+  await route.fulfill({status:503,json:{error:{code:'UNAVAILABLE',message:'Scenario unavailable'}}});
+ },{times:1});
+ try{
+  await map.locator('[data-room="KPI"]').click();
+  await expect(kpis).toContainText('Loading KPI');
+  await expect(kpis.locator('article')).toHaveCount(0);
+  await expect(band('ALL')).toHaveCount(0);
+ }finally{releaseDetail()}
+ await expect(kpis).toContainText('KPI unavailable');
+ await expect(kpis).not.toContainText('Visible KPI');
+ await page.route(detailPath,async route=>{
+  const response=await route.fetch(),body=await response.json();
+  await route.fulfill({response,json:{...body,publishedRevision:body.publishedRevision+1}});
+ },{times:1});
+ await kpis.getByRole('button',{name:'Retry KPI',exact:true}).click();
+ await expect(kpis).toContainText('Period changed');
+ await expect(kpis).not.toContainText('Visible KPI');
+ await kpis.getByRole('button',{name:/Refresh periods/}).click();
+ await expect(kpis).toContainText('Visible KPI');
+ await expect(kpis.locator('article')).toContainText('0.00%');
+ await expect(kpis.locator('article')).toContainText('2026-07');
+ await expect(kpis.locator('article')).toContainText('-100.00 percentage points');
+ await pick(1,false,'KPI');
+ await expect(band('MET')).toBeFocused();
+ await expect(band('MET')).toHaveAttribute('aria-pressed','true');
+ await expect(kpis.locator('article')).toHaveCount(0);
+ await page.setViewportSize({width:390,height:844});
+ await pick(0,true,'KPI');
+ await expect(band('BELOW')).toBeFocused();
+ await expect(kpis.locator('article')).toContainText('Visible KPI');
+ await expect(kpis).not.toContainText(/HIDDEN|PRIVATE/);
+ await pick(0,true,'KPI');
+ await expect(band('ALL')).toHaveAttribute('aria-pressed','true');
+ await band('BELOW').click();
+ await kpis.getByRole('combobox',{name:'Reporting period'}).selectOption('period-earlier');
+ await expect(band('ALL')).toHaveAttribute('aria-pressed','true');
+ await expect(band('MET')).toContainText('1');
+ await expect(kpis.locator('article')).toContainText('100.00%');
+ await expect(kpis.locator('article')).not.toContainText('percentage points');
+ await expect(kpis.locator('a[href^="/outcomes?kpi="]')).toHaveCount(0);
+ const kpiAxe=await new AxeBuilder({page}).include('.office-panel').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+ assert.deepEqual(kpiAxe.violations.map(v=>v.id),[]);
+ await kpis.getByRole('button',{name:'Back to room'}).click();
+ await expect(canvas).toBeFocused();
+ await page.setViewportSize({width:1280,height:900});
+ await room.click();
+ await map.getByRole('combobox',{name:'Map status'}).selectOption('BLOCKED');
+ await expect(choice('ALL')).toHaveAttribute('aria-pressed','true');
+ await expect(agenda).not.toContainText('Review task');
+ await expect(agenda).toContainText('Blocked task');
+ await map.getByRole('combobox',{name:'Map status'}).selectOption('');
+ await expect(choice('ALL')).toHaveAttribute('aria-pressed','true');
+ await expect(agenda).toContainText('Review task');
+ await map.getByRole('combobox',{name:'Map status'}).selectOption('BLOCKED');
+ await expect(agenda).not.toContainText('Review task');
+ const report=agenda.getByRole('link',{name:/Review project/});
+ const href=new URL((await report.getAttribute('href'))!,h.origin);
+ assert.equal(href.pathname,'/project-review');
+ assert.equal(href.searchParams.get('team'),'MASTER_ORDER_ALLOCATION');
+ assert.equal(href.searchParams.get('project'),'cross');
+ assert.match(href.searchParams.get('weekStart')!,/^\d{4}-\d\d-\d\d$/);
+ assert.equal(href.searchParams.has('status'),false);
+ await report.click();
+ await expect(page.locator('.project-review-summary')).toContainText('cross');
+ await expect(page.locator('.project-review-summary')).not.toContainText(/HIDDEN|PRIVATE/);
+ await page.goto(h.origin+'/');
+ await page.getByRole('button',{name:'3D workspace',exact:true}).click();
+ await room.click();
+ await agenda.getByRole('button',{name:'Include all open statuses'}).click();
+ await expect(agenda).toContainText('Blocked task');
+ const projects=map.getByRole('combobox',{name:'Map project'});
+ const refresh=page.getByRole('button',{name:'Refresh',exact:true});
+ const overviewRoute=h.origin+'/api/overview?*';
+ const emptyRead=page.waitForResponse(res=>{
+  const url=new URL(res.url());
+  return url.pathname==='/api/tasks'&&url.searchParams.get('project')==='empty'&&res.ok();
+ });
+ await projects.selectOption('empty');
+ await emptyRead;
+ await expect(agenda).toBeVisible();
+ await expect(projects).toHaveValue('empty');
+ await expect(map.locator('.workmap-tools')).toContainText('Showing 0 / 0');
+ // The selected project leaves the current catalog during refresh.
+ await page.route(overviewRoute,async route=>{
+  const response=await route.fetch();
+  const body=await response.json();
+  await route.fulfill({response,json:{...body,projects:body.projects.filter((p:{project:{id:string}})=>p.project.id!=='empty')}});
+ },{times:1});
+ const refreshed=page.waitForResponse(res=>new URL(res.url()).pathname==='/api/tasks'&&res.ok());
+ await refresh.click();
+ const nextQuery=new URL((await refreshed).url()).searchParams;
+ await expect(projects).toHaveValue('');
+ assert.equal(nextQuery.has('project'),false);
+ await expect(agenda).toContainText('Blocked task');
+ await expect(projects.locator('option[value="cross"]')).toHaveCount(1);
+ // A denied previous role must never leak its project labels while the next
+ // overview is pending, even if that new overview is unavailable.
+ let resume!:()=>void,arrived!:()=>void;
+ const suspended=new Promise<void>(r=>{resume=r}),seen=new Promise<void>(r=>{arrived=r});
+ await page.route(overviewRoute,async route=>{
+  arrived();await suspended;
+  await route.fulfill({status:503,json:{error:{code:'UNAVAILABLE',message:'Overview test unavailable'}}});
+ },{times:1});
+ await h.memberTeamActive('alice',false);
+ await refresh.click();
+ try{
+  await seen;
+  await expect(page.getByTestId('route-data-state')).toBeVisible();
+  await expect(map).toHaveCount(0);
+  await expect(page.locator('#main-content')).not.toContainText(/Blocked task|Review task|cross/);
+ }finally{resume()}
+ await expect(page.getByTestId('route-data-state')).toContainText('Overview test unavailable');
+ await expect(map).toHaveCount(0);
+ await page.getByTestId('route-data-state').getByRole('button',{name:'Retry'}).click();
+ await page.getByRole('button',{name:'3D workspace',exact:true}).click();
+ await room.click();
+ await expect(agenda).toBeVisible();
+ await expect(projects.locator('option[value="cross"]')).toHaveCount(0);
+ await expect(map).not.toContainText(/Blocked task|Review task|PRIVATE|HIDDEN/);
+ await expect(map.locator('[data-agenda-task]')).toHaveCount(0);
+ await expect(map.locator('.agenda-review')).toHaveCount(0);
+ assert.deepEqual(escaped,[]);assert.deepEqual(errors,[]);
+ assert.equal(h.metrics.browserMutations,0);
+ assert.equal(h.metrics.aggregateRequests,0);
+ h.assertEnvironmentIsolated();
+});

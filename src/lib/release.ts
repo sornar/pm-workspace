@@ -38,6 +38,20 @@ const current:ReleaseNote={
  version:manifest.version,
  date:null,
  th:[
+  'เลือกวาระจากโต๊ะประชุม 3D หรือรายการ 2D ดูงานติดปัญหา เกินกำหนด และรอตรวจในหน้าที่โหลด ยอดรวมไม่นับงานซ้ำ แล้วเปิด Weekly Project Review ตามโปรเจกต์ ทีม และสัปดาห์ที่เลือก',
+  'กรองผล KPI ที่ประกาศแล้วตามกลุ่มต่ำกว่าเป้า ถึงเป้า และไม่มีคะแนน ดูผลต่างเมื่อมีงวดที่เทียบกันได้ แล้วเปิดงานที่เชื่อมโยง',
+  'ย้ายมุมกล้องผ่านทางเดิน จัดปุ่มให้พ้นจอบนโต๊ะในแนวตั้ง และเพิ่มรายละเอียดแสง เงา กระจก และเฟอร์นิเจอร์',
+ ],
+ en:[
+  'Open the meeting agenda at the 3D table or in the 2D list. Find tasks that are blocked, overdue or awaiting review on the loaded page. The total counts each task once. Open Weekly Project Review for the selected project, team and week.',
+  'Filter published KPIs by results below target, at or above target, or without a score. Compare compatible periods and open linked work.',
+  'Travel between rooms through the gallery. Portrait controls leave the table visible. Lighting, shadows, glazing and furniture have more detail.',
+ ],
+};
+const meetingBrief:ReleaseNote={
+ version:'2.10.0',
+ date:'2026-12-26',
+ th:[
   'สร้างและคัดลอกสรุปประชุมจาก Weekly Project Review ได้ทั้งไทยและอังกฤษ เมื่อเปิดใช้ ARSA ระบบจะส่งเฉพาะจำนวนงานเพื่อแนะนำคำถามสำหรับประชุม หากใช้ ARSA ไม่ได้ ยังสรุปจากรายงานได้',
   'ปรับมุมมองสำนักงาน 3D ให้เห็นป้ายห้อง Team และ Operations ชัดขึ้น โดยคงตำแหน่งในโหมดเดินและทางเลือก 2D',
  ],
@@ -187,5 +201,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,officeWalk,issueCenter,officeFocus,officeGpu,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,meetingBrief,officeWalk,issueCenter,officeFocus,officeGpu,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };

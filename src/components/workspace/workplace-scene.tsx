@@ -1,13 +1,14 @@
 'use client';
 import {Component,useEffect,useMemo,useRef,useState,Suspense,type ReactNode} from 'react';
 import {Canvas,useFrame,useThree,useLoader} from '@react-three/fiber';
-import {Frustum,Matrix4,CubeTexture,Group,LoadingManager,TextureLoader,SRGBColorSpace,DoubleSide,type Texture} from 'three';
+import {Frustum,Matrix4,Group,LoadingManager,TextureLoader,DoubleSide,type Texture} from 'three';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type {WorkplaceWorker} from '@/domain/work-map';
 import {CameraRig,type Navigation} from './office-camera';
-import {locationOf,rooms,profiles,nextLevel,signHeight,type Room,type Level,type Quality} from './office-layout';
-import {fitOut} from './office-furniture';
-import {flooring,skyline,grain,signage,type Display} from './office-materials';
+import {consolePose,consoleSegment,locationOf,rooms,profiles,nextLevel,signHeight,type Room,type Level,type Quality} from './office-layout';
+import {deskChair,fitOut} from './office-furniture';
+import {consoleGlass,flooring,skyline,grain,roomReflections,signage,upholstery,type Display} from './office-materials';
+import type {Choice} from './desk-filters';
 import {humanWorkerPose} from './worker-rig';
 import {HUMAN_ASSETS,SkinnedWorkerRig} from './skinned-worker-rig';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
@@ -22,6 +23,7 @@ class OfficeHumanLoader extends GLTFLoader {
 interface Props extends Navigation {
  room:Room;worker?:WorkplaceWorker;onSelect:()=>void;playing:boolean;onFallback:()=>void;th:boolean;
  displays:Record<Room,Display>;onRoom:(room:Room)=>void;night:boolean;quality:Quality;
+ desk?:{room:keyof typeof consolePose;choices:Choice[];note?:string;onChoose:(index:number)=>void};
 }
 type V3=[number,number,number];
 const statusColor={IN_PROGRESS:'#3387c4',BLOCKED:'#d45858',IN_REVIEW:'#9268b8',NOT_STARTED:'#82939b',DONE:'#338769',CANCELLED:'#82939b'};
@@ -31,27 +33,18 @@ function Block({size,position=[0,0,0],color,rotation=[0,0,0],radius=.04}:{size:V
  return <mesh position={position} rotation={rotation} geometry={geometry} castShadow receiveShadow><meshStandardMaterial color={color} roughness={.7}/></mesh>;
 }
 
-function Chair({position,rotation=0,stool=false,motionRef}:{position:V3;rotation?:number;stool?:boolean;motionRef?:{current:Group|null}}){
- return <group ref={motionRef} position={position} rotation={[0,rotation,0]}>
-  <Block size={[.56,.10,.51]} position={[0,.49,0]} color="#527e87" radius={.09}/>
-  {stool?[-1,1].map(x=>[-1,1].map(z=><Block key={x+':'+z} size={[.045,.45,.045]} position={[x*.19,.225,z*.18]} color="#a38d70" rotation={[z*.10,0,-x*.10]}/>)):
-   <>
-    <Block size={[.53,.57,.11]} position={[0,.86,.25]} rotation={[-.1,0,0]} color="#385b6b" radius={.10}/>
-    <Block size={[.45,.38,.03]} position={[0,.89,.175]} color="#527e87" radius={.08}/>
-    {[-1,1].map(side=><group key={side}><Block size={[.035,.22,.035]} position={[side*.31,.59,.08]} color="#314c5d"/><Block size={[.08,.055,.34]} position={[side*.31,.72,.02]} color="#314c5d"/></group>)}
-    <mesh position={[0,.25,0]}><cylinderGeometry args={[.045,.06,.44,10]}/><meshStandardMaterial color="#617986" metalness={.6} roughness={.35}/></mesh>
-    {[0,1,2,3,4].map(i=><group key={i} rotation={[0,i*Math.PI*2/5,0]}><Block size={[.055,.045,.33]} position={[0,.09,.14]} color="#334c59"/><mesh position={[0,.065,.29]} rotation={[0,0,Math.PI/2]}><cylinderGeometry args={[.055,.055,.06,10]}/><meshStandardMaterial color="#273c48"/></mesh></group>)}
-   </>}
- </group>;
-}
-
 function Person({worker,seed,playing,aisleDirection,chair}:{worker:WorkplaceWorker;seed:number;playing:boolean;aisleDirection:1|-1;chair:{current:Group|null}}){
  const asset=HUMAN_ASSETS[seed%HUMAN_ASSETS.length];
  const [model,motion]=useLoader(OfficeHumanLoader,[asset.model,asset.walk]);
  const rig=useMemo(()=>new SkinnedWorkerRig(clone(model.scene),motion.animations[0]),[model,motion]);
  const root=useRef<Group>(null),label=useRef<Group>(null),time=useRef(0);
+ // In demand mode, camera moves do not need to rebuild a resting skeleton.
+ const posed=useRef<{rig:SkinnedWorkerRig;status:WorkplaceWorker['status']}|null>(null);
  useEffect(()=>()=>rig.dispose(),[rig]);
  useFrame((_,delta)=>{
+  const same=posed.current?.rig===rig&&posed.current.status===worker.status;
+  if(!playing&&same)return;
+  if(!same)posed.current={rig,status:worker.status};
   if(playing)time.current+=Math.min(delta,.05);
   const pose=humanWorkerPose(worker.status,time.current,seed,aisleDirection);
   if(root.current){root.current.position.set(pose.root[0],0,pose.root[2]);root.current.rotation.set(0,pose.yaw,0);root.current.updateMatrixWorld(true);}
@@ -68,16 +61,36 @@ function Person({worker,seed,playing,aisleDirection,chair}:{worker:WorkplaceWork
  </group>;
 }
 
-function Representative({worker,onSelect,playing}:Pick<Props,'worker'|'onSelect'|'playing'>){
+function Representative({worker,onSelect,playing,fabric}:Pick<Props,'worker'|'onSelect'|'playing'>&{fabric:Texture}){
+ const model=useMemo(()=>deskChair(fabric),[fabric]);
+ useEffect(()=>()=>model.dispose(),[model]);
  const chair=useRef<Group>(null);
  return <group position={[-.89,0,-3.81]} rotation={[0,Math.PI,0]} onClick={e=>{e.stopPropagation();if(e.delta<6)onSelect()}}>
-  <Chair position={[0,0,.76]} motionRef={chair}/>
+  <group ref={chair} position={[0,0,.76]}><primitive object={model.group} dispose={null}/></group>
   {worker&&<Suspense fallback={null}><Person worker={worker} seed={0} playing={playing} aisleDirection={1} chair={chair}/></Suspense>}
  </group>;
 }
-function Bay({room,wood,sky,floor,night,detail,shadows,display,onRoom}:{room:Room;shadows:boolean;wood:Texture;sky:Texture;floor:Texture;night:boolean;detail:boolean;display:Display;onRoom:Props['onRoom']}){
+function TableScreen({room,choices,note,onChoose}:NonNullable<Props['desk']>){
+ const {width,height,y,z,tilt}=consolePose[room];
+ const texture=useMemo(()=>consoleGlass(choices,note),[choices,note]);
+ useEffect(()=>()=>texture.dispose(),[texture]);
+ return <mesh position={[0,y,z]} rotation={[tilt,0,0]}
+  onPointerOver={e=>{e.stopPropagation();(e.nativeEvent.target as HTMLElement).style.cursor=note?'grab':'pointer'}}
+  onPointerOut={e=>{(e.nativeEvent.target as HTMLElement).style.cursor='grab'}}
+  onClick={e=>{
+   e.stopPropagation();
+   if(note)return;
+   const index=e.uv&&consoleSegment(e.uv.x);
+   // The first choice is the all-items reset, available by pressing the active segment.
+   if(index!=null&&e.delta<6)onChoose(choices[index+1].active?0:index+1);
+  }}>
+  <planeGeometry args={[width,height]}/><meshBasicMaterial map={texture} toneMapped={false}/>
+ </mesh>;
+}
+
+function Bay({room,wood,fabric,sky,floor,night,detail,shadows,display,onRoom,desk}:{room:Room;shadows:boolean;wood:Texture;fabric:Texture;sky:Texture;floor:Texture;night:boolean;detail:boolean;display:Display;onRoom:Props['onRoom'];desk?:Props['desk']}){
  const {x,side}=locationOf(room);
- const outfit=useMemo(()=>fitOut(room,wood,night,detail),[room,wood,night,detail]);
+ const outfit=useMemo(()=>fitOut(room,wood,night,detail,fabric),[room,wood,night,detail,fabric]);
  // Three's sphere test retains long, thin batches in the opposite row of rooms.
  // Test their local bounds only when the view changes. Off-camera casters
  // are still required for High and Ultra. Never hide an interactive surface.
@@ -102,6 +115,7 @@ function Bay({room,wood,sky,floor,night,detail,shadows,display,onRoom}:{room:Roo
  useEffect(()=>()=>sign.dispose(),[sign]);
  return <group position={[x,0,0]} rotation={[0,side===1?0:Math.PI,0]}>
   <primitive object={outfit.group} dispose={null}/>
+  {desk&&<TableScreen {...desk}/>}
   <mesh position={[0,0,-3.4]} rotation={[-Math.PI/2,0,0]} receiveShadow onClick={e=>{if(e.delta<6){e.stopPropagation();onRoom(room)}}}>
    <planeGeometry args={[6.805,6.81]}/><meshStandardMaterial map={floor} roughness={.62}/>
   </mesh>
@@ -116,7 +130,7 @@ function Bay({room,wood,sky,floor,night,detail,shadows,display,onRoom}:{room:Roo
   </mesh>
  </group>;
 }
-function FrameBudget({level,active,lower}:{level:Level;active:boolean;lower:(level:Level)=>void}){
+function FrameBudget({level,active,playing,travelling,lower}:{level:Level;active:boolean;playing:boolean;travelling:{current:boolean};lower:(level:Level)=>void}){
  const samples=useRef({skip:6,count:0,seconds:0});
  const firstFrame=useRef(true);
  useFrame(({gl,scene,camera},delta)=>{
@@ -127,7 +141,10 @@ function FrameBudget({level,active,lower}:{level:Level;active:boolean;lower:(lev
    if(level==='Low')gl.compile(scene,camera);
   }
   const m=samples.current;
-  if(!active||level==='Low'||delta>.35||delta<=0||m.skip-- > 0)return;
+  if(!active||level==='Low')return;
+  // Demand frames may be minutes apart. Only continuous work counts.
+  if((!playing&&!travelling.current)||delta>.35){m.skip=6;m.count=0;m.seconds=0;return}
+  if(delta<=0||m.skip-- > 0)return;
   m.seconds+=delta;
   if(++m.count===16){
    const next=nextLevel(level,1000*m.seconds/m.count);
@@ -148,21 +165,15 @@ function ContextGuard({lost,th}:{lost:()=>void;th:boolean}){
  },[gl,lost,th]);
  return null;
 }
-function Reflections({sky}:{sky:Texture}){
- const cube=useMemo(()=>{
-  // A cube map requires six square faces. Reuse a small reflection probe.
-  const face=document.createElement('canvas');face.width=face.height=256;
-  const image=sky.image,context=face.getContext('2d');
-  if(!(image instanceof HTMLCanvasElement)||!context)throw Error('Reflection canvas unavailable');
-  context.drawImage(image,0,0,256,256);
-  const texture=new CubeTexture(Array(6).fill(face));texture.colorSpace=SRGBColorSpace;texture.needsUpdate=true;
-  return texture;
- },[sky]);
+function Reflections({sky,night}:{sky:Texture;night:boolean}){
+ const cube=useMemo(()=>roomReflections(sky,night),[sky,night]);
  useEffect(()=>()=>cube.dispose(),[cube]);
  return <primitive attach="environment" object={cube} dispose={null}/>;
 }
-function Interior(props:Props&{level:Level}){
+function Interior(props:Props&{level:Level;travelling:{current:boolean}}){
  const {night,displays,onRoom,level}=props;
+ const fabric=useMemo(upholstery,[]);
+ useEffect(()=>()=>fabric.dispose(),[fabric]);
  const wood=useMemo(grain,[]),sky=useMemo(()=>skyline(night),[night]);
  const floors=useMemo(()=>flooring(night),[night]);
  useEffect(()=>()=>floors.forEach(floor=>floor.dispose()),[floors]);
@@ -176,11 +187,11 @@ function Interior(props:Props&{level:Level}){
    shadow-mapSize={[shadows||512,shadows||512]} shadow-camera-left={-12} shadow-camera-right={12} shadow-camera-top={10} shadow-camera-bottom={-10} shadow-bias={-.00045}/>
   <directionalLight position={[3,4,5]} color={night?'#86a5e3':'#e3f5ff'} intensity={night?.46:1.04}/>
   <pointLight position={[locationOf(props.room).x,2.6,-3.85*locationOf(props.room).side]} intensity={night?11:4.5} distance={7} color="#ffcd94"/>
-  {!!shadows&&<Reflections sky={sky}/>}
+  {!!shadows&&<Reflections sky={sky} night={night}/>}
   <CameraRig {...props}/>
-  {rooms.map((room,i)=><Bay key={room} room={room} floor={floors[i]} wood={wood} sky={sky} night={night} detail={level!=='Low'} shadows={!!shadows} display={displays[room]} onRoom={onRoom}/>)}
+  {rooms.map((room,i)=><Bay key={room} room={room} floor={floors[i]} wood={wood} fabric={fabric} sky={sky} night={night} detail={level!=='Low'} shadows={!!shadows} display={displays[room]} onRoom={onRoom} desk={room===props.desk?.room?props.desk:undefined}/>)}
   {[-1,1].map(s=><mesh key={s} rotation={[0,-s*Math.PI/2,0]} position={[s*10.24,1.7,0]}><planeGeometry args={[13.8,3.54]}/><meshBasicMaterial map={sky} toneMapped={false}/></mesh>)}
-  <Representative {...props}/>
+  <Representative {...props} fabric={fabric}/>
  </>;
 }
 class SceneBoundary extends Component<{children:ReactNode;fallback:ReactNode},{failed:boolean}>{
@@ -188,6 +199,7 @@ class SceneBoundary extends Component<{children:ReactNode;fallback:ReactNode},{f
 }
 
 function AdaptiveOffice(props:Props){
+ const travelling=useRef(false);
  const [visible,setVisible]=useState(true),[inView,setInView]=useState(true);
  const [lost,setLost]=useState(false),node=useRef<HTMLDivElement>(null);
  const [auto,setAuto]=useState<Level>(()=>window.innerWidth<768||navigator.hardwareConcurrency<4?'Low':'Medium');
@@ -209,8 +221,8 @@ function AdaptiveOffice(props:Props){
     dpr={Math.min(Math.max(1,window.devicePixelRatio||1)*(level==='Ultra'?1.5:1),limit)} shadows={profile.shadow?'percentage':false}
     camera={{fov:54,near:.12,far:48}} gl={{antialias:props.quality!=='Auto'&&!!profile.samples,alpha:false,powerPreference:'default'}}>
     <ContextGuard th={props.th} lost={()=>setLost(true)}/>
-    <FrameBudget level={level} active={playing&&props.quality==='Auto'} lower={setAuto}/>
-    <Interior {...props} level={level} playing={playing}/>
+    <Interior {...props} level={level} playing={playing} travelling={travelling}/>
+    <FrameBudget level={level} active={active&&props.quality==='Auto'} playing={playing} travelling={travelling} lower={setAuto}/>
    </Canvas>}</SceneBoundary>
   {!lost&&<span className="office-quality" aria-hidden="true">{level.toUpperCase()}</span>}
  </div>;

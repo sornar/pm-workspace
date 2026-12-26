@@ -5,12 +5,32 @@ import lock from '../package-lock.json' with {type:'json'};
 import {releaseMetadata} from '../src/lib/release.ts';
 
 test('release metadata uses package semantic version and local build fallback',()=>{
- assert.equal(manifest.version,'2.10.0');
+ assert.equal(manifest.version,'2.11.0');
  assert.equal(lock.version,manifest.version);
  assert.equal(lock.packages[''].version,manifest.version);
  assert.equal(releaseMetadata.version,manifest.version);
  assert.equal(releaseMetadata.summary,'Multi-team Platform');
  assert.ok(releaseMetadata.commit);
+});
+
+function noteFor(version:string){
+ const note=releaseMetadata.releases.find(row=>row.version===version);
+ assert.ok(note,'Missing release '+version);
+ return note;
+}
+
+test('the two interactive desks lead the bilingual release history without claiming live delivery',()=>{
+ const [current]=releaseMetadata.releases;
+ assert.equal(current.version,manifest.version);
+ assert.equal(current.date,null);
+ assert.equal(releaseMetadata.releasedAt,null);
+ assert.equal(current.en.length,current.th.length);
+ for(const copy of [current.en,current.th])assert.match(copy.join(' '),/3D.*2D.*Weekly Project Review.*KPI/);
+ assert.match(current.th.join(' '),/วาระ.*ไม่.*ซ้ำ.*ประกาศ/);
+ assert.match(current.en.join(' '),/agenda.*once.*published/i);
+ assert.deepEqual(releaseMetadata.releases.slice(0,10).map(n=>n.version),[
+  '2.11.0','2.10.0','2.9.1','2.9.0','2.8.2','2.8.1','2.8.0','2.7.2','2.7.1','2.7.0',
+ ]);
 });
 
 test('2.0 release note describes the approved user-visible capabilities',()=>{
@@ -23,7 +43,7 @@ test('2.0 release note describes the approved user-visible capabilities',()=>{
 });
 
 test('the daylight release describes both layouts and preserves the dated startup release',()=>{
- const [,,,,,daylight,startup]=releaseMetadata.releases;
+ const daylight=noteFor('2.8.0'),startup=noteFor('2.7.2');
  assert.equal(daylight.date,'2026-12-15');
  assert.equal(daylight.version,'2.8.0');
  assert.equal(daylight.th.length,daylight.en.length);
@@ -37,7 +57,7 @@ test('the daylight release describes both layouts and preserves the dated startu
 });
 
 test('the filter patch describes keyboard access and retains the six-room release',()=>{
- const [,,,,,,startup,patch,office]=releaseMetadata.releases;
+ const startup=noteFor('2.7.2'),patch=noteFor('2.7.1'),office=noteFor('2.7.0');
  assert.equal(startup.version,'2.7.2');
  assert.match(startup.th.join(' '),/ลายพื้น/);
  assert.match(startup.en.join(' '),/floor patterns/);
@@ -50,11 +70,9 @@ test('the filter patch describes keyboard access and retains the six-room releas
  for(const copy of [office.th,office.en])assert.match(copy.join(' '),/3D.*2D/);
 });
 
-test('the meeting brief and improved office signs are described without claiming deployment',()=>{
- const note=releaseMetadata.releases[0];
- assert.equal(note.version,manifest.version);
- assert.equal(note.date,null);
- assert.equal(releaseMetadata.releasedAt,null);
+test('the verified meeting brief and office sign release keeps its delivery date',()=>{
+ const note=noteFor('2.10.0');
+ assert.equal(note.date,'2026-12-26');
  assert.equal(note.en.length,note.th.length);
  for(const copy of [note.th,note.en]){
   assert.match(copy.join(' '),/Weekly Project Review.*ARSA.*3D.*Team.*Operations/);
@@ -62,7 +80,7 @@ test('the meeting brief and improved office signs are described without claiming
 });
 
 test('the verified walking patch keeps its date and camera continuity notes',()=>{
- const note=releaseMetadata.releases[1];
+ const note=noteFor('2.9.1');
  assert.equal(note.version,'2.9.1');
  assert.equal(note.date,'2026-12-20');
  assert.match(note.th.join(' '),/เดิน.*3D.*ขนาด.*อยู่ที่เดิม/);
@@ -70,7 +88,7 @@ test('the verified walking patch keeps its date and camera continuity notes',()=
 });
 
 test('2.9.0 retains the verified date and the Issue Log and Change Log notes',()=>{
- const note=releaseMetadata.releases[2];
+ const note=noteFor('2.9.0');
  assert.equal(note.version,'2.9.0');
  assert.equal(note.date,'2026-12-19');
  for(const copy of [note.th,note.en])assert.match(copy.join(' '),/Issue Log.*Change Log/);
@@ -78,7 +96,7 @@ test('2.9.0 retains the verified date and the Issue Log and Change Log notes',()
 });
 
 test('the focus patch describes the keyboard round trip in both languages',()=>{
- const note=releaseMetadata.releases[3];
+ const note=noteFor('2.8.2');
  assert.equal(note.version,'2.8.2');
  assert.equal(note.date,'2026-12-17');
  assert.equal(releaseMetadata.releases.filter(row=>row.version===note.version).length,1);
@@ -87,7 +105,7 @@ test('the focus patch describes the keyboard round trip in both languages',()=>{
 });
 
 test('the Low quality release keeps its original date and both access modes',()=>{
- const note=releaseMetadata.releases[4];
+ const note=noteFor('2.8.1');
  assert.equal(note.version,'2.8.1');
  assert.equal(note.date,'2026-12-16');
  assert.equal(releaseMetadata.releases.filter(row=>row.version===note.version).length,1);

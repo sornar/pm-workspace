@@ -68,6 +68,7 @@ export function WorkspaceApp(){
  const [themePreference,setThemePreference]=useState<ThemePreference>('system');
  const pending=useRef<Envelope|null>(null),flight=useRef(false),generation=useRef(0),controller=useRef<AbortController|null>(null),editorRef=useRef<string|null>(null);
  const journalOwner=useRef<string|null>(null);
+ const readScope=useRef<string|null>(null);
  useEffect(()=>{editorRef.current=editor;},[editor]);
  useEffect(()=>{const preferred=localStorage.getItem('pm-theme');if(preferred==='dark'||preferred==='light')setThemePreference(preferred);},[]);
  useEffect(()=>{const media=window.matchMedia('(prefers-color-scheme: dark)');const apply=()=>{const d=themePreference==='dark'||(themePreference==='system'&&media.matches);setDark(d);document.documentElement.classList.toggle('dark',d);};apply();media.addEventListener('change',apply);return()=>media.removeEventListener('change',apply);},[themePreference]);
@@ -75,6 +76,15 @@ export function WorkspaceApp(){
  const refresh=useCallback(async(fromReview=false)=>{const overviewWeek=bangkokWeekStart(new Date());
   const id=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;setRefreshing(true);
   try{const shell=await getBootstrap(abort.signal);if(id!==generation.current)return;const key=recoveryKey(shell.session.workspaceId??shell.session.mode,shell.session.actor.id);journalOwner.current=key;let recovered:Envelope|null=null,blocked=false;
+   // A new bootstrap may narrow access while its overview or detail read is
+   // still pending. Never pair the new identity with the previous read models.
+   const scope=JSON.stringify([key,shell.session.mode,shell.actorScope,shell.teams.map(t=>t.id),shell.workstreams.map(w=>[w.id,w.teamId])]);
+   if(readScope.current!==null&&readScope.current!==scope){
+    setOverview(null);setScopedTaskDetail(null);setData(null);setReviewTableRead(null);
+    setSelected(null);setEditor(null);setSearchOpen(false);setIssueCount(0);
+    taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);
+   }
+   readScope.current=scope;
    try{recovered=await loadPending(localStorage,key,shell.session.csrf);}catch{blocked=true;}
    if(id!==generation.current)return;setQuarantined(blocked);pending.current=recovered;setUncertain(!!recovered);setBootstrap(shell);setSession(shell.session);
    if(aggregateRequired){const result=await getWorkspace(abort.signal);if(id!==generation.current)return;setData(result.data);
@@ -88,7 +98,16 @@ export function WorkspaceApp(){
    if(directTaskRequired){try{const detail=await getTaskDetail(directTaskId,abort.signal);if(id!==generation.current)return;setScopedTaskDetail(detail);setSelected(detail.task.id);}catch(detailError){if(abort.signal.aborted)return;if(detailError instanceof ApiError&&detailError.status===404){setScopedTaskDetail(null);setSelected(null);}else throw detailError;}}else setScopedTaskDetail(null);
    if(fromReview!==true)setReviewTableRead(null);
    setLastSync(new Date().toISOString());syncedAt.current=Date.now();setError('');}
-  catch(e){if(abort.signal.aborted)return;setReviewTableRead(null);if(e instanceof ApiError&&(e.status===401||e.status===403)){journalOwner.current=null;taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);clearKpiSessions();setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setError(e.status===403?e.message:'');}else setError(e instanceof Error?e.message:tr("โหลดข้อมูลไม่สำเร็จ"));}
+  catch(e){
+   if(abort.signal.aborted||id!==generation.current)return;
+   setReviewTableRead(null);
+   if(overviewRequired)setOverview(null);
+   if(directTaskRequired)setScopedTaskDetail(null);
+   if(e instanceof ApiError&&(e.status===401||e.status===403)){
+    journalOwner.current=null;taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);
+    clearKpiSessions();setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setError(e.status===403?e.message:'');
+   }else setError(e instanceof Error?e.message:tr("โหลดข้อมูลไม่สำเร็จ"));
+  }
   finally{if(id===generation.current){setBooting(false);setRefreshing(false);}}
  },[aggregateRequired,narrowTaskTable,overviewRequired,directTaskRequired,directTaskId,tr]);
  const routeReadState=useRef<{path:string;mode:string;language:string}|null>(null);

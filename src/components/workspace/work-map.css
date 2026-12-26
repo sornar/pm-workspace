@@ -52,14 +52,23 @@
 .office-zones [aria-pressed=true],.office-tools [aria-pressed=true]{background:#105858;border-color:#105858;color:white}
 .office-tools{padding:.65rem 1rem}
 .office-tools label{display:flex;align-items:center;gap:.5rem;margin-inline-start:auto;font-size:.81rem}
-.office-quality,.office-plan,.office-pad{position:absolute;z-index:2;bottom:1rem;background:#10242def;color:#fff;padding:.45rem;border-radius:.75rem;box-shadow:0 3px 12px #0002}
-.office-quality{top:1rem;bottom:auto;left:1rem;padding:.36rem .64rem;font-size:.675rem;letter-spacing:.11em;pointer-events:none}
-.office-plan{left:1rem;display:grid;grid-template-columns:repeat(3,1fr);gap:10px 3px}
-.office-plan button,.office-pad button{background:#28404a;color:white;border-color:#52626b;width:42px;min-height:40px;border-radius:.33rem}
+.office-quality{position:absolute;z-index:2;background:#10242def;color:#fff;border-radius:.75rem;box-shadow:0 3px 12px #0002;top:1rem;left:1rem;padding:.36rem .64rem;font-size:.675rem;letter-spacing:.11em;pointer-events:none}
+.office-navigation{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;background:#10242d;gap:.6rem 1rem;padding:.7rem 1rem;container-type:inline-size}
+.office-plan,.office-pad{display:grid;grid-template-columns:repeat(6,1fr);gap:4px}
+.office-plan button,.office-pad button{background:#243e49;color:white;border-color:#546973;width:44px;min-height:44px;border-radius:.5rem}
 .office-plan [aria-pressed=true]{background:#94eed6;color:#063932}
-.office-pad{right:1rem}
+.office-pad{grid-template-columns:repeat(4,1fr)}
 .office-pad button{font-size:1.2rem}
-.office-hint{font-size:.82rem;padding:.7rem 1rem;color:var(--muted)}
+.office-hint{font-size:.82rem;line-height:1.55;flex:1 1 15rem;color:#d2e3e9}
+@container (max-width:510px){
+ .office-navigation:has(.office-pad) .office-plan{grid-template-columns:repeat(3,1fr)}
+ .office-pad{grid-template-columns:repeat(2,1fr)}
+ .office-hint{flex-basis:100%}
+}
+@container (max-width:285px){
+ .office-plan{grid-template-columns:repeat(3,1fr)}
+ .office-plan button,.office-pad button{width:40px;min-height:40px}
+}
 .office-summary{margin-bottom:.8rem}
 .office-summary>small{letter-spacing:.08em;font-weight:600;color:var(--muted)}
 .office-summary h3{margin:.32rem 0 .85rem}
@@ -89,9 +98,7 @@
  .office-zones button{justify-content:flex-start;min-height:44px;font-size:.79rem;padding:.5rem}
  .office-tools{padding:.65rem}.office-tools label{margin-inline-start:0}
  .workmap .workplace-stage{height:420px}
- .office-plan{bottom:.5rem;left:.5rem;padding:.32rem;gap:7px 2px}
- .office-pad{bottom:.5rem;right:.5rem;display:grid;grid-template-columns:repeat(2,1fr);gap:3px;padding:.31rem}
- .office-pad button,.office-plan button{width:40px;min-height:40px}
+ .office-navigation{padding:.65rem;gap:.65rem}
  .workmap .workplace-inspector{padding:1rem}
 }
 
@@ -105,3 +112,52 @@
 @media(max-width:680px){.workmap .office-expanded .workplace-stage{height:clamp(420px,calc(100dvh - 270px),780px)}}
 .office-priority{border-inline-start:3px solid #318780;padding-inline-start:.7rem;margin-bottom:.4rem}
 .office-priority small{margin-bottom:0;font-weight:650}
+
+.agenda-launch,.meeting-agenda button,.meeting-agenda a{cursor:pointer;font:inherit;line-height:1.4}
+.workplace-stage .agenda-launch{
+ position:absolute;z-index:2;inset:12px 12px auto auto;display:flex;align-items:center;gap:7px;
+ min-height:44px;max-width:calc(100% - 106px);border:1px solid #a8eada77;border-radius:23px;
+ background:#083934f5;color:#fff;box-shadow:0 3px 12px #071c2440;padding:.4rem .6rem .4rem .9rem;
+ font-size:.8rem;font-weight:600;text-align:start;
+}
+.agenda-launch b{min-width:24px;border-radius:12px;background:#b0f3df;color:#033a32;padding:2px 5px;text-align:center}
+.agenda-launch:hover{background:#0d5850}
+.workplace-stage .agenda-launch:focus-visible{outline-color:#fff;box-shadow:0 0 0 7px #143837}
+.meeting-agenda{font-size:.88rem;color:var(--text);overflow-wrap:anywhere;padding-bottom:1rem;border-bottom:1px solid var(--line);margin-bottom:1.25rem}
+.meeting-agenda header,.agenda-filters button,.agenda-review,.agenda-back,.agenda-project button>span{display:flex;align-items:center;gap:.5rem}
+.meeting-agenda header svg,.agenda-review svg,.agenda-launch svg,.agenda-back svg{flex:none}
+.meeting-agenda header{margin-bottom:.35rem}
+.meeting-agenda header h3{margin:0;font-size:1.14rem}
+.agenda-scope{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;column-gap:.6rem;color:var(--muted)}
+.meeting-agenda .text-link,.workmap .agenda-back{min-height:44px;padding:.3rem 0;background:none;border:0;color:var(--text);text-decoration:underline;text-underline-offset:3px}
+.meeting-agenda .agenda-partial{padding:.7rem;border-inline-start:3px solid #cf8739;background:var(--surface-soft)}
+.agenda-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:.5rem 0 .8rem}
+.agenda-filters button{
+ justify-content:space-between;min-width:0;min-height:44px;text-align:start;border-radius:.5rem;
+ padding:.45rem .6rem;gap:.24rem;color:var(--text);background:var(--surface-soft);border:1px solid var(--line);font-size:.8rem;
+}
+.agenda-filters b{font-variant-numeric:tabular-nums;font-size:.96rem}
+.agenda-filters button[aria-pressed=true]{background:#105858;color:white;border-color:#105858}
+.workmap .agenda-count{font-weight:650;margin-bottom:.3rem}
+.workmap .agenda-note,.meeting-agenda .agenda-empty{font-size:.8rem;color:var(--muted);line-height:1.55}
+.office-panel small,.office-panel article{overflow-wrap:anywhere}
+.meeting-agenda .agenda-project{border-top:1px solid var(--line)}
+.meeting-agenda .agenda-project h4{font-size:.96rem;margin:.9rem 0 0}
+.meeting-agenda .agenda-review{justify-content:space-between;min-height:40px;color:var(--text);font-weight:600;text-underline-offset:3px;font-size:.81rem}
+.agenda-project ul{list-style:none;padding:0;margin:.15rem 0 .75rem}
+.agenda-project li+li{margin-top:4px}
+.agenda-project li button{display:block;width:100%;border:1px solid transparent;background:var(--surface-soft);color:inherit;border-radius:.45rem;padding:.55rem;text-align:start;min-height:44px}
+.agenda-project li strong{font-weight:600}
+.agenda-project li button>span{flex-wrap:wrap;gap:.3rem;font-size:.75rem;margin-top:.38rem}
+.agenda-project time{margin-inline-start:auto;color:var(--muted)}
+.agenda-project [data-topic]{border-radius:.3rem;font-weight:550;padding:2px 6px}
+.agenda-project [data-topic=BLOCKED]{color:#8b3126;background:#ffe4db}
+.agenda-project [data-topic=OVERDUE]{color:#80460e;background:#fff0cc}
+.agenda-project [data-topic=IN_REVIEW]{color:#35458b;background:#e0e6ff}
+.agenda-project button:hover,.agenda-filters button:hover{border-color:var(--accent)}
+.meeting-agenda .agenda-review:hover,.workmap .agenda-back:hover{color:var(--accent)}
+@media(max-width:420px){
+ .workplace-stage .agenda-launch{font-size:.75rem;inset:8px 8px auto auto;gap:4px;padding:.3rem .55rem}
+ .agenda-filters button{padding:.35rem .5rem}
+}
+@media(forced-colors:active){.agenda-filters [aria-pressed=true]{outline:2px solid Highlight;outline-offset:-4px}}

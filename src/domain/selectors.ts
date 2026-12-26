@@ -5,7 +5,17 @@ export function bangkokDate(date = new Date()): string {
  return `${get('year')}-${get('month')}-${get('day')}`;
 }
 export function addDays(date: string, count: number): string {const d=new Date(`${date}T00:00:00Z`);d.setUTCDate(d.getUTCDate()+count);return d.toISOString().slice(0,10);}
-export function isOpen(task: Task): boolean {return task.status!=='DONE'&&task.status!=='CANCELLED';}
+export function isOpen(task: Pick<Task,'status'>): boolean {return task.status!=='DONE'&&task.status!=='CANCELLED';}
+export type ReviewReason='BLOCKED'|'OVERDUE'|'IN_REVIEW';
+/** Reasons available on both the workspace projection and the full weekly report. */
+export function reviewTaskReasons(task:Pick<Task,'status'|'dueDate'>,today:string):ReviewReason[]{
+ const reasons:ReviewReason[]=[];
+ if(!isOpen(task))return reasons;
+ if(task.status==='BLOCKED')reasons.push('BLOCKED');
+ if(task.dueDate&&task.dueDate<today)reasons.push('OVERDUE');
+ if(task.status==='IN_REVIEW')reasons.push('IN_REVIEW');
+ return reasons;
+}
 export function isOpenWithoutDueDate(task: Task): boolean {return isOpen(task)&&!task.dueDate;}
 export function isOverdue(task: Task, now = new Date()): boolean {return isOpen(task)&&!!task.dueDate&&task.dueDate<bangkokDate(now);}
 export function isUpcoming(task: Task, now = new Date()): boolean {const today=bangkokDate(now);return isOpen(task)&&!!task.dueDate&&task.dueDate>=today&&task.dueDate<=addDays(today,7);}
