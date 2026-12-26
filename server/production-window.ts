@@ -28,6 +28,7 @@ export type WindowRecord = {
   observedAt?: string;
   retryOf?: string;
   resumedFrom?: StageResumeWindow;
+  routedReopen?: {lease:Permit['lease']; windowSha256:string; permitSha256:string};
   cleanup?: StageResumeCleanupWindow;
 };
 
@@ -44,7 +45,8 @@ export function readWindow(directory: string): WindowRecord | undefined {
 }
 
 export function matchesWindow(record: WindowRecord, plan: WindowScope) {
-  const lease = record.cleanup?.lease ?? record.resumedFrom?.lease;
+  if(record.routedReopen && (!record.resumedFrom || record.cleanup || record.action!=='restore' || record.status==='OPEN')) return false;
+  const lease = record.routedReopen?.lease ?? record.cleanup?.lease ?? record.resumedFrom?.lease;
   return record.releaseId === plan.releaseId && record.project === plan.provider.project &&
     record.recoverySha256 === plan.releaseCenter?.recovery?.sha256 &&
     record.leaseReference === plan.lease.reference && record.pair.primary === plan.pair.primary &&

@@ -14,6 +14,8 @@ import {childAction, pipelineSteps, requireResumeInput, requireResumeOpen, requi
 import {nativeRosterDigest} from '../server/production-unapplied.ts';
 import {nativeLanes, readNativePermit, type NativePermit} from '../server/production-native.ts';
 import {prepareEditorHandoff, verifyEditorReadback} from '../server/production-native-editor.ts';
+import {checkRoutedHistory, checkRoutedOpening, checkRoutedSnapshot, preserveRoutedHistory, requireRoutedFollowup, type ReopenPolicy} from '../server/production-routed-reopen.ts';
+import {captureNativeEditorPacket} from '../scripts/operate-production-native.ts';
 
 const provider: Provider = {project:'prj_fixture', projectName:'fixture', team:'test', teamId:'team_fixture', domain:'fixture.vercel.app',
   region:'sin1', databaseProject:'abcdefghijklmnopqrst', databasePooler:'aws-1-synthetic.pooler.supabase.com', scopeSha256:'a'.repeat(64)};
@@ -154,6 +156,234 @@ function unappliedFixture(t: TestContext) {
   return {...f,prior,current,operator,observer,close,abort,archived,priorName,observation,readback,packet,intent,resultName,
     proof,policy,witness,plan,now,authorize,sources};
 }
+
+function routedFixture(t:TestContext,reuseApproval=false) {
+  const f=fixture(t);
+  const {write,read,timestamp,directory,freshWitness}=f;
+  const old=signer('old',['resume-stage-window','native-close-primary','native-reopen-primary','promote']);
+  const reader=signer('reader',['native-sql-editor-observe']);
+  const next=signer('new',['native-reopen-primary','recover-routed-primary','promote','assignment-window']);
+  const fresh=signer('fresh',['native-sql-editor-observe']);
+  const prior=[old.authority,reader.authority],authorities=[next.authority,fresh.authority];
+  const approvalReference='sha256:'+sha256('separate business approval');
+  const resume={...f.plan,releaseCenter,...(reuseApproval&&{approvalReference})};
+  const signedResume=old.seal(resume);
+  const resumePermitSha256=sha256(signedResume.payload);
+  const history={...f.sources().history,permitSha256:resumePermitSha256};
+  const active:WindowRecord={releaseId,project:provider.project,pair,leaseReference:f.lease.reference,initial:predecessor,target:predecessor,
+    action:'resume',status:'OPEN',requestedAt:timestamp(-0.5),observedAt:timestamp(0),resumedFrom:history};
+  const window=write('production-assignment-window.json',active);
+  const checkpoints=stageResumeCheckpointPrefix(resume);
+  const point=(step:string,status:string,extra={})=>write(checkpoints+'-'+step+'.json',
+    {round:releaseId,project:provider.project,step,status,resumePermitSha256,...extra});
+  point('resume-window','OPEN');
+  const roster=(slot:typeof slots[number]|'predecessor')=>({
+    ...(slot==='predecessor'?predecessor:staged[slot]),
+    writers:freshWitness.writers.filter(row=>row.slot===(slot==='predecessor'?'primary':slot)).map(({store,oid},i)=>{
+      const login=slot+'_'+store;
+      return {store,oid:slot==='predecessor'?String(2001+i):oid,login,identitySha256:sha256(JSON.stringify([store,'postgres',login]))};
+    }),
+  });
+  const close={schema:'smartkpi.production-native-permit.v1',operation:'native-close-primary',releaseId,provider,pair,releaseCenter,
+    lease:f.lease,verification:f.plan.verification,operatorLogin:'postgres',baseEpoch:1,fenceEpoch:1,writerValidThrough:timestamp(90),
+    predecessor:roster('predecessor'),staged:{primary:roster('primary'),fallback:roster('fallback')}} as const;
+  const reopen={...close,operation:'native-reopen-primary'} as const;
+  const cutoff={epoch:1,highWater:32,closedAt:timestamp(1.2)};
+  const wall=(plan:NativePermit,key:string,created:number,observed:number,suffix='')=>{
+    const signed=old.seal(plan),auth=readNativePermit(signed,provider,prior,f.now);
+    const {handoff,sql,readbackSql}=prepareEditorHandoff(auth,old.authority.keyId,sha256(key),Date.parse(timestamp(created)));
+    const stem=releaseId+'-'+plan.operation;
+    const packet=stem+'-'+handoff.challenge.slice(0,24);
+    writeFileSync(join(directory,packet+'.sql'),sql);
+    writeFileSync(join(directory,packet+'-readback.sql'),readbackSql);
+    write(stem+'-intent.json'+suffix,handoff);
+    const cohorts=Object.entries({predecessor:plan.predecessor,...plan.staged}).map(([name,group])=>{
+      const activatedEpoch=name==='predecessor'?1:null;
+      return {name,registered:3,exact:3,epochs:[activatedEpoch],
+        writers:group.writers.map(({store,oid,identitySha256})=>({slot:name,store,oid,identitySha256,deployment:group.deployment,
+          activatedEpoch,eligible:true,passwordExpiresAt:timestamp(120)}))};
+    });
+    const readback={schema:'smartkpi.native-sql-editor-readback.v1',releaseId,operation:plan.operation,project:provider.project,
+      databaseProject:provider.databaseProject,challenge:handoff.challenge,permitSha256:auth.permitSha256,observedAt:timestamp(observed),
+      database:'postgres',sessionUser:'postgres',effectiveUser:'pm_cutover_owner',phase:'closed',epoch:1,activeDeployment:null,
+      stateScopeSha256:null,cutoff,unresolvedAdmissions:0,unresolvedDispatches:0,lanes:nativeLanes.map(lane=>({lane,held:false})),cohorts};
+    const observation={schema:'smartkpi.native-sql-editor-observation.v1',operation:'native-sql-editor-observe',source:'supabase-sql-editor',
+      observedDatabaseProject:provider.databaseProject,readbackSqlSha256:handoff.readbackSqlSha256,sqlSha256:handoff.sqlSha256,readback};
+    const response=reader.seal(observation);
+    const receipt=write(packet+'-signed-readback.json',response);
+    return {signed,handoff,receipt,observation,result:verifyEditorReadback(auth,handoff,response,prior,Date.parse(timestamp(observed)))};
+  };
+  const closed=wall(close,'cut',1,2);
+  assert.equal(closed.result.status,'VERIFIED');
+  const witness=closed.result.witness;
+  const bytes=JSON.stringify(witness)+'\n',digest=sha256(bytes);
+  const file=join(directory,releaseId+'-native-close-primary-witness-'+Date.parse(witness.observedAt)+'-'+digest.slice(0,16)+'.json');
+  writeFileSync(file,bytes);
+  point('close-primary','VERIFIED',{nativeEvidence:{witness:file,sha256:digest,phase:'closed',epoch:1,cutoff}});
+  const route={schema:'smartkpi.production-host-permit.v1',operation:'promote',releaseId,provider,pair,lease:f.lease,verification:f.plan.verification,
+    predecessor,staged,releaseCenter,databaseWitness:{file,sha256:digest}} as const;
+  const signedRoute=old.seal(route);
+  const journal={releaseId,operation:'promote',permitSha256:sha256(signedRoute.payload),project:provider.project,pair,predecessor,
+    releaseCenterSha256:releaseSelection(route,releaseCenter.version).digest,leaseReference:f.lease.reference,leaseExpiresAt:f.lease.expiresAt,
+    deployment:staged.primary.deployment,requestedAt:timestamp(3),verifiedAt:timestamp(4),databaseEpoch:1,status:'ROUTE_VERIFIED'};
+  write(releaseId+'-promote.json',journal);
+  point('route-primary','ROUTE_VERIFIED');
+  const first=wall(reopen,'first',5,11,'.before-retry'),retry=wall(reopen,'retry',12,18);
+  const lease={...f.lease,reference:'separate-reopen',startsAt:timestamp(61),expiresAt:timestamp(95)};
+  const historyPins={windowSha256:window.sha256,routeSha256:sha256(JSON.stringify(journal)),from:f.lease.startsAt,
+    resume:write('old-resume.json',signedResume),close:write('old-close.json',closed.signed),
+    route:write('old-route.json',signedRoute),reopen:write('old-reopen.json',first.signed),
+    closedSha256:closed.receipt.sha256,firstSha256:first.receipt.sha256,secondSha256:retry.receipt.sha256};
+  const freshClose=write('fresh-close.json',fresh.seal({...closed.observation,readback:{...closed.observation.readback,observedAt:timestamp(62)}}));
+  const recovery={...reopen,lease,writerValidThrough:timestamp(110),
+    routedReopen:{cutoff,approvalReference,historySha256:sha256(JSON.stringify(historyPins)),freshClose}};
+  const signed=next.seal(recovery);
+  const policy:ReopenPolicy={releaseId,lease,approvalReference,history:historyPins,authorities:prior,permit:write('recovery.json',signed)};
+  const now=Date.parse(timestamp(63));
+  const check=(at=now)=>checkRoutedHistory(directory,provider,policy,authorities,[f.oldSigner.authority],read,'issue',at);
+  return {...f,signed,policy,recovery,check,active,cutoff,first,closed,retry,journal,now,reader,fresh,next,authorities,route};
+}
+
+test('recover only the already routed Primary, retaining the prior cutoff and two independent expiry observations',t=>{
+  const f=routedFixture(t);
+  const verified=f.check();
+  const {sql,handoff}=prepareEditorHandoff(verified.auth,f.signed.keyId,sha256('new command'),f.now);
+  assert.ok(sql.includes(JSON.stringify(f.cutoff)) && sql.includes(f.timestamp(68)));
+  assert.equal(sql.match(/perform pm_cutover\.reopen\(/g)?.length,1);
+  assert.ok(!sql.includes('register_writer(') && !sql.includes('close_generation('));
+  assert.equal(handoff.expiresAt,f.timestamp(68));
+  const live={canonical:staged.primary,observedAt:f.timestamp(63),healthy:true};
+  checkRoutedSnapshot(verified,live,f.now);
+  for(const bad of [{...live,canonical:staged.fallback},{...live,healthy:false},{...live,observedAt:f.timestamp(60)}])
+    assert.throws(()=>checkRoutedSnapshot(verified,bad,f.now));
+  assert.throws(()=>f.check(Date.parse(f.timestamp(68))));
+});
+
+function recoverPacket(t:TestContext) {
+  const f=routedFixture(t);
+  const ctx=f.check();
+  const {directory,write,timestamp}=f;
+  const packet=prepareEditorHandoff(ctx.auth,ctx.keyId,sha256('one new packet'),f.now);
+  preserveRoutedHistory(directory,ctx);
+  const paths=captureNativeEditorPacket(directory,ctx.stem,join(directory,ctx.stem+'-intent.json'),packet,false);
+  const prior=f.retry.observation;
+  const row={...prior.readback,observedAt:timestamp(64),permitSha256:ctx.auth.permitSha256,challenge:paths.challenge,
+    activeDeployment:staged.primary.deployment,stateScopeSha256:provider.scopeSha256,phase:'open',epoch:2,
+    cohorts:prior.readback.cohorts.map(c=>c.name!=='primary'?c:{...c,epochs:[2],
+      writers:c.writers.map(w=>({...w,activatedEpoch:2}))})};
+  const observe=(readback:unknown)=>f.fresh.seal({...prior,sqlSha256:paths.sqlSha256,readbackSqlSha256:paths.readbackSqlSha256,readback});
+  const record=(readback:unknown)=>write(ctx.stem+'-'+paths.challenge.slice(0,24)+'-signed-readback.json',observe(readback));
+  record(row);
+  const now=Date.parse(timestamp(65));
+  const inspect=(phase:'reconcile'|'verify'|'restore')=>checkRoutedHistory(directory,provider,f.policy,f.authorities,
+    [f.oldSigner.authority],f.read,phase,now);
+  return {...f,ctx,paths,row,observe,record,now,inspect};
+}
+
+test('routed recovery preserves both journals, issues once and verifies the exact new Primary and fresh restoration',t=>{
+  const f=recoverPacket(t);
+  const {directory,ctx,authorities,now,inspect,row,observe,timestamp}=f;
+  assert.throws(()=>f.check(),/COMPETING_INTENT/);
+  assert.throws(()=>preserveRoutedHistory(directory,ctx),/EEXIST/);
+  const witness=checkRoutedOpening(directory,inspect('reconcile'),authorities,now);
+  assert.equal(witness.epoch,2);
+  assert.deepEqual(witness.cutoff,f.cutoff);
+  const followup={...f.route,lease:f.policy.lease,databaseWitness:f.write('open.json',witness)};
+  requireRoutedFollowup(inspect('verify'),followup);
+  assert.throws(()=>requireRoutedFollowup(ctx,{...followup,operation:'rollback'}));
+  assert.throws(()=>requireRoutedFollowup(ctx,{...followup,lease:f.lease}));
+  assert.throws(()=>requireRoutedFollowup(ctx,{...followup,staged:{...staged,primary:staged.fallback}}));
+  assert.throws(()=>inspect('restore'));
+  f.write(releaseId+'-promote.json',{...f.journal,status:'PRODUCTION_VERIFIED'});
+  assert.throws(()=>inspect('verify'));
+  const later=Date.parse(timestamp(74));
+  assert.throws(()=>checkRoutedOpening(directory,ctx,authorities,later));
+  const refresh=observe({...row,observedAt:timestamp(73)});
+  const fresh=checkRoutedOpening(directory,inspect('restore'),authorities,later,refresh);
+  assert.deepEqual(fresh,{...witness,observedAt:timestamp(73)});
+  assert.throws(()=>checkRoutedOpening(directory,ctx,authorities,later,observe({...row,observedAt:timestamp(73),epoch:3})));
+  f.write(ctx.stem+'-intent.json.before-retry',f.retry.handoff);
+  assert.throws(()=>inspect('restore'),/COMPETING_INTENT/);
+});
+
+test('routed recovery refuses changed cutoff, identities, eligibility, held effects and unverified opening',t=>{
+  const f=recoverPacket(t);
+  const {directory,ctx,authorities,row,record,now}=f;
+  const read=()=>checkRoutedOpening(directory,ctx,authorities,now);
+  for(const changes of [{epoch:1},{phase:'closed'},{activeDeployment:staged.fallback.deployment},
+    {cutoff:{...f.cutoff,highWater:33}},{unresolvedAdmissions:1},{unresolvedDispatches:1},
+    {lanes:row.lanes.map(l=>({...l,held:true}))},{permitSha256:sha256('other')},{challenge:sha256('prior')}]) {
+    record({...row,...changes});
+    assert.throws(read);
+  }
+  for(const [i] of row.cohorts.entries()){
+    for(const change of [{eligible:false},{oid:'1111'},{passwordExpiresAt:f.timestamp(90)}]){
+      const copy=structuredClone(row);
+      Object.assign(copy.cohorts[i].writers[0],change);
+      record(copy);
+      assert.throws(read);
+    }
+  }
+  record(row);
+  assert.doesNotThrow(read);
+  writeFileSync(f.paths.sql,'changed');
+  assert.throws(read);
+});
+
+test('routed history rejects altered approval, overlapping authority, competing operation, expired lease or missing proof',t=>{
+  const reused=routedFixture(t,true);
+  assert.throws(()=>reused.check(),/ROUTED_RECOVERY_MISMATCH/);
+  const f=routedFixture(t);
+  const {policy,authorities,now,read,directory,oldSigner}=f;
+  const check=(settings=policy,keys=authorities)=>checkRoutedHistory(directory,provider,settings,keys,[oldSigner.authority],read,'issue',now);
+  assert.throws(()=>check({...policy,approvalReference:'sha256:'+sha256('different')}));
+  assert.throws(()=>check({...policy,lease:f.lease}));
+  assert.throws(()=>check(policy,[...authorities,oldSigner.authority]));
+  assert.throws(()=>check(policy,[{...authorities[0],operations:[...authorities[0].operations,'rollback']},authorities[1]]));
+  assert.throws(()=>check(policy,[authorities[0],{...authorities[1],publicKeyPem:f.reader.authority.publicKeyPem.replaceAll('\n','\r\n')}]));
+  assert.throws(()=>f.check(Date.parse(policy.lease.expiresAt)));
+  for(const name of [releaseId+'-rollback.json',releaseId+'-native-close-fallback-intent.json',releaseId+'-pipeline-other.json']){
+    const conflict=f.write(name,{});
+    assert.throws(()=>check());
+    rmSync(conflict.file);
+  }
+  for(const path of [f.first.receipt.file,f.retry.receipt.file,f.closed.receipt.file,policy.history.route.file,policy.history.close.file,
+    f.recovery.routedReopen.freshClose.file,join(directory,releaseId+'-promote.json'),join(directory,'production-assignment-window.json')]){
+    const backup=readFileSync(path);
+    writeFileSync(path,'{}');
+    assert.throws(()=>check());
+    writeFileSync(path,backup);
+  }
+  assert.doesNotThrow(()=>check());
+});
+
+test('routed delivery requires the matching restored archive and a current observation of the original nine identities',t=>{
+  const f=recoverPacket(t);
+  const {directory,write,policy,authorities,oldSigner,read,observe,row,active,journal,timestamp}=f;
+  const {lease}=policy;
+  const restored:WindowRecord={...active,action:'restore',status:'RESTORED',leaseReference:lease.reference,
+    requestedAt:timestamp(66),observedAt:timestamp(67),target:staged.primary,
+    routedReopen:{lease,windowSha256:policy.history.windowSha256,permitSha256:policy.permit.sha256}};
+  write(releaseId+'-promote.json',{...journal,status:'PRODUCTION_VERIFIED'});
+  const now=Date.parse(timestamp(80));
+  const history=()=>checkRoutedHistory(directory,provider,policy,authorities,[oldSigner.authority],read,'deliver',now);
+  write('production-assignment-window.json',restored);
+  assert.throws(history);
+  write('production-assignment-window-'+releaseId+'-resumed.json',restored);
+  const verified=history();
+  const delivery={...f.route,lease,releaseCenter:{...releaseCenter,proofSha256:sha256('proof')}};
+  requireRoutedFollowup(verified,delivery,true);
+  assert.throws(()=>requireRoutedFollowup(verified,delivery));
+  const fresh={...row,observedAt:timestamp(79)};
+  const latest=(value:unknown)=>checkRoutedOpening(directory,verified,authorities,now,observe(value));
+  assert.equal(latest(fresh).epoch,2);
+  assert.throws(()=>latest({...fresh,cutoff:null}));
+  const bad=structuredClone(fresh);
+  bad.cohorts[1].writers[0].oid='5555';
+  assert.throws(()=>latest(bad));
+  write('production-assignment-window.json',{...restored,target:staged.fallback});
+  assert.throws(history);
+});
 
 function cleanupCloseFixture(t:TestContext) {
   const f=unappliedFixture(t);

@@ -124,15 +124,28 @@ export function readOriginalStagePair(directory: string, plan: StageResumePermit
   return readStageHistory(directory,plan,permitSha256,authorities,readEvidence,at,policy);
 }
 
-// Only the ordinary entry guard or the closed, cleanup-only path below may inspect these stages.
+// Read-only replay for the separate, pinned routed-primary recovery. This
+// cannot supply an entry to resume-window, abort, cleanup or a second route.
+export function readRoutedStageHistory(directory:string, plan:StageResumePermit, permitSha256:string,
+  authorities:readonly Authority[], readEvidence:(ref:EvidenceFile)=>unknown, at:number, priorOpen?:WindowRecord) {
+  const window=priorOpen??readWindow(directory);
+  need(!plan.afterNotApplied && window?.status==='OPEN' && window.action==='resume' &&
+    window.resumedFrom?.permitSha256===permitSha256 && matchesWindow(window,plan) &&
+    existsSync(join(directory,plan.releaseId+'-promote.json')) && !existsSync(join(directory,plan.releaseId+'-rollback.json')),
+  'PRODUCTION_HOST_ROUTED_HISTORY_REQUIRED');
+  const result=readStageHistory(directory,plan,permitSha256,authorities,readEvidence,at,undefined,priorOpen?'delivered':'routed');
+  need(isDeepStrictEqual(result.history,window.resumedFrom),'PRODUCTION_HOST_ROUTED_WINDOW_CHANGED');
+  return result.original;
+}
+
 function readStageHistory(directory:string, plan:StageResumePermit, permitSha256:string,
-  authorities:readonly Authority[], readEvidence:(ref:EvidenceFile)=>unknown, at:number, policy?:UnappliedPolicy) {
+  authorities:readonly Authority[], readEvidence:(ref:EvidenceFile)=>unknown, at:number, policy?:UnappliedPolicy, routed?:'routed'|'delivered') {
   const history: StageResumeWindow = {permitSha256, archiveSha256:plan.originalWindowSha256, lease:plan.lease, baseEpoch:plan.baseEpoch,
     journalSha256:{fallback:plan.originalStages.fallback.journalSha256, primary:plan.originalStages.primary.journalSha256}};
   assertStageResumeHistory(directory, plan.releaseId, history);
   if (!plan.afterNotApplied) {
-    need(!existsSync(windowArchivePath(directory, plan.releaseId, true)), 'PRODUCTION_HOST_STAGE_RESUME_FOLLOW_ON_INTENT_EXISTS');
-    assertNoReleaseFollowOnIntent(directory, plan.releaseId);
+    need(existsSync(windowArchivePath(directory, plan.releaseId, true))===(routed==='delivered'), 'PRODUCTION_HOST_STAGE_RESUME_FOLLOW_ON_INTENT_EXISTS');
+    if (!routed) assertNoReleaseFollowOnIntent(directory, plan.releaseId);
   }
   const archived = JSON.parse(readFileSync(windowArchivePath(directory, plan.releaseId), 'utf8')) as WindowRecord;
   need(archived.releaseId === plan.releaseId && archived.project === plan.provider.project && !archived.resumedFrom && archived.action === 'abort' &&

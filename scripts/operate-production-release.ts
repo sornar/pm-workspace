@@ -3,6 +3,8 @@ import {readIssueGate,releaseSelection,type CenterScope} from '../server/release
 import {assertActiveWindow,readWindow,windowArchivePath,type WindowRecord} from '../server/production-window.ts';
 import type {UnappliedPolicy} from '../server/production-unapplied.ts';
 import {requireUnappliedWitness} from '../server/production-stage-resume.ts';
+import {checkRoutedHistory,checkRoutedOpening,requireRoutedAuthorities,requireRoutedFollowup,type ReopenPolicy} from '../server/production-routed-reopen.ts';
+import {isDeepStrictEqual} from 'node:util';
 import {assertDistinctStageRetirementAuthority,makeStageRetirementReceipt,publishStageRetirementReceipt,readOriginalPartialStage,readStageRetirementPermit,readStageRetirementReceipt,stageRetirementReceiptPath,validateStageRetirementWitness} from '../server/production-stage-retirement.ts';
 import {spawnSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
@@ -20,7 +22,7 @@ const hex64=/^[a-f0-9]{64}$/;
 const hex40=/^[a-f0-9]{40}$/;
 const privateFile=/(?:^|\/)(?:\.env(?:\.[^/]*)?|\.npmrc|id_rsa|id_ed25519|credentials\.json)$|\.(?:pem|key|pfx|p12|dpapi)$/i;
 const routed=['ROUTE_VERIFIED','PRODUCTION_VERIFIED','ROLLBACK_VERIFIED'];
-export type Host={schema:string;provider:Provider;authorities:Authority[];stageHistoryAuthorities?:Authority[];unappliedHistory?:UnappliedPolicy;stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
+export type Host={schema:string;provider:Provider;authorities:Authority[];stageHistoryAuthorities?:Authority[];unappliedHistory?:UnappliedPolicy;routedReopen?:ReopenPolicy;stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
 type StagingJournal=Journal&{host?:string;binding?:Binding;probeAccepted?:boolean};
 export type Remote={autoAssignCustomDomains:boolean;alias:{alias:string;projectId:string;deploymentId?:string;deployment?:{id:string}};deployments:Array<{uid?:string;id?:string;projectId:string;createdAt?:number;created?:number;target?:string|null;readyState?:string;state?:string;meta?:Record<string,string>}>};
 type ListedDeployment=Remote['deployments'][number];
@@ -59,6 +61,8 @@ export function hostConfig():Host{
   /^\.github\/workflows\/[a-zA-Z0-9_-]+\.ya?ml$/.test(settings.packagingWorkflow)&&
   (settings.useExistingProjectStageCredential===undefined||typeof settings.useExistingProjectStageCredential==='boolean'),
  'PRODUCTION_HOST_CONFIG_SCOPE_INVALID');
+ if(settings.routedReopen)requireRoutedAuthorities(settings.authorities,settings.routedReopen.authorities);
+ else need(!settings.authorities.some(a=>a.operations.includes('recover-routed-primary')),'PRODUCTION_HOST_ROUTED_APPROVAL_REQUIRED');
  return settings;
 }
 
@@ -154,7 +158,10 @@ export function inspectRoute(cli:Cli,host:Host,plan:RouteScope,desiredAssignment
   return deployments;
  }
  need(utc(plan.lease.startsAt),'PRODUCTION_HOST_INVENTORY_LEASE_START_INVALID');
- const start=Date.parse(plan.lease.startsAt);
+ const prior=host.routedReopen;
+ if(prior)need(prior.releaseId===plan.releaseId&&isDeepStrictEqual(plan.lease,prior.lease)&&
+  utc(prior.history.from)&&Date.parse(prior.history.from)<Date.parse(plan.lease.startsAt),'PRODUCTION_HOST_ROUTED_APPROVAL_REQUIRED');
+ const start=Date.parse(prior?.history.from??plan.lease.startsAt);
  const withinWindow=(row:ListedDeployment)=>(row.createdAt??row.created??0)>=start;
  const terminal=(row:ListedDeployment)=>['READY','ERROR','CANCELED'].includes(row.readyState??row.state??'');
  const historicalBlock=(row:ListedDeployment)=>(row.readyState??row.state)==='BLOCKED'&&(row.target==null||row.target==='production')&&
@@ -204,6 +211,7 @@ export function inspectRoute(cli:Cli,host:Host,plan:RouteScope,desiredAssignment
   need(stages.length===1&&(stages[0].uid??stages[0].id)===deployment,
    'PRODUCTION_HOST_STAGE_RESUME_PROVIDER_STAGE_INVENTORY_MISMATCH');
  }
+ need(!prior||!deployments.some(withinWindow),'PRODUCTION_HOST_OTHER_DEPLOYMENT_IN_ACTIVE_WINDOW');
  return {alias,autoAssignCustomDomains:project.autoAssignCustomDomains,deployments:deployments.filter(withinWindow)};
 }
 
@@ -390,6 +398,27 @@ export function historicalStageAuthorities(host:Host){
   authority.operations.every(operation=>operation==='stage-fallback'||operation==='stage-primary'||operation==='assignment-window')),
  'PRODUCTION_HOST_STAGE_HISTORY_AUTHORITY_REQUIRED');
  return history;
+}
+
+export function routedContext(host:Host,directory:string,candidate:string,phase:Parameters<typeof checkRoutedHistory>[6]){
+ need(host.routedReopen,'PRODUCTION_HOST_ROUTED_APPROVAL_REQUIRED');
+ return checkRoutedHistory(directory,host.provider,host.routedReopen,host.authorities,historicalStageAuthorities(host),
+  ref=>json(checkedFile(ref,candidate)),phase);
+}
+
+export function requireRoutedWitness(host:Host,directory:string,candidate:string,plan:Permit,witness:unknown,phase:'verify'|'restore'|'deliver'){
+ const ref=(plan as Permit & {routedObservation?:EvidenceFile}).routedObservation;
+ if(!host.routedReopen){
+  need(!ref&&!existsSync(join(directory,plan.releaseId+'-recover-native-reopen-primary-intent.json')),
+    'PRODUCTION_HOST_ROUTED_APPROVAL_REQUIRED');
+  return;
+ }
+ const ctx=routedContext(host,directory,candidate,phase);
+ requireRoutedFollowup(ctx,plan,phase==='deliver');
+ const fresh=ref?json(checkedFile(ref,candidate)) as Parameters<typeof checkRoutedOpening>[4]:undefined;
+ need((phase==='verify'||fresh)&&isDeepStrictEqual(witness,checkRoutedOpening(directory,ctx,host.authorities,Date.now(),fresh)),
+  'PRODUCTION_HOST_ROUTED_OPENING_REQUIRED');
+ return ctx;
 }
 
 function readRetirementEvidence(ref:EvidenceFile,candidate:string){
@@ -625,6 +654,7 @@ export async function executeStageRetirement(host:Host,directory:string,candidat
 
 async function retirePartialStage(path:string){
  const host=hostConfig();
+ need(!host.routedReopen,'PRODUCTION_HOST_ROUTED_VERIFY_ONLY');
  const envelope=json(external(path));
  const {plan}=readStageRetirementPermit(envelope,host.provider,host.authorities,Date.now(),true);
  const candidate=realpathSync(plan.verification.candidateRepo);
@@ -657,6 +687,8 @@ async function main(args:string[]){
  need(['apply','reconcile','verify'].includes(mode)&&!expect,'PRODUCTION_HOST_COMMAND_INVALID');
  const host=hostConfig();
  const {plan,permitSha256}=readPermit(json(external(path)),host.provider,host.authorities,Date.now(),mode==='reconcile');
+ need(!host.routedReopen||(mode==='verify'&&plan.operation==='promote'&&host.routedReopen.releaseId===plan.releaseId),
+  'PRODUCTION_HOST_ROUTED_VERIFY_ONLY');
  need(routeNames.includes(plan.operation),'PRODUCTION_HOST_OPERATION_INVALID');
  const candidate=realpathSync(plan.verification.candidateRepo);
  external(path,candidate);
@@ -685,8 +717,10 @@ async function main(args:string[]){
    const bound={primary:readBound(directory,plan,'primary'),fallback:readBound(directory,plan,'fallback')};
    const databaseEpoch=validateOpenedDatabaseWitness(plan,witness,bound,journal);
    requireUnappliedWitness(directory,plan,witness,'reopen');
+   requireRoutedWitness(host,directory,candidate,plan,witness,'verify');
    await health(host);
    verifyServing(cli,host,inspectRoute(cli,host,plan),target);
+   if(host.routedReopen)requireRoutedWitness(host,directory,candidate,plan,witness,'verify');
    journalSave(name,{...journal,status:livePrimary?'PRODUCTION_VERIFIED':'ROLLBACK_VERIFIED'});
    return {status:livePrimary?'PRODUCTION_RELEASE_VERIFIED':'PRODUCTION_ROLLBACK_VERIFIED',officialReportSha256,databaseEpoch};
   }

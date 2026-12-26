@@ -12,7 +12,7 @@ import {
 } from '../server/production-window.ts';
 import {
   checkedFile, recoveryProof, recoveryBinding, cliFor, ensureExclusiveInventory, external, hostConfig, inspectRoute, json,
-  probeHealth, readBound, releaseVerdict, verifyServing, withProductionHostLock,
+  probeHealth, readBound, releaseVerdict, requireRoutedWitness, verifyServing, withProductionHostLock,
 } from './operate-production-release.ts';
 
 type Command = Exclude<WindowAction, 'resume' | 'cleanup'> | 'reconcile' | 'retry';
@@ -36,6 +36,14 @@ export async function operateWindow(command: Command, envelope: string) {
     const continuing = command === 'retry' || command === 'reconcile';
     if (continuing) need(previous && matchesWindow(previous, plan), 'PRODUCTION_HOST_MATCHING_WINDOW_REQUIRED');
     const action = continuing ? previous!.action : command as WindowAction;
+    const routed=host.routedReopen;
+    if(routed){
+      need(action==='restore' && plan.operation==='promote' && plan.releaseId===routed.releaseId &&
+        allowed.length===1 && allowed[0]==='restore' && command!=='retry' &&
+        (!continuing || (previous?.routedReopen?.windowSha256===routed.history.windowSha256 &&
+          previous.routedReopen.permitSha256===routed.permit.sha256)),
+      'PRODUCTION_HOST_ROUTED_RESTORE_ONLY');
+    }else need(!previous?.routedReopen || previous.releaseId!==plan.releaseId,'PRODUCTION_HOST_ROUTED_APPROVAL_REQUIRED');
     need(action === 'open' || action === 'abort' || action === 'restore', 'PRODUCTION_HOST_SIGNED_RESUME_COMMAND_REQUIRED');
     if (continuing && previous!.resumedFrom) assertStageResumeHistory(directory, plan.releaseId, previous!.resumedFrom);
     need(allowed.includes(action), 'PRODUCTION_HOST_ASSIGNMENT_ACTION_OUTSIDE_PERMIT');
@@ -67,7 +75,8 @@ export async function operateWindow(command: Command, envelope: string) {
         if (previous) archiveWindow(directory, previous);
         need(!existsSync(join(directory, 'production-assignment-window-' + plan.releaseId + '.json')),
           'PRODUCTION_HOST_RELEASE_WINDOW_ALREADY_CLOSED');
-      } else assertActiveWindow(directory, plan);
+      } else if(!routed) assertActiveWindow(directory, plan);
+      else need(previous?.status==='OPEN' && previous.action==='resume','PRODUCTION_HOST_ROUTED_HISTORY_REQUIRED');
     }
     need(before !== desired, 'PRODUCTION_HOST_INITIAL_ASSIGNMENT_SETTING_CHANGED');
 
@@ -83,6 +92,7 @@ export async function operateWindow(command: Command, envelope: string) {
         validateOpenedDatabaseWitness(plan, witness, {
           primary:readBound(directory, plan, 'primary'), fallback:readBound(directory, plan, 'fallback'),
         }, journal);
+        requireRoutedWitness(host,directory,candidate,plan,witness,'restore');
       } else validateDatabaseWitness(plan, witness, {});
       if (action==='restore' || action==='abort') requireUnappliedWitness(directory,plan,witness,action==='abort'?'abort':'reopen');
     }
@@ -96,6 +106,7 @@ export async function operateWindow(command: Command, envelope: string) {
     const request: WindowRecord = {
       releaseId:plan.releaseId, project:host.provider.project, pair:plan.pair, leaseReference:plan.lease.reference,
       ...(recovery && {recoverySha256:recovery.sha256}),
+      ...(routed && {routedReopen:{lease:plan.lease,windowSha256:routed.history.windowSha256,permitSha256:routed.permit.sha256}}),
       initial:action === 'open' ? target : previous!.initial, target, action, status:'REQUESTED',
       requestedAt:new Date().toISOString(),
       ...(command==='retry' && {retryOf:windowRetryOf(previous!)}),

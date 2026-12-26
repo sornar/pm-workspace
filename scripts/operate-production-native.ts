@@ -2,7 +2,8 @@ import {randomBytes} from 'node:crypto';
 import {existsSync,readFileSync,renameSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {dispatchIssueGate,recoveryBinding,external,hostConfig,json,releaseVerdict,snapshotProductionRoute,withProductionHostLock} from './operate-production-release.ts';
+import {dispatchIssueGate,recoveryBinding,external,hostConfig,json,releaseVerdict,routedContext,snapshotProductionRoute,withProductionHostLock} from './operate-production-release.ts';
+import {checkRoutedOpening,checkRoutedSnapshot,preserveRoutedHistory} from '../server/production-routed-reopen.ts';
 import {need,sha256,type Binding,type Slot} from '../server/production-host.ts';
 import {expectedNativeCanonical,nativeSlot,readNativePermit,requireNativeReopenRoute,type NativePermit,type NativeWitness} from '../server/production-native.ts';
 import {prepareEditorHandoff,verifyEditorReadback,type EditorHandoff} from '../server/production-native-editor.ts';
@@ -69,9 +70,11 @@ export function captureNativeEditorPacket(directory:string,stem:string,intentPat
 }
 
 async function run([mode,permitPath,...extra]:string[]){
- need((mode==='apply'||mode==='reconcile'||mode==='retry')&&permitPath&&extra.length===0,'PRODUCTION_NATIVE_COMMAND_REQUIRED');
+ const routed=mode==='recover-routed'||mode==='reconcile-routed';
+ need((routed||mode==='apply'||mode==='reconcile'||mode==='retry')&&permitPath&&extra.length===0,'PRODUCTION_NATIVE_COMMAND_REQUIRED');
  need((process.env.SMARTKPI_PRODUCTION_NATIVE_MODE??'sql-editor')==='sql-editor','PRODUCTION_NATIVE_SQL_EDITOR_MODE_REQUIRED');
  const host=hostConfig();
+ need(Boolean(host.routedReopen)===routed,'PRODUCTION_HOST_ROUTED_APPROVAL_REQUIRED');
  const input=external(permitPath);
  const envelope=json(input) as {keyId:string};
  const authorization=readNativePermit(envelope,host.provider,host.authorities,Date.now(),mode==='reconcile');
@@ -81,6 +84,44 @@ async function run([mode,permitPath,...extra]:string[]){
  external(input,candidate);
  const directory=external(host.stateDirectory,candidate);
  return withProductionHostLock(directory,plan,async()=>{
+  if(routed){
+   const issue=mode==='recover-routed';
+   const context=()=>{
+    const ctx=routedContext(host,directory,candidate,issue?'issue':'reconcile');
+    need(ctx.auth.permitSha256===authorization.permitSha256&&ctx.keyId===envelope.keyId,
+      'PRODUCTION_HOST_ROUTED_APPROVAL_REQUIRED');
+    return ctx;
+   };
+   const ctx=context();
+   const {stem}=ctx;
+   const intent=join(directory,stem+'-intent.json');
+   recoveryBinding(directory,plan);
+   if(!issue){
+    const handoff=json(external(intent,candidate)) as EditorHandoff;
+    const rebuilt=prepareEditorHandoff(ctx.auth,ctx.keyId,handoff.challenge,Date.parse(handoff.createdAt));
+    const files=editorPaths(directory,stem,handoff);
+    need(JSON.stringify(rebuilt.handoff)===JSON.stringify(handoff)&&
+     readFileSync(external(files.sql,candidate),'utf8')===rebuilt.sql&&
+     readFileSync(external(files.readbackSql,candidate),'utf8')===rebuilt.readbackSql,
+     'PRODUCTION_NATIVE_EDITOR_HANDOFF_MISMATCH');
+    if(!existsSync(files.signedReadback)){
+     need(Date.now()<Date.parse(handoff.expiresAt),'PRODUCTION_NATIVE_EDITOR_OUTCOME_UNCONFIRMED');
+     return packetReport(files,handoff);
+    }
+    return publishWitness(directory,stem,checkRoutedOpening(directory,ctx,host.authorities));
+   }
+   releaseVerdict(plan,host,candidate,'preflight');
+   const live=await snapshotProductionRoute(host,plan,plan.staged.primary,plan.staged);
+   verifyStageBindings(plan,live.bindings);
+   await dispatchIssueGate(host,directory,candidate,plan);
+   const confirmed=context();
+   checkRoutedSnapshot(confirmed,live);
+   const packet=prepareEditorHandoff(confirmed.auth,confirmed.keyId,randomBytes(32).toString('hex'));
+   preserveRoutedHistory(directory,confirmed);
+   return captureNativeEditorPacket(directory,stem,intent,packet,false);
+  }
+  need(!('routedReopen' in plan)&&!existsSync(join(directory,plan.releaseId+'-recover-native-reopen-primary-intent.json')),
+   'PRODUCTION_HOST_ROUTED_APPROVAL_REQUIRED');
   const window=readWindow(directory);
   if(window?.releaseId===plan.releaseId && window.resumedFrom?.afterNotApplied){
    need(matchesWindow(window,plan) && nativeRosterDigest(plan)===window.resumedFrom.afterNotApplied.rosterSha256,

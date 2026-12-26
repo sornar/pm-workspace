@@ -5,7 +5,9 @@ import {expectedNativeCanonical,nativeIncumbent,nativeLanes,nativeOutboxLock,nat
 
 const slots=['primary','fallback'] as const;
 const hex64=/^[a-f0-9]{64}$/;
-type Authorization={plan:NativePermit;permitSha256:string};
+// Only the offline routed-recovery verifier can attach this proof. A field in
+// the untrusted permit payload must never select the historical cutoff path.
+type Authorization={plan:NativePermit;permitSha256:string;recoveredCutoff?:Cutoff};
 export type EditorHandoff={schema:'smartkpi.native-sql-editor-handoff.v1';releaseId:string;operation:NativePermit['operation'];
  project:string;databaseProject:string;permitSha256:string;permitKeyId:string;challenge:string;createdAt:string;expiresAt:string;
  sqlSha256:string;readbackSqlSha256:string};
@@ -81,7 +83,7 @@ end $smartkpi_lock$;
 `;
 }
 
-function sqlMutation(plan:NativePermit,handoff:Pick<EditorHandoff,'createdAt'|'expiresAt'|'challenge'|'permitSha256'>,database:string){
+function sqlMutation(plan:NativePermit,handoff:Pick<EditorHandoff,'createdAt'|'expiresAt'|'challenge'|'permitSha256'>,database:string,recovered?:Cutoff){
  const reused=Boolean(plan.existingFence);
  const closing=close(plan);
  const shouldBeOpen=closing&&!reused;
@@ -91,10 +93,11 @@ function sqlMutation(plan:NativePermit,handoff:Pick<EditorHandoff,'createdAt'|'e
  const statusAfter=closing?'closed':'open';
  const target=expectedNativeCanonical(plan).deployment;
  const possibleRegistration=plan.operation==='native-close-primary';
- const namesToCheck=nativeSlot(plan.operation)==='primary'?slots:['fallback'];
+ const namesToCheck=recovered?['original',...slots]:nativeSlot(plan.operation)==='primary'?slots:['fallback'];
  const registeredGuard=(name:string,epoch:number|null)=>
   `coalesce(${name}->>'registered','-1')::integer = 3 and coalesce(${name}->>'exact','-1')::integer = 3 and ${name}->'epochs' = '[${epoch}]'::jsonb`;
- const cutoffGuard=shouldBeOpen?"initial->'cutoff'<>'null'::jsonb":`initial->'cutoff'='null'::jsonb or
+ const cutoffGuard=recovered?`initial->'cutoff' is distinct from ${literal(JSON.stringify(recovered))}::jsonb`:
+  shouldBeOpen?"initial->'cutoff'<>'null'::jsonb":`initial->'cutoff'='null'::jsonb or
   (initial->'cutoff'->>'closedAt')::timestamptz<${literal(plan.lease.startsAt)}::timestamptz or
   (initial->'cutoff'->>'closedAt')::timestamptz>=${literal(plan.lease.expiresAt)}::timestamptz`;
  const timeGuard=`if clock_timestamp()<${literal(handoff.createdAt)}::timestamptz or
@@ -148,7 +151,13 @@ export function prepareEditorHandoff(auth:Authorization,permitKeyId:string,chall
  const metadata={schema:'smartkpi.native-sql-editor-handoff.v1' as const,releaseId:plan.releaseId,operation:plan.operation,
   project:plan.provider.project,databaseProject:plan.provider.databaseProject,permitSha256,permitKeyId,challenge,
   createdAt:new Date(at).toISOString(),expiresAt:new Date(deadline).toISOString()};
- const sql=sqlMutation(plan,metadata,database);
+ if(auth.recoveredCutoff){
+  const cutoff=auth.recoveredCutoff;
+  need(plan.operation==='native-reopen-primary'&&!plan.existingFence&&cutoff.epoch===plan.baseEpoch&&
+   cutoff.epoch===plan.fenceEpoch&&utc(cutoff.closedAt)&&Date.parse(cutoff.closedAt)<Date.parse(plan.lease.startsAt)&&
+   Number.isSafeInteger(cutoff.highWater)&&cutoff.highWater>=0,'PRODUCTION_NATIVE_ROUTED_CUTOFF_REQUIRED');
+ }
+ const sql=sqlMutation(plan,metadata,database,auth.recoveredCutoff);
  const readbackSql=`${transactionStart(plan,database,true)}select result as native_editor_readback from (${factsSql(plan,metadata)}) facts(result);\ncommit;\n`;
  return {handoff:{...metadata,sqlSha256:sha256(sql),readbackSqlSha256:sha256(readbackSql)},sql,readbackSql};
 }
@@ -195,7 +204,8 @@ export function verifyEditorReadback(auth:Authorization,handoff:EditorHandoff,ob
  const reused=Boolean(plan.existingFence);
  const cutoff=row.cutoff;
  const cutoffMatches=!!cutoff&&cutoff.epoch===plan.fenceEpoch&&Number.isSafeInteger(cutoff.highWater)&&cutoff.highWater>=0&&
-  utc(cutoff.closedAt)&&Date.parse(cutoff.closedAt)>=Date.parse(closing&&!reused?handoff.createdAt:plan.lease.startsAt)&&
+  utc(cutoff.closedAt)&&(auth.recoveredCutoff?sameCutoff(cutoff,auth.recoveredCutoff):
+   Date.parse(cutoff.closedAt)>=Date.parse(closing&&!reused?handoff.createdAt:plan.lease.startsAt))&&
   Date.parse(cutoff.closedAt)<Date.parse(closing&&!reused?handoff.expiresAt:plan.lease.expiresAt)&&
   (!plan.existingFence||sameCutoff(cutoff,plan.existingFence.cutoff));
  const priorOpen=closing&&!reused;

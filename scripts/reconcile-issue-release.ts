@@ -11,7 +11,7 @@ import {checkedRuntime,need,readPermit,sha256,slotFor,validateOpenedDatabaseWitn
 import {sameDeployment,readWindow,windowArchivePath} from '../server/production-window.ts';
 import {checkReleaseIssues,type CenterScope} from '../server/release-issue-gate.ts';
 import {deliverRelease,verifiedDelivery,type DeliveryProof} from '../server/release-outbox.ts';
-import {recoveryProof,historicalStageAuthorities,stageJournal,external,checkedFile,hostConfig,json,readBound,releaseVerdict,snapshotProductionRoute,withProductionHostLock} from './operate-production-release.ts';
+import {recoveryProof,historicalStageAuthorities,stageJournal,external,checkedFile,hostConfig,json,readBound,releaseVerdict,requireRoutedWitness,snapshotProductionRoute,withProductionHostLock} from './operate-production-release.ts';
 
 async function main(){
  const [mode,permitFile,writerFile,proofFile,...extra]=process.argv.slice(2);
@@ -71,7 +71,13 @@ async function main(){
    releaseVerdict(plan,host,candidate,plan.operation==='promote'?'enforce':'preflight');
    await snapshotProductionRoute(host,plan,target,plan.staged,false,true);
    const bound={primary:readBound(directory,plan,'primary'),fallback:readBound(directory,plan,'fallback')};
-   const epoch=validateOpenedDatabaseWitness(plan,json(checkedFile(plan.databaseWitness,candidate)),bound,journal);
+   const witness=json(checkedFile(plan.databaseWitness,candidate));
+   const epoch=validateOpenedDatabaseWitness(plan,witness,bound,journal);
+   if(proof.window.routedReopen||host.routedReopen){
+    need(proof.window.routedReopen&&host.routedReopen&&
+      Date.parse((witness as {observedAt:string}).observedAt)>=Date.parse(proof.observation.through),'RELEASE_CURRENT_ROUTED_WITNESS_REQUIRED');
+    requireRoutedWitness(host,directory,candidate,plan,witness,'deliver');
+   }
    need(epoch===proof.observation.writerEpoch,'HOST_EPOCH_CHANGED');
    return await deliverRelease(repo,directory,delivery);
   }finally{await store.close();}

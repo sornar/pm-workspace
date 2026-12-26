@@ -234,8 +234,9 @@ test('a signed subsequent release and SQL Editor handoffs fence, reopen and fall
   const observer={keyId:'db-observer',publicKeyPem:observerKeys.publicKey.export({type:'spki',format:'pem'}).toString(),
    operations:['native-sql-editor-observe']};
   const editorAuthorities=[...authorities,observer];
-  async function runEditor(operation:NativePermit['operation'],fenceEpoch:number,overrides:Partial<NativePermit>={},expired=false){
-   const authorization=authorize(operation,fenceEpoch,{...editorPlan,...overrides});
+  async function runEditor(operation:NativePermit['operation'],fenceEpoch:number,overrides:Partial<NativePermit>={},expired=false,
+   recoveredCutoff?:{epoch:number;highWater:number;closedAt:string}){
+   const authorization={...authorize(operation,fenceEpoch,{...editorPlan,...overrides}),recoveredCutoff};
    const preparedAt=Date.now()-(expired?6*60_000:0);
    const packet=prepareEditorHandoff(authorization,authorities[0].keyId,randomBytes(32).toString('hex'),preparedAt,database);
    const read=async()=>{
@@ -254,6 +255,13 @@ test('a signed subsequent release and SQL Editor handoffs fence, reopen and fall
    const verify=(observation:ReturnType<typeof signReadback>)=>
     verifyEditorReadback(authorization,packet.handoff,observation,editorAuthorities,Date.now()+1000,database);
    const before=await read();
+   if(recoveredCutoff){
+    const changed={...authorization,recoveredCutoff:{...recoveredCutoff,highWater:recoveredCutoff.highWater+1}};
+    const wrong=prepareEditorHandoff(changed,authorities[0].keyId,randomBytes(32).toString('hex'),preparedAt,database);
+    await assert.rejects(client.query(wrong.sql),/CUTOFF_DOES_NOT_BELONG_TO_LEASE/);
+    await client.query('ROLLBACK');
+    assert.deepEqual((await read()).cutoff,recoveredCutoff);
+   }
    assert.throws(()=>verify(signReadback(before,authorities[0].keyId,keys.privateKey)),/INDEPENDENT_OBSERVER_REQUIRED/);
    assert.throws(()=>verify(signReadback({...before,challenge:'a'.repeat(64)})),/OBSERVATION_SCOPE_MISMATCH/);
    if(expired){
@@ -320,6 +328,18 @@ test('a signed subsequent release and SQL Editor handoffs fence, reopen and fall
   const editorEarlyRecovery=await runEditor('native-reopen-fallback',6,editorNext);
   assert.ok(editorEarlyRecovery);
   assert.equal(editorEarlyRecovery.activeDeployment,earlyPair.fallback.deployment);
+  const last={primary:await cohort('lastprimary','9'.repeat(40)),fallback:await cohort('lastfallback','d'.repeat(40))};
+  const nextRelease={releaseId:'abcd0002',pair:{primary:last.primary.candidate,fallback:last.fallback.candidate},
+   predecessor:earlyPair.fallback,staged:last,baseEpoch:7};
+  const shut=await runEditor('native-close-primary',7,nextRelease);
+  assert.ok(shut?.cutoff);
+  await fixture.admin.query('select pg_sleep(0.05)');
+  const freshLease={...plan.lease,reference:'routed-reopen',startsAt:new Date().toISOString()};
+  const opened=await runEditor('native-reopen-primary',7,{...nextRelease,lease:freshLease},false,shut.cutoff);
+  assert.ok(opened);
+  assert.deepEqual(opened.cutoff,shut.cutoff);
+  assert.equal(opened.activeDeployment,last.primary.deployment);
+  assert.equal(opened.epoch,8);
  }finally{
   await Promise.allSettled(clients.map(client=>client.end()));
   await fixture.admin.query('ROLLBACK').catch(()=>{});

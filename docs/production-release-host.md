@@ -262,6 +262,16 @@ node --experimental-strip-types scripts/run-production-pipeline.ts fallback <rel
 node --experimental-strip-types scripts/run-production-pipeline.ts recovery <new-release-id> <absolute-signed-input-directory> 1800
 ```
 
+### กู้การเปิดเขียนที่ Primary หลังสลับเส้นทางแล้ว
+
+ใช้เฉพาะกรณีที่ host ตรวจ `ROUTE_VERIFIED` แล้ว window แบบ resume ยัง OPEN และคำสั่งเปิดเขียนทั้งต้นฉบับและคำสั่งทดแทนมีผลอ่านลงนาม `NOT_APPLIED` หลังหมดเวลาทั้งคู่ ต้องมี PM อนุมัติแยกสำหรับ release ID คู่เดิม, cutoff เดิม และ lease ใหม่ไม่เกินหนึ่งชั่วโมงที่เริ่มหลัง lease เก่าหมดอายุ ห้ามสลับเส้นทาง ปิด writer สร้างบัญชี หรือส่งคำสั่งเดิมอีกครั้ง ห้ามใช้ pipeline ปกติสำหรับขั้นตอนกู้นี้
+
+1. เก็บ host profile แยกนอก Git ใช้ `routedReopen` ตาม `ReopenPolicy` ผูก SHA-256 ของคำอนุมัติ หลักฐานเก่า และไฟล์ permit ใหม่ ตรวจซอง Stage กับ `stageHistoryAuthorities` และตรวจประวัติ Promote กับ `routedReopen.authorities` เท่านั้น ให้ operator ใหม่มีเฉพาะ `recover-routed-primary`, `native-reopen-primary`, `promote` สำหรับ verify และ `assignment-window` สำหรับ restore เท่านั้น อีกกุญแจหนึ่งมีเฉพาะ `native-sql-editor-observe` แยกจากทุกกุญแจเดิม
+2. ตรวจ G1–G6 ใหม่ ใช้ SQL อ่านผลเดิมของขั้น close ใน SQL Editor อ่านสถานะปิดสด แล้วให้ observer ลงนาม `freshClose` ผูกผลกับ challenge และ digest เดิม เก็บ permit `native-reopen-primary` ที่มี `routedReopen` ผูก cutoff ทุกค่า, approvalReference, SHA-256 ของ JSON.stringify(history) และ freshClose คงรายชื่อ OID และวันหมดอายุเดิมทั้ง 9 บัญชี
+3. ใช้ `scripts/operate-production-native.ts recover-routed` กับไฟล์ permit เมื่อพร้อมยืนยันจริงเท่านั้น เครื่องมือทวน preflight, Issue, canonical, health และ inventory ย้อนถึงจุดเริ่ม lease เดิม สำรอง journal และ window แล้วออกคำสั่งเพียงครั้งเดียว ตรวจ SHA-256 และเวลาใน SQL Editor ก่อน Run ตามสิทธิ์ที่อนุมัติ อ่านผลด้วยไฟล์ readback คู่กัน ให้ observer ลงนามแล้วใช้ `reconcile-routed` กับ permit เดิม หยุดหากผลไม่ชัดเจน ไม่มี retry อัตโนมัติ
+4. ใช้ซอง `promote` ใหม่ผูก witness ที่เปิดเฉพาะ Primary ที่ epoch เดิมบวกหนึ่ง ใช้ `scripts/operate-production-release.ts verify` พร้อมหลักฐาน enforce และตรวจ `releaseReady=true` อ่านผล SQL สดอีกครั้ง ลงนามและอ้างไฟล์ใน `routedObservation` ของ permit คืนค่า พร้อม `assignmentWindow: ["restore"]` ใช้ `scripts/operate-production-window.ts restore` เพื่อคืน Auto-assign หลังตรวจ writer สด หากขาดการตอบกลับ ใช้ `reconcile` ตรวจสถานะ ห้ามส่งคำสั่งซ้ำ
+5. ตรวจ Auto-assign ON, alias, คู่ deployment และ health สดหลังคืนค่า เฝ้าดูอย่างน้อย 10 นาที ตรวจหลักฐานการเปิดเขียนอีกครั้งแล้วส่งผลด้วย `reconcile-issue-release.ts deliver` เก็บหลักฐานทุกชุดแยกจาก source และ CI
+
 ### การตรวจ Issue และบันทึกผลการปล่อยรุ่น
 
 ให้ผู้มีสิทธิ์ลงนาม `releaseCenter` โดยผูก version, actorId ของผู้ดูแลที่ยัง active และ issueIds กับคู่ commit ก่อนเริ่ม Stage ทั้งสอง slot ต้องใช้รายการเดียวกัน ตัวรันส่ง `WORKSPACE_SCOPE_ID` และ URL บัญชี workspace ตาม slot ให้ตัวตรวจอ่านข้อมูลเฉพาะตอน Stage ก่อนปิด writer และก่อนเปลี่ยนเส้นทางไป Primary หรือ Fallback ในรอบกู้คืน เก็บค่าใน secret store ของ host ห้ามส่งให้ CI
