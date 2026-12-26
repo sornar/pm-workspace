@@ -42,7 +42,7 @@ export function MeetingAgendaView({agenda,choices,filter,onFilter,onOpenTask,onR
   {agenda.total<agenda.counts.BLOCKED+agenda.counts.OVERDUE+agenda.counts.IN_REVIEW&&
    <p className="agenda-note">{th?'งานเดียวอาจมีหลายหัวข้อ ยอดรวมไม่นับซ้ำ':'A task can have several topics. The total counts it once.'}</p>}
   {groups.length===0&&<p className="agenda-empty">{th?'ไม่มีงานตรงกับหัวข้อนี้ในรายการที่โหลด':'No matching items on this page.'}</p>}
-  {groups.map(group=><section className="agenda-project" key={group.href??group.kind}>
+  {groups.map(group=><section className="agenda-project" key={group.key}>
    <h4>{group.name??(group.kind==='routine'?(th?'ไม่ผูกโปรเจกต์':'No project'):(th?'ข้อมูลโปรเจกต์ไม่พร้อมใช้งาน':'Project details unavailable'))}</h4>
    {group.kind==='project'&&!group.href&&<p className="agenda-note">{th?'ยังไม่มีรายงานในขอบเขตที่เลือก':'Review unavailable for this selection.'}</p>}
    {group.href&&<Link className="agenda-review" href={group.href} prefetch={false}>

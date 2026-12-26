@@ -65,6 +65,17 @@ test('a compatibility project with no matching review binding never widens a tea
  assert.equal(build(jobs).groups[0].href,'/project-review?project=two&weekStart=2026-12-21');
 });
 
+test('two unbound projects keep distinct stable identities through a topic change',()=>{
+ const jobs=[row('first','BLOCKED','','one'),row('second','IN_REVIEW','','two')];
+ const agenda=meetingAgenda(groupWorkMap(visible,jobs,[]),snap,'','alpha');
+ assert.equal(agenda.groups.length,2);
+ assert.ok(agenda.groups.every(group=>group.href===null));
+ assert.equal(new Set(agenda.groups.map(group=>group.key)).size,2);
+ const [filtered]=agendaForReason(agenda,'IN_REVIEW');
+ assert.equal(filtered.key,agenda.groups.find(group=>group.name==='Second')?.key);
+ assert.equal(filtered.items[0].title,'Task second');
+});
+
 test('the observation time controls overdue at the Bangkok date boundary and missing context fails closed',()=>{
  const groups=groupWorkMap(visible,[row('deadline','IN_PROGRESS','2026-12-26')],[]);
  assert.equal(meetingAgenda(groups,'2026-12-26T16:59:59Z',weekStart,'').total,0);

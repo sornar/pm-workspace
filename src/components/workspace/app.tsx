@@ -75,6 +75,7 @@ export function WorkspaceApp(){
  const [reviewTableRead,setReviewTableRead]=useState<number|null>(null);
  const refresh=useCallback(async(fromReview=false)=>{const overviewWeek=bangkokWeekStart(new Date());
   const id=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;setRefreshing(true);
+  let overviewLoaded=false;
   try{const shell=await getBootstrap(abort.signal);if(id!==generation.current)return;const key=recoveryKey(shell.session.workspaceId??shell.session.mode,shell.session.actor.id);journalOwner.current=key;let recovered:Envelope|null=null,blocked=false;
    // A new bootstrap may narrow access while its overview or detail read is
    // still pending. Never pair the new identity with the previous read models.
@@ -94,14 +95,20 @@ export function WorkspaceApp(){
     const context=await getTaskContext(abort.signal);
     if(id!==generation.current)return;
     setData({...(context.access?{access:context.access}:{}),governance:[],teams:shell.teams,workstreams:shell.workstreams,members:context.members,projects:context.projects,tasks:[],links:[],updates:[],activity:[]});}else if(!(overviewRequired&&editorRef.current))setData(null);
-   if(overviewRequired){const scopedOverview=await getOverview({weekStart:overviewWeek},abort.signal);if(id!==generation.current)return;setOverview(scopedOverview);}else setOverview(null);
+   if(overviewRequired){
+    const scopedOverview=await getOverview({weekStart:overviewWeek},abort.signal);
+    if(id!==generation.current)return;
+    setOverview(scopedOverview);overviewLoaded=true;
+   }else setOverview(null);
    if(directTaskRequired){try{const detail=await getTaskDetail(directTaskId,abort.signal);if(id!==generation.current)return;setScopedTaskDetail(detail);setSelected(detail.task.id);}catch(detailError){if(abort.signal.aborted)return;if(detailError instanceof ApiError&&detailError.status===404){setScopedTaskDetail(null);setSelected(null);}else throw detailError;}}else setScopedTaskDetail(null);
    if(fromReview!==true)setReviewTableRead(null);
    setLastSync(new Date().toISOString());syncedAt.current=Date.now();setError('');}
   catch(e){
    if(abort.signal.aborted||id!==generation.current)return;
    setReviewTableRead(null);
-   if(overviewRequired)setOverview(null);
+   // Keep a fresh overview if only the linked detail failed. Never reuse
+   // an earlier overview after a failed bootstrap, scope change or denial.
+   if(overviewRequired&&!overviewLoaded)setOverview(null);
    if(directTaskRequired)setScopedTaskDetail(null);
    if(e instanceof ApiError&&(e.status===401||e.status===403)){
     journalOwner.current=null;taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);
@@ -238,7 +245,13 @@ export function WorkspaceApp(){
      <Link className="text-link" href={'/?task='+encodeURIComponent(createdTask.id)}>{language==='th'?'เปิดงานที่สร้าง':'Open created task'}</Link>
     </p>}
     {routeDataUnavailable&&<div className="app-loading" role="status" data-testid="route-data-state"><span className="brand-mark"/><p>{refreshing?(language==='th'?'กำลังโหลดข้อมูล…':'Loading data…'):error||tr("โหลดข้อมูลไม่สำเร็จ")}</p>{!refreshing&&<button className="button secondary" onClick={()=>void refresh()}>{language==='th'?'ลองอีกครั้ง':'Retry'}</button>}</div>}
-    {directTaskRequired&&!refreshing&&!scopedTaskDetail&&<div className="warning-banner" role="status" data-testid="entity-unavailable">{language==='th'?'ไม่สามารถเปิดงานนี้ได้: งานอาจถูกลบหรือคุณไม่มีสิทธิ์เข้าถึง':'Task unavailable: it may no longer exist or you may not have access.'}</div>}
+    {directTaskRequired&&!refreshing&&!scopedTaskDetail&&!routeDataUnavailable&&
+     <div className="warning-banner" role="status" data-testid="entity-unavailable">
+      <span>{error?(language==='th'?'ยังโหลดรายละเอียดงานไม่ได้':'Could not load task details.')
+       :(language==='th'?'ไม่สามารถเปิดงานนี้ได้ งานอาจถูกลบหรือคุณไม่มีสิทธิ์เข้าถึง':'Task unavailable. It may no longer exist or you may not have access.')}</span>
+      <button type="button" className="button secondary" onClick={()=>void refresh()}>{language==='th'?'ลองอีกครั้ง':'Retry'}</button>
+      <button type="button" className="button secondary" onClick={closeTaskDetail}>{language==='th'?'ปิด':'Dismiss'}</button>
+     </div>}
     {data?.capacity?.warnings.map(warning=><div className="warning-banner" role="alert" key={warning}>{warning}</div>)}
     {quarantined&&<div className="warning-banner" role="alert">{language==='th'?'ยังตรวจคำขอเดิมไม่ได้ ระงับการบันทึกชั่วคราว โปรดรีเฟรชเพื่อตรวจอีกครั้ง':'A pending write cannot be verified. Saving is paused. Refresh to check again.'}</div>}
     {unsupported&&<div className="warning-banner" role="alert">{language==='en'?'Read-only compatibility mode: this browser does not support Web Locks. Use a current supported browser to save changes.':'โหมดอ่านอย่างเดียว: เบราว์เซอร์นี้ไม่รองรับ Web Locks กรุณาใช้เบราว์เซอร์ที่รองรับเพื่อบันทึกข้อมูล'}</div>}

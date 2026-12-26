@@ -1,11 +1,27 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {aggregateKpiMeasurements} from '../src/domain/kpi-period-calculations.ts';
+import {aggregateKpiMeasurements,formatKpiActual} from '../src/domain/kpi-period-calculations.ts';
 import type {KpiPeriodDetail,KpiPeriodRow} from '../src/domain/kpi-period-view.ts';
 import type {OverviewPage} from '../src/domain/overview-view.ts';
 import {fixture} from './fixtures.ts';
 import {officeSignals,performanceBreakdown,publicationFor,publishedPerformance} from '../src/domain/office-signals.ts';
-import {canWalk,galleryPosition,locationOf,nextLevel,profiles,roomAt,rooms,step} from '../src/components/workspace/office-layout.ts';
+import {canWalk,galleryPosition,locationOf,nextLevel,officeFrameBudget,profiles,roomAt,rooms,step} from '../src/components/workspace/office-layout.ts';
+
+test('Auto counts slow demand frames across short camera trips without charging idle gaps',()=>{
+ for(const ms of [16,60]){
+  const frame=officeFrameBudget('Medium');
+  const changes=[];
+  for(let trip=0;trip<4;trip++){
+   assert.equal(frame(false,4),null);
+   assert.equal(frame(true,.3),null); // First tick after an idle demand interval.
+   for(let i=0;i<8;i++){
+    const next=frame(true,ms/1000);
+    if(next)changes.push(next);
+   }
+  }
+  assert.deepEqual(changes,ms===60?['Low']:[]);
+ }
+});
 
 test('inter-room camera travel clears glass partitions via the gallery even after walking to a bay edge',()=>{
  for(const start of rooms)for(const end of rooms){
@@ -97,6 +113,25 @@ test('the desk uses exact published scores even beside rounding boundaries',()=>
  assert.equal(tiny.scoreLabel,'<0.01%');
  const [excluded]=publishedPerformance(period('2026-10',10,{excluded:true}));
  assert.equal(excluded.scoreLabel,'—');
+});
+
+test('desk preserves six places and compares decimal targets by value across wire formats',()=>{
+ const now=period('2026-10',10);
+ for(const target of [5,'5','5.000000']){
+  assert.equal(publishedPerformance(now,period('2026-09',5,{target}))[0].delta,'-50.00');
+ }
+ for(const [a,b] of [['5','5.000001'],['99999999999999.000001','99999999999999.000002']]){
+  assert.equal(publishedPerformance(period('2026-10',5,{target:a}),period('2026-09',5,{target:b}))[0].delta,null);
+ }
+ const exact=(n:number,d:number)=>({numerator:String(n),denominator:String(d)});
+ assert.equal(formatKpiActual(exact(1,1000000)),'0.000001');
+ assert.equal(formatKpiActual(exact(9999999,1000000)),'9.999999');
+ assert.equal(formatKpiActual(exact(0,1)),'0.00');
+ assert.equal(formatKpiActual(exact(55,10)),'5.50');
+ assert.equal(formatKpiActual(exact(1,2000000)),'<0.000001');
+ assert.equal(formatKpiActual(exact(1,3)),'≈0.333333');
+ assert.equal(formatKpiActual(exact(2,3)),'≈0.666667');
+ assert.equal(formatKpiActual(null),'—');
 });
 
 test('published desk segments use the calculated score and distinguish missing scores from zero',()=>{

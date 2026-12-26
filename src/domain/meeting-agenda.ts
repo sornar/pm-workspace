@@ -10,6 +10,7 @@ interface AgendaItem {
  reasons:ReviewReason[];
 }
 interface AgendaGroup {
+ key:string;
  kind:WorkMapProject['kind'];
  name:string|null;
  href:string|null;
@@ -49,7 +50,7 @@ export function meetingAgenda(teams:readonly WorkMapTeam[],checkedAt:string,week
     if(!group){
      const params=visible&&weekStart&&(!teamId||project.teamReview)?new URLSearchParams({project:project.id,weekStart}):null;
      if(teamId)params?.set('team',teamId);
-     group={kind:project.kind,name:visible?project.name:null,href:params?'/project-review?'+params:null,items:[]};
+     group={key,kind:project.kind,name:visible?project.name:null,href:params?'/project-review?'+params:null,items:[]};
      byProject.set(key,group);
     }
     group.items.push({id:task.id,title:task.title,dueDate:task.dueDate,reasons});

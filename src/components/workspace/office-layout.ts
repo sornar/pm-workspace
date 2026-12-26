@@ -21,6 +21,22 @@ export function nextLevel(level:Level, frameMs:number):Level {
  if(frameMs<=1000/30)return level;
  return level==='Ultra'?'High':level==='High'?'Medium':'Low';
 }
+// Demand rendering stops between rooms. Keep active samples across trips,
+// ignoring the interval into the first frame and warming up once per level.
+export function officeFrameBudget(level:Level){
+ let moving=false,warmup=6,frames=0,seconds=0;
+ return (active:boolean,delta:number):Level|null=>{
+  const continuing=moving;
+  moving=active;
+  if(!continuing||!active||delta<=0||delta>.35||!Number.isFinite(delta))return null;
+  if(warmup>0){warmup--;return null}
+  seconds+=delta;
+  if(++frames<16)return null;
+  const next=nextLevel(level,1000*seconds/frames);
+  frames=0;seconds=0;
+  return next===level?null:next;
+ };
+}
 export function locationOf(room:Room){
  const index=rooms.indexOf(room);
  return {x:(index%3-1)*6.8,side:index<3?1:-1};

@@ -1,7 +1,7 @@
 import type {OverviewPage} from './overview-view.ts';
 import type {Task} from './model.ts';
 import type {KpiPeriodCard,KpiPeriodDetail,KpiPeriodRow} from './kpi-period-view.ts';
-import {formatKpiNumber,scoreKpi} from './kpi-period-calculations.ts';
+import {formatKpiNumber,sameKpiQuantity,scoreKpi} from './kpi-period-calculations.ts';
 import type {KpiExact} from './kpi-period-model.ts';
 
 export function officeSignals(overview:OverviewPage,items:readonly Task[]){
@@ -43,7 +43,7 @@ export function publishedPerformance(period:KpiPeriodDetail,previous?:KpiPeriodD
   previous.published?.formulaVersion===publication.formulaVersion?previous.published.rows:[];
  return publication.rows.map(row=>{
   const prior=comparable.find(p=>p.kpiId===row.kpiId&&p.definitionVersion===row.definitionVersion&&
-   p.aggregation===row.aggregation&&p.direction===row.direction&&p.unit===row.unit&&p.target===row.target);
+   p.aggregation===row.aggregation&&p.direction===row.direction&&p.unit===row.unit&&sameKpiQuantity(p.target,row.target));
   const current=publishedScore(row),past=prior?publishedScore(prior):null;
   return {row,score:current.score,before:past?.score??null,band:current.band,below:current.band==='BELOW',
    scoreLabel:current.label,beforeLabel:past?.label??'—',delta:pointChange(current.exact,past?.exact??null)};

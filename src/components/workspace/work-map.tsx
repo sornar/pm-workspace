@@ -147,6 +147,16 @@ function WorkMapTasks({detailTaskId,quality,setQuality,capacity,reduced,query,ov
   requestAnimationFrame(()=>stage.current?.closest('.workplace-layout')?.previousElementSibling?.scrollIntoView({block:'start'}));
  };
  const focusView=()=>stage.current?.querySelector('canvas')?.focus({preventScroll:true});
+ const openFallback=()=>{
+  setExpanded(false);onFlat(true);
+  requestAnimationFrame(()=>{
+   const panel=detail.current;
+   if(!panel||document.activeElement!==document.body)return;
+   const selected=panel.querySelector<HTMLButtonElement>(
+    '[data-agenda-filter][aria-pressed="true"],[data-performance-filter][aria-pressed="true"]');
+   (selected??panel).focus();
+  });
+ };
  const step=(dir:string)=>{const canvas=stage.current?.querySelector('canvas');canvas?.dispatchEvent(new CustomEvent('office-step',{detail:dir}));focusView()};
  if(error)return <div className="error-banner" role="alert"><span>{th?'ยังอ่านงานไม่ได้ กรุณาลองอีกครั้ง':'Work is unavailable. Please try again.'}</span><button type="button" className="button secondary" onClick={retry}>{th?'ลองอีกครั้ง':'Retry'}</button></div>;
  return <>
@@ -184,7 +194,7 @@ function WorkMapTasks({detailTaskId,quality,setQuality,capacity,reduced,query,ov
      <label>{th?'คุณภาพ':'Quality'} <select value={quality} onChange={e=>setQuality(e.target.value as Quality)}>{(['Auto','Ultra','High','Medium','Low'] as Quality[]).map((value,i)=><option key={value} value={value}>{th?['อัตโนมัติ','สูงสุด','สูง','ปานกลาง','ต่ำ'][i]:value}</option>)}</select></label>
     </div>
     <div className="workplace-stage" ref={stage}>
-     <WorkplaceScene worker={chosen} onSelect={()=>{enter('Team');requestAnimationFrame(()=>detail.current?.focus())}} playing={playing} turn={turn} resetId={resetId+visit} onFallback={()=>onFlat(true)} th={th}
+     <WorkplaceScene worker={chosen} onSelect={()=>{enter('Team');requestAnimationFrame(()=>detail.current?.focus())}} playing={playing} turn={turn} resetId={resetId+visit} onFallback={openFallback} th={th}
       displays={office.displays} destination={destination} walkPose={walkPose} onApproach={setRoom} room={room} onRoom={enter} walk={walk} reduced={reduced} night={night} quality={quality}
       desk={topics?{room:'Review',choices:topics,onChoose:focusDesk}
        :room==='KPI'?{room:'KPI',choices:office.choices,note:office.deskNote,onChoose:focusDesk}:undefined}/>

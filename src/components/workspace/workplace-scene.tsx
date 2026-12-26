@@ -5,7 +5,7 @@ import {Frustum,Matrix4,Group,LoadingManager,TextureLoader,DoubleSide,type Textu
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type {WorkplaceWorker} from '@/domain/work-map';
 import {CameraRig,type Navigation} from './office-camera';
-import {consolePose,consoleSegment,locationOf,rooms,profiles,nextLevel,signHeight,type Room,type Level,type Quality} from './office-layout';
+import {consolePose,consoleSegment,locationOf,rooms,profiles,officeFrameBudget,signHeight,type Room,type Level,type Quality} from './office-layout';
 import {deskChair,fitOut} from './office-furniture';
 import {consoleGlass,flooring,skyline,grain,roomReflections,signage,upholstery,type Display} from './office-materials';
 import type {Choice} from './desk-filters';
@@ -131,7 +131,7 @@ function Bay({room,wood,fabric,sky,floor,night,detail,shadows,display,onRoom,des
  </group>;
 }
 function FrameBudget({level,active,playing,travelling,lower}:{level:Level;active:boolean;playing:boolean;travelling:{current:boolean};lower:(level:Level)=>void}){
- const samples=useRef({skip:6,count:0,seconds:0});
+ const sample=useMemo(()=>officeFrameBudget(level),[level]);
  const firstFrame=useRef(true);
  useFrame(({gl,scene,camera},delta)=>{
   // Queue the compact room's shaders together before the first draw queries
@@ -140,17 +140,9 @@ function FrameBudget({level,active,playing,travelling,lower}:{level:Level;active
    firstFrame.current=false;
    if(level==='Low')gl.compile(scene,camera);
   }
-  const m=samples.current;
-  if(!active||level==='Low')return;
-  // Demand frames may be minutes apart. Only continuous work counts.
-  if((!playing&&!travelling.current)||delta>.35){m.skip=6;m.count=0;m.seconds=0;return}
-  if(delta<=0||m.skip-- > 0)return;
-  m.seconds+=delta;
-  if(++m.count===16){
-   const next=nextLevel(level,1000*m.seconds/m.count);
-   if(next!==level)lower(next);
-   samples.current={skip:6,count:0,seconds:0};
-  }
+  if(level==='Low')return;
+  const next=sample(active&&(playing||travelling.current),delta);
+  if(next)lower(next);
  });
  return null;
 }

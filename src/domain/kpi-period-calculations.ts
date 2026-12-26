@@ -41,6 +41,9 @@ export function validateKpiQuantity(value: unknown): KpiDecimal {
   quantity(value);
   return value as KpiDecimal;
 }
+export function sameKpiQuantity(a: KpiDecimal, b: KpiDecimal): boolean {
+  return compare(quantity(a), quantity(b)) === 0n;
+}
 export function kpiTimestampMilliseconds(value: unknown): number {return timestamp(value);}
 function unpack(value: KpiExact): Fraction {
   if (!value || typeof value.numerator !== 'string' || typeof value.denominator !== 'string'
@@ -211,7 +214,20 @@ export function calculateKpiScorecard(rows: readonly KpiScoreInput[]): KpiScorec
     scoreCoverageBps: effective ? scored * 10000 / effective : 0,
     effectiveWeightBps: effective, excludedWeightBps: excluded};
 }
-/** Round half up only here, never through the approximate JavaScript number projection. */
+/** Keep exact NUMERIC(20,6) values visible next to their target. A ratio or
+ * mean can have more precision than its inputs, so mark any approximation. */
+export function formatKpiActual(value: KpiExact | null): string {
+  if (value === null) return '—';
+  const [n, d] = unpack(value), scale = 1_000_000n, scaled = n * scale;
+  if (n > 0n && scaled < d) return '<0.000001';
+  const remainder = scaled % d;
+  const units = scaled / d + (remainder * 2n >= d ? 1n : 0n);
+  let decimals = String(units % scale).padStart(6, '0');
+  while (decimals.length > 2 && decimals.endsWith('0')) decimals = decimals.slice(0, -1);
+  return (remainder ? '≈' : '') + String(units / scale) + '.' + decimals;
+}
+
+/** Round scores half up without going through the approximate number projection. */
 export function formatKpiNumber(value: KpiExact | null): string {
   if (value === null) return '—';
   const [n, d] = unpack(value), scaled = n * 100n;

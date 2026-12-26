@@ -53,7 +53,21 @@ test('meeting table and accessible list share scoped work and hand off to the sa
  await expect(agenda).toContainText('Blocked task');
  await expect(agenda).not.toContainText('Review task');
  const blocked=agenda.locator('[data-agenda-task="blocked"]');
+ const blockedPath=h.origin+'/api/task-detail?taskId=blocked';
+ await page.route(blockedPath,route=>route.fulfill({status:503,json:{error:{code:'UNAVAILABLE',message:'Unavailable'}}}),{times:2});
+ const failure=page.getByTestId('entity-unavailable');
  await blocked.press('Enter');
+ await expect(failure).toBeVisible();
+ await expect(agenda).toBeVisible();
+ await expect(choice('BLOCKED')).toHaveAttribute('aria-pressed','true');
+ await failure.getByRole('button',{name:'Dismiss'}).click();
+ await expect(failure).toHaveCount(0);
+ await expect(page).toHaveURL(h.origin+'/');
+ await expect(blocked).toBeVisible();
+ await blocked.press('Enter');
+ await expect(failure).toBeVisible();
+ await expect(agenda).toBeVisible();
+ await failure.getByRole('button',{name:'Retry'}).click();
  const detail=page.getByRole('dialog');
  await expect(detail).toContainText('Blocked task');
  await page.keyboard.press('Escape');
@@ -71,6 +85,23 @@ test('meeting table and accessible list share scoped work and hand off to the sa
  await expect(canvas).toBeVisible();
  await expect(canvas).toHaveAttribute('aria-label','Explore the office with the arrow keys');
  await expect(choice('BLOCKED')).toHaveAttribute('aria-pressed','true');
+ async function recoverDesk(bay:'Review'|'KPI',active:ReturnType<typeof choice>){
+  await canvas.scrollIntoViewIfNeeded();
+  await canvas.evaluate(el=>{
+   const ext=(el as HTMLCanvasElement).getContext('webgl2')?.getExtension('WEBGL_lose_context');
+   if(!ext)throw Error('Expected a loss-capable WebGL context');
+   ext.loseContext();
+  });
+  await map.getByRole('button',{name:'Open 2D list'}).click();
+  await expect(canvas).toHaveCount(0);
+  await expect(active).toHaveAttribute('aria-pressed','true');
+  await expect(active).toBeFocused();
+  await map.getByRole('button',{name:'Back to room'}).click();
+  await expect(map.locator('[data-room="'+bay+'"]')).toBeFocused();
+  await map.getByRole('button',{name:'3D',exact:true}).click();
+  await expect(canvas).toBeVisible();
+  await expect(active).toHaveAttribute('aria-pressed','true');
+ }
  // Project the actual panel centre into CSS pixels. Exercise canvas hit testing
  // and pointer events rather than invoking a handler or a hidden HTML control.
  async function pick(segment:0|1|2,touch=false,bay:'Review'|'KPI'='Review'){
@@ -111,6 +142,7 @@ test('meeting table and accessible list share scoped work and hand off to the sa
  await expect(agenda).toContainText('Review task');
  await agenda.getByRole('button',{name:'Back to room'}).click();
  await expect(canvas).toBeFocused();
+ await recoverDesk('Review',choice('IN_REVIEW'));
  assert.ok(readsBefore>0);
  assert.equal(reads,afterDrawer,'Selecting agenda items must use the current scoped page');
  const kpis=map.locator('.office-panel'),band=(value:string)=>kpis.locator('[data-performance-filter="'+value+'"]');
@@ -128,6 +160,7 @@ test('meeting table and accessible list share scoped work and hand off to the sa
   await expect(band('ALL')).toHaveCount(0);
  }finally{releaseDetail()}
  await expect(kpis).toContainText('KPI unavailable');
+ await expect(kpis.locator('a[href*="?period="]')).toHaveCount(0);
  await expect(kpis).not.toContainText('Visible KPI');
  await page.route(detailPath,async route=>{
   const response=await route.fetch(),body=await response.json();
@@ -135,10 +168,12 @@ test('meeting table and accessible list share scoped work and hand off to the sa
  },{times:1});
  await kpis.getByRole('button',{name:'Retry KPI',exact:true}).click();
  await expect(kpis).toContainText('Period changed');
+ await expect(kpis.locator('a[href*="?period="]')).toHaveCount(0);
  await expect(kpis).not.toContainText('Visible KPI');
  await kpis.getByRole('button',{name:/Refresh periods/}).click();
  await expect(kpis).toContainText('Visible KPI');
  await expect(kpis.locator('article')).toContainText('0.00%');
+ await expect(kpis.locator('a[href*="?period="]')).toHaveCount(1);
  await expect(kpis.locator('article')).toContainText('2026-07');
  await expect(kpis.locator('article')).toContainText('-100.00 percentage points');
  await pick(1,false,'KPI');
@@ -163,6 +198,9 @@ test('meeting table and accessible list share scoped work and hand off to the sa
  assert.deepEqual(kpiAxe.violations.map(v=>v.id),[]);
  await kpis.getByRole('button',{name:'Back to room'}).click();
  await expect(canvas).toBeFocused();
+ await band('MET').click();
+ await recoverDesk('KPI',band('MET'));
+ await expect(kpis.locator('article')).toContainText('100.00%');
  await page.setViewportSize({width:1280,height:900});
  await room.click();
  await map.getByRole('combobox',{name:'Map status'}).selectOption('BLOCKED');
@@ -243,5 +281,61 @@ test('meeting table and accessible list share scoped work and hand off to the sa
  assert.deepEqual(escaped,[]);assert.deepEqual(errors,[]);
  assert.equal(h.metrics.browserMutations,0);
  assert.equal(h.metrics.aggregateRequests,0);
+ h.assertEnvironmentIsolated();
+});
+
+test('a delayed denial for a comparison period clears every part of the KPI desk until a new authorized list',{timeout:100000},async t=>{
+ const h=await postgresBrowserHarness({kpiPeriods:true,kpiHistory:true});
+ t.after(()=>h.close());
+ const browser=await chromium.launch({headless:true,executablePath:process.env.PM_TEST_CHROMIUM_EXECUTABLE});
+ t.after(()=>browser.close());
+ const page=await browser.newPage({reducedMotion:'reduce'});
+ await page.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ const earlier=h.origin+'/api/kpi-periods/period-earlier',current=h.origin+'/api/kpi-periods/period-closed';
+ let release!:()=>void,lists=0;
+ const waitForRevocation=new Promise<void>(resolve=>{release=resolve});
+ await page.route('**/*',route=>{
+  const url=new URL(route.request().url());
+  if(url.origin!==h.origin&&!['blob:','data:'].includes(url.protocol))return route.abort();
+  if(url.pathname==='/api/kpi-periods')lists++;
+  return route.continue();
+ });
+ await page.goto(h.origin+'/__test/session/alice');
+ await page.goto(h.origin+'/');
+ await page.getByRole('button',{name:'3D workspace',exact:true}).click();
+ const map=page.locator('.workmap'),desk=map.locator('.office-panel');
+ const checkHidden=async()=>{
+  await expect(desk).toContainText('KPI access changed');
+  await expect(desk).not.toContainText(/Visible KPI|period-closed|2026-09|2026-07|MASTER_ORDER_ALLOCATION|0\.00%/);
+  await expect(desk.locator('article,select,[data-performance-filter],a[href*="?period="],a[href^="/outcomes?kpi="]')).toHaveCount(0);
+  await expect(desk.getByRole('button',{name:'Retry previous period'})).toHaveCount(0);
+ };
+ await page.route(earlier,async route=>{await waitForRevocation;await route.continue()},{times:1});
+ const requested=page.waitForRequest(earlier);
+ await map.locator('[data-room="KPI"]').click();
+ const result=page.waitForResponse(earlier);
+ try{
+  await requested;
+  await expect(desk).toContainText('Visible KPI');
+  await expect(desk.locator('a[href^="/outcomes?kpi="]')).toHaveCount(1);
+  await h.memberTeamActive('alice',false);
+ }finally{release()}
+ assert.equal((await result).status(),403);
+ await checkHidden();
+ const retry=desk.getByRole('button',{name:'Reload authorized periods'});
+ const before=lists;
+ await h.memberTeamActive('alice',true);
+ // Challenge the current read too. A completed sibling must never restore data.
+ await page.route(current,route=>route.fulfill({status:401,json:{error:{code:'UNAUTHORIZED',message:'Expired'}}}),{times:1});
+ const denied=page.waitForResponse(current);
+ await retry.click();
+ assert.equal((await denied).status(),401);
+ await checkHidden();
+ assert.equal(lists,before+1);
+ await retry.click();
+ await expect(desk).toContainText('Visible KPI');
+ await expect(desk).toContainText('-100.00 percentage points');
+ assert.equal(lists,before+2);
+ assert.equal(h.metrics.browserMutations,0);
  h.assertEnvironmentIsolated();
 });
