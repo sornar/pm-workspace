@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {activeRunCount,forecast} from './forecast-hosted-ci.mjs';
+import {activeRunCount,cacheReserve,forecast,forecastForCheckout,inspectWorkflowSource} from './forecast-hosted-ci.mjs';
 
 const now = Date.parse('2026-12-15T01:10:00Z');
 const queue=['queued','pending','waiting','requested','in_progress'].map(status=>({status,count:0}));
@@ -81,4 +81,91 @@ test('five distinct nonnegative queue states are mandatory even for an idle repo
   assert.equal(activeRunCount(busy),2);
   assert.equal(run({queue:busy}).status,'RESOURCE_BLOCKED');
   assert.equal(run({queue:busy,activeJobs:2}).status,'RESOURCE_BLOCKED');
+});
+
+// No owner billing, private minutes or cross-repository counts are available.
+const repoOnly={...known,scope:'public-repository',plan:null,freeBlockedOverage:null,freeSlots:null,
+  sharedBytes:null,storageGBHours:null,extraVerifyOnlyRuns:1,repoBytes:41602,cacheBytes:8922980299,
+  cacheGrowthBytes:1055814190,repository:{
+    name:'sornar/pm-workspace',defaultBranch:'main',mainProtected:true,workflowId:387254580,
+    workflowPath:'.github/workflows/verify.yml',workflowState:'active',candidate:known.candidate,
+    workflows:['package-preview.yml','verify.yml'],
+    pins:{
+      verify:'726d729eccbedc36c3321f627f71e0d74dbe6f1ba4448143a3993ce6650bc2eb',
+      packaging:'3d9648f346c68aefd13ab64f45e8f89c1ca3ffaf32ad01ddbed96c5f55fd41cc',
+      writer:'a45290e3da37c61e6b99801cf6c851e5ffff126c7d7becc771cebc0f64659fe9',
+      packager:'d8dcd017b4b6a6dba93baec15b590d13ece0c2ddac4678423a332eee02309a3b',
+    },
+    planCeiling:'Free',additionalUSD:0,mandatoryOnly:true,cacheLimitGB:10,cacheAccess:'observed',
+    largestNpmBytes:146390321,largestCodeqlBytes:136792859,
+  }};
+const publicRun=(patch={},details={})=>forecast({...repoOnly,...patch,repository:{...repoOnly.repository,...details}},now);
+
+test('public repository evidence prices the exact standard workflow without claiming account capacity',()=>{
+  const p=publicRun({linuxMinutes:2000});
+  assert.deepEqual(p.reasons,[]);
+  assert.equal(p.status,'REVIEW_REQUIRED');
+  assert.equal(p.forecastComputeUSD,0);
+  assert.equal(p.minimum,235);
+  assert.equal(p.peak,53041602);
+  assert.equal(p.peakWithShared,null);
+  assert.equal(p.cachePeak,9978794489);
+  assert.equal(p.concurrent,1);
+  assert.equal(p.dispatch,false);
+  assert.equal(publicRun({}, {cacheLimitGB:null,cacheAccess:'payment-method-required'}).status,'REVIEW_REQUIRED');
+  assert.equal(forecast({...repoOnly,scope:undefined},now).status,'RESOURCE_BLOCKED');
+});
+
+test('repository rules require reviewed identity, explicit zero cost policy and exact workflow pins',()=>{
+  for(const details of [{name:'other/repo'},{defaultBranch:'dev'},{mainProtected:false},{workflowId:1},
+    {workflowState:'disabled_manually'},{workflowPath:'.github/workflows/other.yml'},{candidate:'a'.repeat(40)},
+    {workflows:['package-preview.yml','verify.yml','extra.yml']},{pins:null},
+    ...Object.keys(repoOnly.repository.pins).map(k=>({pins:{...repoOnly.repository.pins,[k]:'0'.repeat(64)}})),
+    {planCeiling:'Pro'},{additionalUSD:1},{additionalUSD:null},{cacheLimitGB:11},{cacheLimitGB:null},
+    {cacheLimitGB:null,cacheAccess:'forbidden'},{cacheAccess:'forbidden'},{cacheAccess:undefined},
+    {cacheAccess:'payment-method-required'},{mandatoryOnly:false},{largestNpmBytes:0},{largestCodeqlBytes:null}]){
+    assert.equal(publicRun({},details).status,'RESOURCE_BLOCKED',JSON.stringify(details));
+  }
+  assert.equal(forecast({...repoOnly,repository:null},now).status,'RESOURCE_BLOCKED');
+});
+
+test('public mode cannot mask contrary evidence, stale observations, nonstandard runners, runs or storage pressure',()=>{
+  for(const patch of [{plan:'Pro'},{freeBlockedOverage:false},{scope:'new'},{freeSlots:0},{freeSlots:-1},
+    {storageGBHours:372},{sharedBytes:490000000},{visibility:'private'},{repositoryId:3},{actionsEnabled:false},
+    {standardHosted:false},{runner:'self-hosted'},{securityReviewed:false},{fairUseReviewed:false},
+    {expected:'c'.repeat(40)},{candidate:'x',expected:'x'},{asOf:new Date(now-900001).toISOString()},
+    {queue:queue.slice(1)},{queue:[null,...queue.slice(1)]},{queue:[{status:'queued',count:1},...queue.slice(1)]},
+    {unreconciledRuns:1},{activeJobs:1},{repoBytes:null},{repoBytes:447000001},{repoBytes:-1},
+    {cacheBytes:null},{cacheGrowthBytes:0},{cacheGrowthBytes:1055814189},{cacheGrowthBytes:1077019702},
+    {remaining:['main']},{extraPackagedRuns:null},{extraVerifyOnlyRuns:5}]){
+    const p=publicRun(patch);
+    assert.equal(p.status,'RESOURCE_BLOCKED',JSON.stringify(patch));
+    assert.equal(p.dispatch,false);
+  }
+  assert.equal(publicRun({cacheGrowthBytes:1077019701,repoBytes:447000000}).status,'REVIEW_REQUIRED');
+  assert.equal(publicRun({remaining:['main'],verifiedOmissions:true,extraVerifyOnlyRuns:0}).status,'REVIEW_REQUIRED');
+});
+
+test('public planning leaves private meters unavailable and enforces cache and recovery bounds',()=>{
+  assert.equal(publicRun({cycle:null,reset:null}).status,'REVIEW_REQUIRED');
+  assert.equal(publicRun({cycle:null,reset:null,storageGBHours:10}).status,'RESOURCE_BLOCKED');
+  assert.equal(publicRun({}, {cacheLimitGB:9}).status,'RESOURCE_BLOCKED');
+  assert.equal(publicRun({sharedBytes:446958399}).status,'RESOURCE_BLOCKED');
+  assert.equal(publicRun({sharedBytes:446958398}).peakWithShared,500000000);
+  assert.equal(cacheReserve(5,146390321,136792859),1055814190);
+  for(const n of [null,undefined,0,-1,1.5,'1',Number.MAX_SAFE_INTEGER]){
+    assert.equal(cacheReserve(n,146390321,136792859),null);
+    assert.equal(cacheReserve(5,n,136792859),null);
+    assert.equal(cacheReserve(5,146390321,n),null);
+  }
+});
+
+test('operator CLI refuses invalid revisions and snapshots without matching local Git objects',()=>{
+  for (const invalid of ['HEAD','--help','../other',null,['0'.repeat(40)]])
+    assert.throws(()=>inspectWorkflowSource(invalid),/Invalid candidate/);
+  const p=forecastForCheckout(repoOnly,'./non-existent-object-store',now);
+  assert.equal(p.status,'RESOURCE_BLOCKED');
+  assert.equal(p.forecastComputeUSD,null);
+  assert.equal(p.dispatch,false);
+  assert.deepEqual(forecastForCheckout(known,'./non-existent-object-store',now),run({}));
 });

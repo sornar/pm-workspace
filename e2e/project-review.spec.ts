@@ -52,17 +52,35 @@ test('meeting brief uses the signed-in demo report end to end without a model or
  await expect(create).toBeEnabled();
 });
 
-test('meeting brief is opt-in, shows scoped numbers, and switches to a local Thai brief on mobile',async({page})=>{
+function outsideBriefApp(url:URL,origin:string){
+ return (url.protocol==='https:'||url.protocol==='http:')&&url.origin!==origin;
+}
+
+test('meeting brief network guard checks the full app origin',()=>{
+ const origin='http://localhost:3100';
+ expect(outsideBriefApp(new URL('/api/project-review/brief',origin),origin)).toBe(false);
+ expect(outsideBriefApp(new URL('data:text/plain,fixture'),origin)).toBe(false);
+ for(const target of ['https://api.openai.com/v1/responses','https://example.invalid/api/project-review/brief',
+  'http://localhost:3101/','https://localhost:3100/','http://localhost.example.invalid:3100/']){
+  expect(outsideBriefApp(new URL(target),origin)).toBe(true);
+ }
+});
+
+test('meeting brief is opt-in, shows scoped numbers, and switches to a local Thai brief on mobile',async({page,baseURL})=>{
  const snapshot=reviewPage();
  const sent:Array<{url:string;body:unknown;csrf:boolean}>=[];
- const direct:string[]=[];
- page.on('request',request=>{if(new URL(request.url()).hostname.endsWith('openai.com'))direct.push(request.method());});
+ const origin=new URL('/',baseURL).origin;
+ const externalMethods:string[]=[];
+ const external=(url:URL)=>outsideBriefApp(url,origin);
+ page.on('request',request=>{if(external(new URL(request.url())))externalMethods.push(request.method());});
  await page.route('**/api/project-review?*',route=>route.fulfill({json:snapshot}));
  await page.route('**/api/project-review/brief?*',route=>{
   const request=route.request();
   sent.push({url:request.url(),body:request.postDataJSON(),csrf:Boolean(request.headers()['x-csrf-token'])});
   return route.fulfill({json:sent.length===1?{source:'arsa',focus:'overdue',question:'Which deadline should we renegotiate first?'}:{source:'local'}});
  });
+ // Playwright checks routes in reverse order. Refuse external traffic before matching any API mock.
+ await page.route(external,route=>route.abort('blockedbyclient'));
  await login(page);
  const brief=page.getByRole('region',{name:'Meeting brief',exact:true});
  await expect(brief).toContainText('Only task counts');
@@ -73,7 +91,7 @@ test('meeting brief is opt-in, shows scoped numbers, and switches to a local Tha
  await expect(brief).toContainText('Blocked 1 · Overdue 1 (tasks may overlap)');
  await expect(brief).toContainText('Which deadline should we renegotiate first?');
  await expect(brief).toContainText('ARSA');
- expect(sent).toEqual([{url:'http://localhost:3100/api/project-review/brief?project=fixture-project&weekStart='+week,body:{language:'en',snapshot:'3/1/2/1/1/0/0'},csrf:true}]);
+ expect(sent).toEqual([{url:origin+'/api/project-review/brief?project=fixture-project&weekStart='+week,body:{language:'en',snapshot:'3/1/2/1/1/0/0'},csrf:true}]);
  await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(value:string)=>{document.body.dataset.brief=value;}}});});
  await brief.getByRole('button',{name:'Copy brief'}).click();
  await expect(brief).toContainText('Copied');
@@ -92,7 +110,7 @@ test('meeting brief is opt-in, shows scoped numbers, and switches to a local Tha
  expect(sent[1].body).toEqual({language:'th',snapshot:'3/1/2/1/1/0/0'});
  expect(await thai.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
  expect((await new AxeBuilder({page}).include('.review-brief').analyze()).violations).toEqual([]);
- expect(direct).toEqual([]);
+ expect(externalMethods).toEqual([]);
 });
 
 test('meeting brief drops late answers across owner changes, handles outages and removes revoked data',async({page})=>{

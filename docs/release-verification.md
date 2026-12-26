@@ -32,7 +32,9 @@ npm run release:verify -- manifest.json candidate-repo --evidence complete-bundl
 | G3 | UTF-8 CSV, dependency audit และ automated acceptance ของ role scope, RLS, secrets และ data integrity |
 | G4 | Automated acceptance สำหรับ desktop, mobile, Thai, English, accessibility และ performance |
 | G5 | Git provenance, GitHub run/attempt, protected Preview, artifact identity, database compatibility, rollback และ standing authorization ที่ครอบคลุม exact candidate หลัง promote ต้องอ่าน alias, source และ smoke จาก canonical domain |
-| G6 | GitHub Free/Actions headroom, Vercel Hobby eligibility/headroom, Supabase Free/headroom, ARSA eligible usage หรือหลักฐาน 0 requests และค่าใช้จ่ายเพิ่มเป็นศูนย์ |
+| G6 | GitHub Free และ [หลักฐาน Actions ของ Public repo](quota-aware-ci.md#g6-for-the-public-repository), Vercel Hobby eligibility/headroom, Supabase Free/headroom, ARSA eligible usage หรือหลักฐาน 0 requests และค่าใช้จ่ายเพิ่มเป็นศูนย์ |
+
+ยืนยันต้นทุนงาน GitHub จาก repo และ SHA ที่จะใช้จริง ตรวจคิว พื้นที่ artifact แคช และส่วนสำรองก่อนส่งทีละงาน บันทึกข้อมูลระดับบัญชีที่ไม่ได้อ่านเป็น `null` ผล `REVIEW_REQUIRED` ใช้ประกอบการตรวจเท่านั้น การลงนาม G6 ทั้งห้ารายการและการตรวจอายุหลักฐานโดย release host ยังคงบังคับ
 
 กรณี automated acceptance ผูกแต่ละ receipt กับผลทดสอบที่ตรวจย้อนกลับได้ในชุดเดียวกับ SHA รวม role workflows ที่ใช้ environment ตรงกับ release plan หลักฐานเหล่านี้แทน Manual UAT ตาม [Release status](../RELEASE_STATUS.md) สถานะ PASS, FAIL, BLOCKED และ NOT_APPLICABLE รายงานตามสิ่งที่ทดสอบได้จริง G6 ต้องผ่านเสมอ
 

@@ -1,10 +1,14 @@
 # SmartKPI Release Status
 
-## 25 ธันวาคม 2026 · 2.10.0 · TESTING
+## 26 ธันวาคม 2026 · 2.10.0 · PRODUCTION_VERIFIED
 
-[สรุปประชุมและป้ายสำนักงาน 3D](docs/releases/2.10.0.md) อยู่ระหว่างตรวจสอบในเครื่อง ทดสอบกับ PostgreSQL 17 และบัญชีสาธิตแล้ว การทดสอบ Responses ใช้ตัวจำลองและไม่ใช้คีย์จริง
+[SmartKPI](https://smartkpi.vercel.app/) ให้บริการ [2.10.0](docs/releases/2.10.0.md) จาก [`2a254e6`](https://github.com/sornar/pm-workspace/commit/2a254e6e07fcdacb6b63d3cf4b2a9afd7bf705bf) แล้ว สร้างและคัดลอกสรุปประชุมภาษาไทยหรืออังกฤษได้จาก Weekly Project Review ป้ายห้องในสำนักงาน 3D อ่านได้ชัดขึ้นในมุมที่กำหนด รุ่นนี้ใช้คำถามจากรายงานในระบบ
 
-Production ยังคงเป็น 2.9.1 การเผยแพร่รุ่นใหม่ต้องยืนยัน Hosted CI, Protected Preview, G1–G6 และสิทธิ์ดำเนินการกับคู่รุ่นจริง ใช้ 2.9.1 เป็นรุ่นสำรองโดยไม่ต้องย้ายฐานข้อมูล
+ตรวจ [Primary](https://github.com/sornar/pm-workspace/actions/runs/51873660536/attempts/1) และ [Fallback](https://github.com/sornar/pm-workspace/actions/runs/51870952575/attempts/1) แยกตาม commit ผ่าน Protected Preview และ G1–G6 ครบ Stage 29/29, Promote 33/33 และ enforce 36/36 ระบบเปิดเขียนเฉพาะ 2.10.0 และคืน Auto-assign แล้ว ไฟล์หลักของทั้งสองฟีเจอร์ตรงกับแพ็กเกจที่ตรวจไว้ เก็บ 2.9.1 ไว้กู้คืนอย่างน้อย 14 วัน
+
+ตรวจสุขภาพ ความพร้อม และการปฏิเสธคำขอที่ไม่ได้เข้าสู่ระบบผ่าน 6 ครั้งใน 611.83 วินาที ตรวจซ้ำสิทธิ์เขียนหลังจบช่วงเฝ้าระวัง บันทึก Change Log สำเร็จหนึ่งครั้ง การตรวจพื้นที่หลังเผยแพร่เสร็จสมบูรณ์ ไม่มีไฟล์เข้าเกณฑ์ลบ
+
+ตรวจการรวมโค้ดเข้า main แยกจากการเผยแพร่ [Verify รอบแรก](https://github.com/sornar/pm-workspace/actions/runs/51894053076/attempts/1) ผ่านทั้ง 8 ชุด แต่ CodeQL พบการเปรียบเทียบชื่อโดเมนด้วยส่วนท้ายในชุดทดสอบ Playwright จึงเปลี่ยนให้ตรวจ origin เต็มและปิดกั้น HTTP(S) ภายนอกก่อนจับคู่ API จำลอง การแก้นี้ไม่เปลี่ยนโค้ดที่ให้บริการ
 
 ## 20 ธันวาคม 2026 · 2.9.1 · PRODUCTION_VERIFIED
 
