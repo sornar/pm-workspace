@@ -30,6 +30,198 @@ async function login(page:Page,member='Pakkad · Demo PM',team?:string) {
 }
 const review=(page:Page)=>page.getByRole('region',{name:'Weekly project review',exact:true});
 
+test('meeting brief uses the signed-in demo report end to end without a model or a browser key',async({page})=>{
+ await page.addInitScript(()=>localStorage.setItem('pm-language','en'));
+ await page.goto('/project-review?project=prj_allocation&weekStart='+week);
+ await page.getByRole('button',{name:/Pakkad · Demo PM/}).click();
+ const brief=page.getByRole('region',{name:'Meeting brief',exact:true});
+ const create=brief.getByRole('button',{name:'Create brief',exact:true});
+ await expectTouchTarget(create);
+ const incoming=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/project-review/brief');
+ await create.click();
+ const response=await incoming;
+ expect(response.status()).toBe(200);
+ expect(response.headers()['cache-control']).toBe('no-store');
+ expect(await response.json()).toEqual({source:'local'});
+ expect(response.request().headers().authorization).toBeUndefined();
+ await expect(brief).toContainText('Local brief');
+ await expect(brief).toContainText('Which blocker can the team remove first?');
+ await expect(brief).not.toContainText('ARSA');
+ await expect(brief.getByRole('button',{name:'Copy brief'})).toBeVisible();
+ await brief.getByRole('button',{name:'Hide brief'}).click();
+ await expect(create).toBeEnabled();
+});
+
+function outsideBriefApp(url:URL,origin:string){
+ return (url.protocol==='https:'||url.protocol==='http:')&&url.origin!==origin;
+}
+
+test('meeting brief network guard checks the full app origin',()=>{
+ const origin='http://localhost:3100';
+ expect(outsideBriefApp(new URL('/api/project-review/brief',origin),origin)).toBe(false);
+ expect(outsideBriefApp(new URL('data:text/plain,fixture'),origin)).toBe(false);
+ for(const target of ['https://api.openai.com/v1/responses','https://example.invalid/api/project-review/brief',
+  'http://localhost:3101/','https://localhost:3100/','http://localhost.example.invalid:3100/']){
+  expect(outsideBriefApp(new URL(target),origin)).toBe(true);
+ }
+});
+
+test('meeting brief is opt-in, shows scoped numbers, and switches to a local Thai brief on mobile',async({page,baseURL})=>{
+ const snapshot=reviewPage();
+ const sent:Array<{url:string;body:unknown;csrf:boolean}>=[];
+ const origin=new URL('/',baseURL).origin;
+ const externalMethods:string[]=[];
+ const external=(url:URL)=>outsideBriefApp(url,origin);
+ page.on('request',request=>{if(external(new URL(request.url())))externalMethods.push(request.method());});
+ await page.route('**/api/project-review?*',route=>route.fulfill({json:snapshot}));
+ await page.route('**/api/project-review/brief?*',route=>{
+  const request=route.request();
+  sent.push({url:request.url(),body:request.postDataJSON(),csrf:Boolean(request.headers()['x-csrf-token'])});
+  return route.fulfill({json:sent.length===1?{source:'arsa',focus:'overdue',question:'Which deadline should we renegotiate first?'}:{source:'local'}});
+ });
+ // Playwright checks routes in reverse order. Refuse external traffic before matching any API mock.
+ await page.route(external,route=>route.abort('blockedbyclient'));
+ await login(page);
+ const brief=page.getByRole('region',{name:'Meeting brief',exact:true});
+ await expect(brief).toContainText('Only task counts');
+ expect(sent).toEqual([]);
+ await brief.getByRole('button',{name:'Create brief',exact:true}).press('Enter');
+ await expect(brief).toContainText('1 of 3 complete · 2 open');
+ await expect(brief).toContainText('8h planned · 2h recorded');
+ await expect(brief).toContainText('Blocked 1 · Overdue 1 (tasks may overlap)');
+ await expect(brief).toContainText('Which deadline should we renegotiate first?');
+ await expect(brief).toContainText('ARSA');
+ expect(sent).toEqual([{url:origin+'/api/project-review/brief?project=fixture-project&weekStart='+week,body:{language:'en',snapshot:'3/1/2/1/1/0/0'},csrf:true}]);
+ await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(value:string)=>{document.body.dataset.brief=value;}}});});
+ await brief.getByRole('button',{name:'Copy brief'}).click();
+ await expect(brief).toContainText('Copied');
+ const copy=await page.locator('body').getAttribute('data-brief');
+ expect(copy).toContain('tasks may overlap');
+ expect(copy).toContain(week);expect(copy).toContain('ARSA');expect(copy).not.toContain('fixture-project');
+ snapshot.weeklyHours=null;snapshot.sources.fte.status='unavailable';
+ await showRefreshedThaiReview(page,snapshot);
+ const thai=page.getByRole('region',{name:'สรุปสำหรับประชุม',exact:true});
+ await expect(thai).not.toContainText('renegotiate');
+ const create=thai.getByRole('button',{name:'สร้างสรุป',exact:true});
+ await expectTouchTarget(create);await create.click();
+ await expect(thai).toContainText('สรุปจากรายงาน');
+ await expect(thai).toContainText('ไม่มีข้อมูล FTE');
+ await expect(thai).toContainText('เสร็จแล้ว 1 จาก 3');
+ expect(sent[1].body).toEqual({language:'th',snapshot:'3/1/2/1/1/0/0'});
+ expect(await thai.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+ expect((await new AxeBuilder({page}).include('.review-brief').analyze()).violations).toEqual([]);
+ expect(externalMethods).toEqual([]);
+});
+
+test('meeting brief drops late answers across owner changes, handles outages and removes revoked data',async({page})=>{
+ let release!:()=>void;
+ const pending=new Promise<void>(resolve=>{release=resolve;});
+ let requests=0;
+ await page.route('**/api/project-review?*',route=>{
+  const snapshot=reviewPage();
+  snapshot.query.ownerId=new URL(route.request().url()).searchParams.get('owner')??undefined;
+  return route.fulfill({json:snapshot});
+ });
+ await page.route('**/api/project-review/brief?*',async route=>{
+  requests++;
+  if(requests===1){
+   await pending;return route.fulfill({json:{source:'arsa',focus:'blocked',question:'Old scope question?'}});
+  }
+  if(requests===2)return route.fulfill({status:503,json:{error:{code:'UPSTREAM',message:'PRIVATE'}}});
+  if(requests===3)return route.fulfill({status:409,json:{error:{code:'REVIEW_CHANGED',message:'PRIVATE'}}});
+  return route.fulfill({status:403,json:{error:{code:'FORBIDDEN',message:'PRIVATE'}}});
+ });
+ await login(page);
+ const brief=page.getByRole('region',{name:'Meeting brief',exact:true});
+ const create=brief.getByRole('button',{name:'Create brief',exact:true});
+ await create.click();await expect.poll(()=>requests).toBe(1);
+ await expect(brief.getByRole('button')).toBeDisabled();
+ await review(page).getByRole('combobox',{name:'Owner',exact:true}).selectOption('demo_mali');
+ await expect(create).toBeEnabled();release();
+ await create.click();await expect(brief).toContainText('Local brief');
+ await expect(brief).not.toContainText('Old scope');await expect(brief).not.toContainText('PRIVATE');
+ await brief.getByRole('button',{name:'Hide brief'}).click();
+ await create.click();await expect(brief).toContainText('Task counts changed');
+ await brief.getByRole('button',{name:'Refresh review'}).click();
+ await create.click();await expect(brief).toHaveCount(0);
+ await expect(review(page)).not.toContainText('Current blocked task');
+ await expect(review(page)).not.toContainText('PRIVATE');
+});
+
+for(const team of [undefined,'team-fixture']){
+ test('meeting brief distinguishes owner tasks and visible '+(team?'team':'project')+' hours on screen and clipboard',async({page})=>{
+  const snapshot=reviewPage();
+  snapshot.query.teamId=team;
+  await page.route('**/api/project-review?*',route=>{
+   snapshot.query.ownerId=new URL(route.request().url()).searchParams.get('owner')??undefined;
+   return route.fulfill({json:snapshot});
+  });
+  await page.route('**/api/project-review/brief?*',route=>route.fulfill({json:{source:'local'}}));
+  await login(page,'Pakkad · Demo PM',team);
+  await review(page).getByRole('combobox',{name:'Owner',exact:true}).selectOption('demo_mali');
+  await expect(review(page).getByText('Tasks assigned to',{exact:false})).toBeVisible();
+  await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(value:string)=>{document.body.dataset.brief=value;}}});});
+  for(const th of [false,true]){
+   if(th)await showRefreshedThaiReview(page,snapshot);
+   const brief=page.getByRole('region',{name:th?'สรุปสำหรับประชุม':'Meeting brief',exact:true});
+   await brief.getByRole('button',{name:th?'สร้างสรุป':'Create brief',exact:true}).click();
+   const scope=th?'งานล่าสุดของผู้รับผิดชอบที่เลือก':'Current tasks for the selected owner';
+   const effort=th?(team?'ทุกงานที่ดูได้ในโปรเจกต์และทีมที่เลือก':'ทุกงานที่ดูได้ในโปรเจกต์นี้')
+    :(team?'All visible project tasks for this team':'All visible tasks in this project');
+   await expect(brief).toContainText(scope);
+   await expect(brief).toContainText(effort);
+   await brief.getByRole('button',{name:th?'คัดลอกสรุป':'Copy brief',exact:true}).click();
+   await expect(brief).toContainText(th?'คัดลอกแล้ว':'Copied');
+   const copy=await page.locator('body').getAttribute('data-brief');
+   expect(copy).toContain(scope);
+   expect(copy).toContain(effort);
+   expect(copy).toContain(week);
+   expect(copy).not.toMatch(/Mali|demo_mali|team-fixture|fixture-project/i);
+   expect(await brief.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  }
+ });
+}
+
+for(const late of [false,true]){
+ test('meeting brief clears on workspace refresh when the previous reply arrives '+(late?'after':'before')+' a failed bootstrap',async({page})=>{
+  const snapshot=reviewPage();
+  await page.route('**/api/project-review?*',route=>route.fulfill({json:snapshot}));
+  let releaseBrief!:()=>void,releaseBootstrap!:()=>void,calls=0;
+  const waiting=new Promise<void>(resolve=>{releaseBrief=resolve;});
+  const bootstrap=new Promise<void>(resolve=>{releaseBootstrap=resolve;});
+  await page.route('**/api/project-review/brief?*',async route=>{
+   if(++calls===1){
+    await waiting;
+    return route.fulfill({json:{source:'arsa',focus:'blocked',question:'Old question before refresh?'}});
+   }
+   return route.fulfill({json:{source:'local'}});
+  });
+  await login(page);
+  const brief=page.getByRole('region',{name:'Meeting brief',exact:true});
+  const create=brief.getByRole('button',{name:'Create brief',exact:true});
+  const refresh=page.getByRole('button',{name:'Refresh',exact:true});
+  await create.click();await expect.poll(()=>calls).toBe(1);
+  await page.route('**/api/bootstrap',async route=>{
+   await bootstrap;
+   return route.fulfill({status:503,json:{error:{code:'UNAVAILABLE',message:'Refresh interrupted'}}});
+  },{times:1});
+  try{
+   await Promise.all([page.waitForRequest('**/api/bootstrap'),refresh.click()]);
+   await expect(refresh).toBeDisabled();
+   if(!late)releaseBrief();
+   await expect(brief).toHaveCount(0);
+   releaseBootstrap();
+   await expect(refresh).toBeEnabled();
+   if(late)releaseBrief();
+   await expect(create).toBeEnabled();
+   await create.click();
+   await expect(brief).toContainText('Local brief');
+   await expect(brief).not.toContainText('Old question');
+   expect(calls).toBe(2);
+  }finally{releaseBootstrap();releaseBrief();}
+ });
+}
+
 async function showRefreshedThaiReview(page:Page,snapshot:ProjectReviewPage) {
  await page.setViewportSize({width:320,height:844});
  // The previous report gets translated before the language-triggered refresh replaces it.

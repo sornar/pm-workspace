@@ -5,7 +5,7 @@ import {Frustum,Matrix4,CubeTexture,Group,LoadingManager,TextureLoader,SRGBColor
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type {WorkplaceWorker} from '@/domain/work-map';
 import {CameraRig,type Navigation} from './office-camera';
-import {locationOf,rooms,profiles,nextLevel,type Room,type Level,type Quality} from './office-layout';
+import {locationOf,rooms,profiles,nextLevel,signHeight,type Room,type Level,type Quality} from './office-layout';
 import {fitOut} from './office-furniture';
 import {flooring,skyline,grain,signage,type Display} from './office-materials';
 import {humanWorkerPose} from './worker-rig';
@@ -106,7 +106,7 @@ function Bay({room,wood,sky,floor,night,detail,shadows,display,onRoom}:{room:Roo
    <planeGeometry args={[6.805,6.81]}/><meshStandardMaterial map={floor} roughness={.62}/>
   </mesh>
   <mesh position={[0,1.68,-6.87]}><planeGeometry args={[7.39,3.68]}/><meshBasicMaterial map={sky} toneMapped={false}/></mesh>
-  <mesh position={[0,2.06,-6.237]} onClick={e=>{e.stopPropagation();if(e.delta<6)onRoom(room)}}
+  <mesh position={[0,signHeight(room),-6.237]} onClick={e=>{e.stopPropagation();if(e.delta<6)onRoom(room)}}
    onPointerOver={e=>{e.stopPropagation();(e.nativeEvent.target as HTMLElement).style.cursor='pointer'}}
    onPointerOut={e=>{(e.nativeEvent.target as HTMLElement).style.cursor='grab'}}>
    <planeGeometry args={[3.04,1.52]}/><meshBasicMaterial map={sign} polygonOffset polygonOffsetFactor={-1} polygonOffsetUnits={-4} toneMapped={false}/>

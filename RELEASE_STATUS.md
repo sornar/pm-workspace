@@ -1,10 +1,22 @@
 # SmartKPI Release Status
 
-## 19 ธันวาคม 2026 · 2.9.1 · TESTING
+## 26 ธันวาคม 2026 · 2.10.0 · PRODUCTION_VERIFIED
 
-แก้ปัญหากล้องคืนตำแหน่งเริ่มต้นเมื่อย่อมุมมอง ปรับหน้าต่าง หรือเปลี่ยนคุณภาพกราฟิกใน [สำนักงาน 3D](docs/releases/2.9.1.md) แล้ว การทดสอบหน้าจอในเครื่องผ่าน 223/223 ข้อ หลังปรับการตรวจตัวกรอง Bug Fix ให้แยกรุ่นแก้บั๊กออกจากรุ่นเพิ่มฟีเจอร์
+[SmartKPI](https://smartkpi.vercel.app/) ให้บริการ [2.10.0](docs/releases/2.10.0.md) จาก [`2a254e6`](https://github.com/sornar/pm-workspace/commit/2a254e6e07fcdacb6b63d3cf4b2a9afd7bf705bf) แล้ว สร้างและคัดลอกสรุปประชุมภาษาไทยหรืออังกฤษได้จาก Weekly Project Review ป้ายห้องในสำนักงาน 3D อ่านได้ชัดขึ้นในมุมที่กำหนด รุ่นนี้ใช้คำถามจากรายงานในระบบ
 
-หลังคืนพื้นที่แคช เวลา 21:45 น. พื้นที่ว่างเพียงพอตาม[ประมาณการ CI](RESOURCE_BUDGET.md) ของคู่รุ่นนี้ การปล่อยจริงยังต้องผ่าน Hosted CI, Protected Preview และ G1–G6 สำหรับ commit ที่จะใช้ โดยมี 2.9.0 เป็นรุ่นสำรอง
+ตรวจ [Primary](https://github.com/sornar/pm-workspace/actions/runs/51873660536/attempts/1) และ [Fallback](https://github.com/sornar/pm-workspace/actions/runs/51870952575/attempts/1) แยกตาม commit ผ่าน Protected Preview และ G1–G6 ครบ Stage 29/29, Promote 33/33 และ enforce 36/36 ระบบเปิดเขียนเฉพาะ 2.10.0 และคืน Auto-assign แล้ว ไฟล์หลักของทั้งสองฟีเจอร์ตรงกับแพ็กเกจที่ตรวจไว้ เก็บ 2.9.1 ไว้กู้คืนอย่างน้อย 14 วัน
+
+ตรวจสุขภาพ ความพร้อม และการปฏิเสธคำขอที่ไม่ได้เข้าสู่ระบบผ่าน 6 ครั้งใน 611.83 วินาที ตรวจซ้ำสิทธิ์เขียนหลังจบช่วงเฝ้าระวัง บันทึก Change Log สำเร็จหนึ่งครั้ง การตรวจพื้นที่หลังเผยแพร่เสร็จสมบูรณ์ ไม่มีไฟล์เข้าเกณฑ์ลบ
+
+ตรวจการรวมโค้ดเข้า main แยกจากการเผยแพร่ [Verify รอบแรก](https://github.com/sornar/pm-workspace/actions/runs/51894053076/attempts/1) ผ่านทั้ง 8 ชุด แต่ CodeQL พบการเปรียบเทียบชื่อโดเมนด้วยส่วนท้ายในชุดทดสอบ Playwright จึงเปลี่ยนให้ตรวจ origin เต็มและปิดกั้น HTTP(S) ภายนอกก่อนจับคู่ API จำลอง การแก้นี้ไม่เปลี่ยนโค้ดที่ให้บริการ
+
+## 20 ธันวาคม 2026 · 2.9.1 · PRODUCTION_VERIFIED
+
+[SmartKPI](https://smartkpi.vercel.app/) ใช้ [2.9.1](docs/releases/2.9.1.md) จาก `9008e3d` แล้ว โหมดเดินในสำนักงาน 3D คงตำแหน่ง ทิศทาง และห้องที่แสดงบนแผงข้อมูลเมื่อปรับขนาดมุมมองหรือคุณภาพกราฟิก
+
+ผ่าน G1–G6, Stage 29/29, Promote 33/33 และการตรวจ Production แบบ enforce 36/36 รายการ ไฟล์ที่ให้บริการตรงกับแพ็กเกจ ระบบเปิดรับงานเขียนบนรุ่นใหม่และคืน Auto-assign แล้ว ตรวจสุขภาพและความพร้อมผ่าน 6 ครั้งในช่วง 10 นาที 14 วินาที ระบบปฏิเสธคำขอข้อมูลจากผู้ที่ไม่ได้เข้าสู่ระบบทุกครั้ง บันทึกผลใน Change Log แล้วและเก็บ 2.9.0 ไว้สำหรับกู้คืนอย่างน้อย 14 วัน
+
+ตรวจ [แพ็กเกจ 2.9.1](https://github.com/sornar/pm-workspace/actions/runs/50501065808/attempts/1) และ [แพ็กเกจสำรอง 2.9.0](https://github.com/sornar/pm-workspace/actions/runs/50501065534/attempts/1) ตาม commit ของแต่ละรุ่น รวม 2.9.0 เข้า main ผ่าน [PR #12](https://github.com/sornar/pm-workspace/pull/12) และตรวจ [ผลบน main](https://github.com/sornar/pm-workspace/actions/runs/50496019256/attempts/1) แล้ว
 
 ## 19 ธันวาคม 2026 · 2.9.0 · PRODUCTION_VERIFIED
 

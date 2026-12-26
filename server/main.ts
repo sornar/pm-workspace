@@ -1,4 +1,5 @@
 import {createReadiness} from './readiness.ts';
+import {createReviewAdvisor} from './review-responses.ts';
 import {postgresWriteCutover} from './write-cutover.ts';
 import {KpiPeriodService} from './kpi-period-service.ts';
 import {BauService} from './bau-service.ts';
@@ -22,7 +23,7 @@ async function main(){
  const webhookDelivery=createWebhookOutboxDelivery(repo,cfg.integrationEncryptionKey??(cfg.mode==='demo'?cfg.secret:''),
   {guarded:store instanceof PostgresStateStore?store.guardedOutbox:undefined});
  const googleGroups=cfg.mode==='google'&&cfg.serviceAccountEmail&&cfg.privateKey&&cfg.googleDirectoryAdminEmail?new GoogleGroupsProvisioner(repo,createGoogleGroupDirectory({serviceAccountEmail:cfg.serviceAccountEmail,privateKey:cfg.privateKey,delegatedAdminEmail:cfg.googleDirectoryAdminEmail})):undefined;
- const api=createApiHandler(cfg,repo,undefined,kpiStore,store instanceof PostgresStateStore?store.loginLimiter:new MemoryLoginLimiter(),{readiness:createReadiness(cfg)},{automationRuntime:createAutomationRuntime(repo,cfg.workspaceId??cfg.workspaceScopeId,webhookDelivery),scim:new ScimService(repo),googleGroups,kpiPeriods,recurringBau});
+ const api=createApiHandler(cfg,repo,undefined,kpiStore,store instanceof PostgresStateStore?store.loginLimiter:new MemoryLoginLimiter(),{readiness:createReadiness(cfg)},{automationRuntime:createAutomationRuntime(repo,cfg.workspaceId??cfg.workspaceScopeId,webhookDelivery),scim:new ScimService(repo),googleGroups,kpiPeriods,recurringBau,get reviewAdvisor(){return createReviewAdvisor(cfg.mode);}});
  let nextHandler:((req:import('node:http').IncomingMessage,res:import('node:http').ServerResponse)=>Promise<void>)|undefined;
  if(!apiOnly){const {default:next}=await import('next');const app=next({dev,hostname:cfg.hostname,port:cfg.port});await app.prepare();nextHandler=app.getRequestHandler();}
  const server=createServer(async(req,res)=>{

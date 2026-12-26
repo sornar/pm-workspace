@@ -1,8 +1,55 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Matrix4,Texture} from 'three';
+import {Matrix4,PerspectiveCamera,Raycaster,Texture,Vector3} from 'three';
 import {fitOut,leafBlade} from '../src/components/workspace/office-furniture.ts';
-import {rooms} from '../src/components/workspace/office-layout.ts';
+import {officeZoom,overviewEye,rooms,signHeight} from '../src/components/workspace/office-layout.ts';
+
+test('room turns and the walk entry keep sign content clear of fixtures at both detail levels',()=>{
+ const wood=new Texture();
+ try{
+  for(const room of rooms)for(const detail of [true,false]){
+   const outfit=fitOut(room,wood,!detail,detail);
+   try{
+    outfit.group.updateMatrixWorld(true);
+    const eyes=[new Vector3(.68,1.69,-1.23)];
+    for(const aspect of [534/868,420/354])for(const turn of [-12,-8,-4,0,4,8,12]){
+     eyes.push(new Vector3(...overviewEye(room,aspect,turn)));
+    }
+    for(const eye of eyes){
+     for(const u of [43,95,230,375,562,685,712])for(const v of [34,45,57,155,252,315,339]){
+      const delta=new Vector3((u/768-.5)*3.04,signHeight(room)+(.5-v/384)*1.52,-6.237).sub(eye);
+      const ray=new Raycaster(eye,delta.clone().normalize(),0,delta.length()-.01);
+      assert.equal(ray.intersectObjects(outfit.batches,false).length,0,`${room} sign at ${u},${v} from ${eye.toArray()}`);
+     }
+    }
+   }finally{outfit.dispose();}
+  }
+ }finally{wood.dispose();}
+});
+
+test('compact and expanded portrait views fit every sign after the orbit distance limit, including walk entry',()=>{
+ const target=new Vector3(0,1.47,-4.51);
+ for(const [width,height] of [[868,534],[354,420],[284,420],[354,574],[284,574],[284,780],[394,662]]){
+  for(const room of rooms)for(const walk of [false,true])for(const turn of walk?[0]:[-12,-8,-4,0,4,8,12]){
+   const camera=new PerspectiveCamera(54,width/height,.12,48);
+   camera.zoom=officeZoom(width,height,walk);
+   if(width>=height||(!walk&&width===354&&height===420))assert.equal(camera.zoom,1);
+   if(walk){
+    camera.position.set(.68,1.69,-1.23);
+   }else{
+    // Mirror OrbitControls.update() with the radius measured from the target in 3D.
+    camera.position.set(...overviewEye(room,height/width,turn)).sub(target).clampLength(1.9,5.1).add(target);
+    camera.lookAt(target);
+   }
+   camera.updateProjectionMatrix();camera.updateMatrixWorld();
+   for(const x of [-1.52,1.52])for(const dy of [-.76,.76]){
+    const p=new Vector3(x,signHeight(room)+dy,-6.237).project(camera);
+    assert.ok(Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z))<1,
+     `${room}, ${width}x${height}, walk=${walk}, turn=${turn}, projected ${p.toArray()}`);
+   }
+  }
+ }
+});
 
 test('leaf keeps a creased silhouette within the indexed geometry budget',()=>{
  const blade=leafBlade();
@@ -65,11 +112,11 @@ test('oak battens frame the sign without crossing its face or adding a render ba
      if(Math.abs(m[12])-m[0]/2>=1.52){
       assert.ok(bottom<.03&&top>3.47);
       outer++;
-     }else if(top<=1.30){
-      assert.ok(bottom<.03&&top>=1.24);
+     }else if(top<=signHeight(room)-.76){
+      assert.ok(bottom<.03&&top>=signHeight(room)-.82);
       lower++;
      }else{
-      assert.ok(bottom>=2.82&&bottom<=2.89&&top>3.47,room+' batten crosses sign or leaves a gap');
+      assert.ok(bottom>=signHeight(room)+.76&&bottom<=signHeight(room)+.83&&top>3.47,room+' batten crosses sign or leaves a gap');
       upper++;
      }
     }

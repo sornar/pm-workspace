@@ -176,6 +176,24 @@ html.dark{--bg:#091725;--surface:#112638;--surface-soft:#183247;--text:#e9f3f8;-
 .project-review-owner-select{min-height:44px}
 .project-review-actions{grid-column:1/-1;display:flex;gap:10px;flex-wrap:wrap}
 .project-review-summary,.project-review-hours,.project-review-outcomes{padding:24px;min-width:0}
+.review-brief{padding:20px 24px;min-width:0;overflow-wrap:anywhere}
+.review-brief-head,.review-brief-actions,.review-brief-intro h3{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.review-brief-head{justify-content:space-between;gap:16px}
+.review-brief-intro{flex:1 1 320px;min-width:0}
+.review-brief-intro h3,.review-brief-focus p{margin:0}
+.review-brief-intro svg,.review-brief-focus strong{color:var(--accent)}
+.review-brief-intro p{margin:5px 0 0;max-width:70ch;line-height:1.55}
+.review-brief-actions .button{min-height:44px}
+.review-brief-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:16px 0 0;padding-top:16px;border-top:1px solid var(--line)}
+.review-brief-facts dd{font-weight:600}
+.review-brief-focus{display:grid;gap:5px;margin-top:16px;padding:12px 16px;border-left:3px solid var(--accent);background:var(--surface-soft);border-radius:0 8px 8px 0}
+.review-brief-focus strong{font-size:13px}
+@media(max-width:767px){
+ .review-brief{padding:18px}
+ .review-brief-facts{grid-template-columns:1fr}
+ .review-brief-actions{width:100%}
+ .review-brief-actions .button{flex:1 0 auto}
+}
 .project-review-summary h2,.project-review-item h4{margin:0 0 12px;overflow-wrap:anywhere}
 .project-review-windows{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
 .project-review-report dt{font-size:12px;color:var(--muted)}.project-review-report dd{margin:4px 0 0;overflow-wrap:anywhere}

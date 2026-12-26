@@ -37,6 +37,19 @@ const platform:ReleaseNote={
 const current:ReleaseNote={
  version:manifest.version,
  date:null,
+ th:[
+  'สร้างและคัดลอกสรุปประชุมจาก Weekly Project Review ได้ทั้งไทยและอังกฤษ เมื่อเปิดใช้ ARSA ระบบจะส่งเฉพาะจำนวนงานเพื่อแนะนำคำถามสำหรับประชุม หากใช้ ARSA ไม่ได้ ยังสรุปจากรายงานได้',
+  'ปรับมุมมองสำนักงาน 3D ให้เห็นป้ายห้อง Team และ Operations ชัดขึ้น โดยคงตำแหน่งในโหมดเดินและทางเลือก 2D',
+ ],
+ en:[
+  'Create and copy a meeting brief in Thai or English from Weekly Project Review. When enabled, ARSA uses only task counts to suggest a discussion question. A local brief remains available without ARSA.',
+  'In the 3D office, the Team and Operations signs are easier to read. Your walking position and the 2D option are unchanged.',
+ ],
+};
+
+const officeWalk:ReleaseNote={
+ version:'2.9.1',
+ date:'2026-12-20',
  th:['ในโหมดเดินของสำนักงาน 3D เมื่อขยายหรือย่อมุมมอง ปรับขนาดหน้าจอ หรือปรับคุณภาพกราฟิก คุณจะอยู่ที่เดิมและหันไปทางเดิม'],
  en:['In the 3D office, Walk mode keeps your position and viewing direction when you expand or shrink the view, resize the window or change graphics quality.'],
 };
@@ -174,5 +187,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,issueCenter,officeFocus,officeGpu,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,officeWalk,issueCenter,officeFocus,officeGpu,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };
