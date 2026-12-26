@@ -46,7 +46,7 @@ function parseAdvice(value:unknown,options:ReviewFocus[],language:BriefLanguage)
  // One plain discussion question, never model-supplied numbers, links or markup.
  if(question.length<8||question.length>180||!/^[\p{L}\p{M} ,’'-]+\?$/u.test(question))return null;
  if(language==='th'){
-  if((question.match(/[ก-ฮ]/gu)?.length??0)<3)return null;
+  if(!/^[\p{Script=Thai} ,’'-]+\?$/u.test(question)||(question.match(/[ก-ฮ]/gu)?.length??0)<3)return null;
  }else if(!/^[A-Za-z ,’'-]+\?$/.test(question)||!/[A-Za-z]{3,}/.test(question)||(question.match(/[A-Za-z]+/g)?.length??0)<2)return null;
  return {focus:result.focus,question};
 }

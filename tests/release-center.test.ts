@@ -34,8 +34,8 @@ test('only a trusted release can set build, status, date and fixed version',()=>
  assert.equal(candidate.status,'UNVERIFIED');
  // The next release can be either a feature or a fix. Keep the historical
  // category checks bound to the actual releases as new versions are added.
- assert.deepEqual(releases.filter(row=>['2.10.0','2.9.1','2.9.0'].includes(row.version))
-  .map(row=>[row.version,row.category]),[['2.10.0','FEATURE'],['2.9.1','FIX'],['2.9.0','FEATURE']]);
+ assert.deepEqual(releases.filter(row=>['2.11.0','2.10.0','2.9.1','2.9.0'].includes(row.version))
+  .map(row=>[row.version,row.category]),[['2.11.0','FEATURE'],['2.10.0','FEATURE'],['2.9.1','FIX'],['2.9.0','FEATURE']]);
  for(const raw of [
   verified,{...edit,type:'release.verify'},{...edit,commit:verified.commit},
   {...edit,status:'PRODUCTION_VERIFIED'},{...edit,fixedVersion:version},

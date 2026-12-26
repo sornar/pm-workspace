@@ -1,16 +1,22 @@
 import type {OverviewPage,OverviewTaskSummary} from './overview-view.ts';
 import type {TeamDefinition} from './model.ts';
-export interface WorkMapProject {id:string;name:string|null;kind:'project'|'routine'|'unavailable';tasks:OverviewTaskSummary[];}
+import {isOpen} from './selectors.ts';
+export interface WorkMapProject {id:string;name:string|null;kind:'project'|'routine'|'unavailable';teamReview?:boolean;tasks:OverviewTaskSummary[];}
 export interface WorkMapTeam {id:string;name:string;projects:WorkMapProject[];}
 /** Presentation grouping only. Inputs must come from the current server-authorized read models. */
 export function groupWorkMap(overview:Pick<OverviewPage,'workstreams'|'projects'>,tasks:readonly OverviewTaskSummary[],teams:readonly Pick<TeamDefinition,'id'|'name'>[]):WorkMapTeam[]{
- const streams=new Map(overview.workstreams.map(row=>[row.id,row])),projects=new Map(overview.projects.map(row=>[row.project.id,row.project.title]));
+ const streams=new Map(overview.workstreams.map(row=>[row.id,row])),projects=new Map(overview.projects.map(row=>[row.project.id,row]));
  const groups=new Map<string,WorkMapTeam>();
  for(const source of tasks){
-  const stream=streams.get(source.workstream);if(!stream||source.status==='DONE'||source.status==='CANCELLED')continue;
+  const stream=streams.get(source.workstream);if(!stream||!isOpen(source))continue;
   let team=groups.get(stream.teamId);if(!team){team={id:stream.teamId,name:teams.find(row=>row.id===stream.teamId)?.name??stream.name,projects:[]};groups.set(team.id,team);}
   const projectId=source.projectId||'__routine__';let project=team.projects.find(row=>row.id===projectId);
-  if(!project){project={id:projectId,name:projects.get(source.projectId)??null,kind:!source.projectId?'routine':projects.has(source.projectId)?'project':'unavailable',tasks:[]};team.projects.push(project);}
+  if(!project){
+   const fact=projects.get(source.projectId);
+   project={id:projectId,name:fact?.project.title??null,kind:!source.projectId?'routine':fact?'project':'unavailable',
+    teamReview:fact?.reviewTeamIds?.includes(team.id)??false,tasks:[]};
+   team.projects.push(project);
+  }
   const {id,title,status,priority,dueDate,ownerId,projectId:assignedProject,workstream,requiresReview}=source;
   project.tasks.push({id,title,status,priority,dueDate,ownerId,projectId:assignedProject,workstream,requiresReview});
  }

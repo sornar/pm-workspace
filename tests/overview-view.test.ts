@@ -29,8 +29,20 @@ test('overview narrows metadata and next-task facts without exposing narratives 
  assert.equal(JSON.stringify(page).includes('HIDDEN'),false);
  assert.equal(JSON.stringify(page).includes('PRIVATE'),false);
  assert.equal(page.projects[0].project.ownerId,'');
+ assert.deepEqual(page.projects[0].reviewTeamIds,['MASTER_ORDER_ALLOCATION']);
+ assert.ok(!JSON.stringify(page).includes('DEMAND_SUPPLY'));
  assert.ok(page.members.every(row=>Object.keys(row).every(key=>['id','name','active'].includes(key))));
  assert.deepEqual(state,before);
+});
+
+test('the review handoff requires an explicit project team even with compatibility reads',()=>{
+ const {state,scope}=scoped('pm');
+ assert.ok(state.access?.cutover);
+ state.access.cutover.mode='COMPATIBILITY';
+ state.access.projectTeams=state.access.projectTeams.filter(row=>row.projectId!=='cross');
+ const page=overviewView(state,scope,{weekStart:'2026-09-14',projectId:'cross'},now);
+ assert.deepEqual(page.projects[0].reviewTeamIds,[]);
+ assert.ok(page.metrics.open>0);
 });
 
 test('overview derives fresh authority after an Admin is demoted instead of trusting stale scope',()=>{

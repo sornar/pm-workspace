@@ -20,7 +20,7 @@ import {fixture,member,NOW} from '../fixtures.ts';
 const scope='wr1-browser',port=3105,origin='http://127.0.0.1:'+port;
 const connectorEnv=/^(NEXT_PUBLIC_)?(ISSUE_STORAGE_|SUPABASE|GOOGLE_|SESSION_SECRET$|DATABASE_URL$|PM_DATABASE_URL$|CRON_SECRET$|INTEGRATION_ENCRYPTION_KEY$|WORKSPACE_SCOPE_ID$|APP_)/;
 const assertEnvironmentIsolated=()=>{if(Object.keys(process.env).some(key=>connectorEnv.test(key)))throw Error('Connector/session env appeared inside the isolated test process.');};
-export async function postgresBrowserHarness(options:{kpiPeriods?:boolean;allowKpiPeriodWrites?:boolean;recurringBau?:boolean;allowBauWrites?:boolean;beforeTaskRead?:(url:URL)=>Promise<void>|undefined}={}){
+export async function postgresBrowserHarness(options:{kpiPeriods?:boolean;kpiHistory?:boolean;allowKpiPeriodWrites?:boolean;recurringBau?:boolean;allowBauWrites?:boolean;beforeTaskRead?:(url:URL)=>Promise<void>|undefined}={}){
  // Keep production connector/session variables out of this fixture process.
  for(const key of Object.keys(process.env))if(connectorEnv.test(key))delete process.env[key];
  const f=await postgresFixture();
@@ -75,6 +75,7 @@ export async function postgresBrowserHarness(options:{kpiPeriods?:boolean;allowK
     ['period-hidden','2026-10','DEMAND_SUPPLY',2,'bob'],
    ];
    if(options.allowKpiPeriodWrites)seeded.push(['period-close-ready','2026-09','MASTER_ORDER_ALLOCATION',1,'alice']);
+   if(options.kpiHistory)seeded.push(['period-earlier','2026-07','MASTER_ORDER_ALLOCATION',1,'alice']);
    for(const [id,month,teamId,kpiId,editor] of seeded){
     await kpiPeriods.execute('pm',{requestId:'seed-'+id,command:{type:'CREATE_KPI_CYCLE',id,teamId,
      periodSchemeId:id==='period-close-ready'?'fixture-monthly-close-check':'fixture-monthly',month,manifest:[{kpiId,definitionVersion:1,title:kpiId===1?'Visible KPI':'HIDDEN KPI',
@@ -82,12 +83,12 @@ export async function postgresBrowserHarness(options:{kpiPeriods?:boolean;allowK
       slots:[{inputKey:'monthly',required:true,sourceContract:'PRIVATE_SOURCE_CONTRACT'}]}]}},at);
     if(id==='period-hidden')continue;
     await kpiPeriods.execute('alice',{requestId:'save-'+id,cycleId:id,command:{type:'SAVE_KPI_MEASUREMENT',version:1,kpiId:1,
-     observation:{inputKey:'monthly',sourceKey:'PRIVATE_SOURCE_'+id,value:'0'},
+     observation:{inputKey:'monthly',sourceKey:'PRIVATE_SOURCE_'+id,value:id==='period-earlier'?'10':'0'},
      evidence:{reference:'https://private.invalid/?credential=DO_NOT_RENDER',contentHash:'a'.repeat(64)},attested:true,reason:''}},at);
-    if(id==='period-closed'||id==='period-close-ready'){
+    if(id==='period-closed'||id==='period-earlier'||id==='period-close-ready'){
      await kpiPeriods.execute('alice',{requestId:'submit-'+id,cycleId:id,command:{type:'SUBMIT_KPI_CYCLE',version:2}},at);
      await kpiPeriods.execute('pm',{requestId:'review-'+id,cycleId:id,command:{type:'REVIEW_KPI_MEASUREMENT',version:3,kpiId:1,inputKey:'monthly',measurementRevision:1}},at);
-     if(id==='period-closed')await kpiPeriods.execute('pm',{requestId:'close-'+id,cycleId:id,command:{type:'CLOSE_KPI_CYCLE',version:4}},at);
+     if(id==='period-closed'||id==='period-earlier')await kpiPeriods.execute('pm',{requestId:'close-'+id,cycleId:id,command:{type:'CLOSE_KPI_CYCLE',version:4}},at);
     }
    }
   }

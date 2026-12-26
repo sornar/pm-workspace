@@ -20,6 +20,7 @@ import type {WorkspaceData,SessionInfo,Command,CommandResult,Envelope} from '@/d
 import type {OverviewPage} from '@/domain/overview-view';
 import type {TaskDetailPage as ScopedTaskDetailPage} from '@/domain/task-detail-view';
 import {bangkokWeekStart} from '@/domain/fte-calculations';
+import {canRetainWorkspaceReads,type WorkspaceReadScope} from '@/domain/workspace-bootstrap';
 import {api,ApiError,getBootstrap,getOverview,getTaskContext,getTaskDetail,getWorkspace,sendCommand,type WorkspaceBootstrap} from '@/lib/client';
 import {Login} from './login';import {Dashboard} from './dashboard';import {ActionCenter} from './action-center';import {Portfolio} from './portfolio';import {GlobalSearch} from './global-search';import {Notifications} from './notifications';import {TaskList} from './task-list';import {RecurringBau,TaskSectionNav} from './recurring-bau';import {TaskEditor} from './task-editor';import {TaskDetail} from './task-detail';import {Projects} from './projects';import {FteWorkspace} from './fte';import {Reviews} from './reviews';import {Settings} from './settings';import {Avatar,Empty,type ViewProps} from './shared';
 const PAGES:Record<string,{title:string;subtitle:string;label:string}>={
@@ -54,7 +55,8 @@ export function WorkspaceApp(){
  const {tr,language,languageReady,formatTime:thaiTimestamp}=useI18n();
 
  const [issueCount,setIssueCount]=useState(0);
- const path=usePathname()||'/',params=useSearchParams();const [bootstrap,setBootstrap]=useState<WorkspaceBootstrap|null>(null),[data,setData]=useState<WorkspaceData|null>(null),[overview,setOverview]=useState<OverviewPage|null>(null),[scopedTaskDetail,setScopedTaskDetail]=useState<ScopedTaskDetailPage|null>(null),[session,setSession]=useState<SessionInfo|null>(null),[booting,setBooting]=useState(true),[refreshing,setRefreshing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[toast,setToast]=useState(''),[lastSync,setLastSync]=useState(''),[open,setOpen]=useState(false),[dark,setDark]=useState(false),[selected,setSelected]=useState<string|null>(null),[editor,setEditor]=useState<string|null>(null),[uncertain,setUncertain]=useState(false),[searchOpen,setSearchOpen]=useState(false);
+ const path=usePathname()||'/',params=useSearchParams();const [bootstrap,setBootstrap]=useState<WorkspaceBootstrap|null>(null),[data,setData]=useState<WorkspaceData|null>(null),[overviewRead,setOverview]=useState<{page:OverviewPage;taskId?:string}|null>(null),[scopedTaskDetail,setScopedTaskDetail]=useState<ScopedTaskDetailPage|null>(null),[session,setSession]=useState<SessionInfo|null>(null),[booting,setBooting]=useState(true),[refreshing,setRefreshing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[toast,setToast]=useState(''),[lastSync,setLastSync]=useState(''),[open,setOpen]=useState(false),[dark,setDark]=useState(false),[selected,setSelected]=useState<string|null>(null),[editor,setEditor]=useState<string|null>(null),[uncertain,setUncertain]=useState(false),[searchOpen,setSearchOpen]=useState(false);
+ const overview=overviewRead?.page;
  const directTaskId=params?.get('task')??'';
  const directTaskRequired=!!directTaskId&&(path==='/'||path==='/tasks'||path==='/mine'||path==='/reviews');
  const taskView=params?.get('view')??'table',narrowTaskTable=path==='/tasks'&&taskView==='table'&&!params?.get('task')&&!selected&&(!editor||editor==='new'),overviewRequired=path==='/',aggregateRequired=!['/','/actions','/portfolio','/project-review','/kpi/periods','/tasks/recurring'].includes(path)&&!narrowTaskTable&&!directTaskRequired,dataRequired=aggregateRequired||narrowTaskTable;
@@ -68,13 +70,27 @@ export function WorkspaceApp(){
  const [themePreference,setThemePreference]=useState<ThemePreference>('system');
  const pending=useRef<Envelope|null>(null),flight=useRef(false),generation=useRef(0),controller=useRef<AbortController|null>(null),editorRef=useRef<string|null>(null);
  const journalOwner=useRef<string|null>(null);
+ const readScope=useRef<WorkspaceReadScope|null>(null);
  useEffect(()=>{editorRef.current=editor;},[editor]);
  useEffect(()=>{const preferred=localStorage.getItem('pm-theme');if(preferred==='dark'||preferred==='light')setThemePreference(preferred);},[]);
  useEffect(()=>{const media=window.matchMedia('(prefers-color-scheme: dark)');const apply=()=>{const d=themePreference==='dark'||(themePreference==='system'&&media.matches);setDark(d);document.documentElement.classList.toggle('dark',d);};apply();media.addEventListener('change',apply);return()=>media.removeEventListener('change',apply);},[themePreference]);
  const [reviewTableRead,setReviewTableRead]=useState<number|null>(null);
  const refresh=useCallback(async(fromReview=false)=>{const overviewWeek=bangkokWeekStart(new Date());
   const id=++generation.current;controller.current?.abort();const abort=new AbortController();controller.current=abort;setRefreshing(true);
+  let overviewLoaded=false;
   try{const shell=await getBootstrap(abort.signal);if(id!==generation.current)return;const key=recoveryKey(shell.session.workspaceId??shell.session.mode,shell.session.actor.id);journalOwner.current=key;let recovered:Envelope|null=null,blocked=false;
+   // A new bootstrap may narrow access while its overview or detail read is
+   // still pending. Never pair the new identity with the previous read models.
+   const scope:WorkspaceReadScope={
+    identity:JSON.stringify([key,shell.session.mode,shell.session.actor.role,shell.actorScope,shell.teams.map(t=>t.id)]),
+    workstreamTeams:new Map(shell.workstreams.map(w=>[w.id,w.teamId]))
+   };
+   if(readScope.current!==null&&!canRetainWorkspaceReads(readScope.current,scope)){
+    setOverview(null);setScopedTaskDetail(null);setData(null);setReviewTableRead(null);
+    setSelected(null);setEditor(null);setSearchOpen(false);setIssueCount(0);
+    taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);
+   }
+   readScope.current=scope;
    try{recovered=await loadPending(localStorage,key,shell.session.csrf);}catch{blocked=true;}
    if(id!==generation.current)return;setQuarantined(blocked);pending.current=recovered;setUncertain(!!recovered);setBootstrap(shell);setSession(shell.session);
    if(aggregateRequired){const result=await getWorkspace(abort.signal);if(id!==generation.current)return;setData(result.data);
@@ -84,11 +100,28 @@ export function WorkspaceApp(){
     const context=await getTaskContext(abort.signal);
     if(id!==generation.current)return;
     setData({...(context.access?{access:context.access}:{}),governance:[],teams:shell.teams,workstreams:shell.workstreams,members:context.members,projects:context.projects,tasks:[],links:[],updates:[],activity:[]});}else if(!(overviewRequired&&editorRef.current))setData(null);
-   if(overviewRequired){const scopedOverview=await getOverview({weekStart:overviewWeek},abort.signal);if(id!==generation.current)return;setOverview(scopedOverview);}else setOverview(null);
+   if(overviewRequired){
+    const scopedOverview=await getOverview({weekStart:overviewWeek},abort.signal);
+    if(id!==generation.current)return;
+    // Associate focus restoration with the requested task, even when the
+    // drawer cannot open. On dismissal the next overview replaces both.
+    setOverview({page:scopedOverview,taskId:directTaskId||undefined});overviewLoaded=true;
+   }else setOverview(null);
    if(directTaskRequired){try{const detail=await getTaskDetail(directTaskId,abort.signal);if(id!==generation.current)return;setScopedTaskDetail(detail);setSelected(detail.task.id);}catch(detailError){if(abort.signal.aborted)return;if(detailError instanceof ApiError&&detailError.status===404){setScopedTaskDetail(null);setSelected(null);}else throw detailError;}}else setScopedTaskDetail(null);
    if(fromReview!==true)setReviewTableRead(null);
    setLastSync(new Date().toISOString());syncedAt.current=Date.now();setError('');}
-  catch(e){if(abort.signal.aborted)return;setReviewTableRead(null);if(e instanceof ApiError&&(e.status===401||e.status===403)){journalOwner.current=null;taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);clearKpiSessions();setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setError(e.status===403?e.message:'');}else setError(e instanceof Error?e.message:tr("โหลดข้อมูลไม่สำเร็จ"));}
+  catch(e){
+   if(abort.signal.aborted||id!==generation.current)return;
+   setReviewTableRead(null);
+   // Keep a fresh overview if only the linked detail failed. Never reuse
+   // an earlier overview after a failed bootstrap, scope change or denial.
+   if(overviewRequired&&!overviewLoaded)setOverview(null);
+   if(directTaskRequired)setScopedTaskDetail(null);
+   if(e instanceof ApiError&&(e.status===401||e.status===403)){
+    journalOwner.current=null;taskFormRead.current?.abort();setTaskFormIssue(null);setCreatedTask(null);
+    clearKpiSessions();setBootstrap(null);setData(null);setOverview(null);setScopedTaskDetail(null);setSession(null);setError(e.status===403?e.message:'');
+   }else setError(e instanceof Error?e.message:tr("โหลดข้อมูลไม่สำเร็จ"));
+  }
   finally{if(id===generation.current){setBooting(false);setRefreshing(false);}}
  },[aggregateRequired,narrowTaskTable,overviewRequired,directTaskRequired,directTaskId,tr]);
  const routeReadState=useRef<{path:string;mode:string;language:string}|null>(null);
@@ -219,14 +252,20 @@ export function WorkspaceApp(){
      <Link className="text-link" href={'/?task='+encodeURIComponent(createdTask.id)}>{language==='th'?'เปิดงานที่สร้าง':'Open created task'}</Link>
     </p>}
     {routeDataUnavailable&&<div className="app-loading" role="status" data-testid="route-data-state"><span className="brand-mark"/><p>{refreshing?(language==='th'?'กำลังโหลดข้อมูล…':'Loading data…'):error||tr("โหลดข้อมูลไม่สำเร็จ")}</p>{!refreshing&&<button className="button secondary" onClick={()=>void refresh()}>{language==='th'?'ลองอีกครั้ง':'Retry'}</button>}</div>}
-    {directTaskRequired&&!refreshing&&!scopedTaskDetail&&<div className="warning-banner" role="status" data-testid="entity-unavailable">{language==='th'?'ไม่สามารถเปิดงานนี้ได้: งานอาจถูกลบหรือคุณไม่มีสิทธิ์เข้าถึง':'Task unavailable: it may no longer exist or you may not have access.'}</div>}
+    {directTaskRequired&&!refreshing&&!scopedTaskDetail&&!routeDataUnavailable&&
+     <div className="warning-banner" role="status" data-testid="entity-unavailable">
+      <span>{error?(language==='th'?'ยังโหลดรายละเอียดงานไม่ได้':'Could not load task details.')
+       :(language==='th'?'ไม่สามารถเปิดงานนี้ได้ งานอาจถูกลบหรือคุณไม่มีสิทธิ์เข้าถึง':'Task unavailable. It may no longer exist or you may not have access.')}</span>
+      <button type="button" className="button secondary" onClick={()=>void refresh()}>{language==='th'?'ลองอีกครั้ง':'Retry'}</button>
+      <button type="button" className="button secondary" onClick={closeTaskDetail}>{language==='th'?'ปิด':'Dismiss'}</button>
+     </div>}
     {data?.capacity?.warnings.map(warning=><div className="warning-banner" role="alert" key={warning}>{warning}</div>)}
     {quarantined&&<div className="warning-banner" role="alert">{language==='th'?'ยังตรวจคำขอเดิมไม่ได้ ระงับการบันทึกชั่วคราว โปรดรีเฟรชเพื่อตรวจอีกครั้ง':'A pending write cannot be verified. Saving is paused. Refresh to check again.'}</div>}
     {unsupported&&<div className="warning-banner" role="alert">{language==='en'?'Read-only compatibility mode: this browser does not support Web Locks. Use a current supported browser to save changes.':'โหมดอ่านอย่างเดียว: เบราว์เซอร์นี้ไม่รองรับ Web Locks กรุณาใช้เบราว์เซอร์ที่รองรับเพื่อบันทึกข้อมูล'}</div>}
     {error&&<div className="error-banner global-error" role="alert"><AlertCircle size={18}/><span>{tr(error)}</span></div>}
     {uncertain&&<div className="warning-banner"><strong>{tr("ยังไม่ยืนยันผลคำขอเดิม")}</strong><p>{tr("คำขอเดิมถูกเก็บไว้ในเบราว์เซอร์แล้ว รีเฟรชและลองคำขอเดิมแทนการสร้างซ้ำ")}</p><button className="button secondary small-button" disabled={busy} onClick={()=>{if(pending.current)void mutate(pending.current.command).catch(()=>{});}}>{tr("ลองคำขอเดิมอีกครั้ง")}</button><code className="request-id">{pending.current?.requestId}</code></div>}
     <KpiPeriodPendingRecovery key={kpiPeriodRecoveryKey(session.workspaceId??session.mode,session.actor.id)} session={session}/>
-    {path==='/'&&overview&&<Dashboard {...baseProps} detailTaskId={scopedTaskDetail?.task.id} overview={overview} actorScope={bootstrap.actorScope} teams={bootstrap.teams} loadData={loadAggregate}/>} {path==='/actions'&&<ActionCenter session={session} actorScope={bootstrap.actorScope} refreshKey={lastSync}/>} {path==='/mine'&&props&&<TaskList key="mine" {...props} mine/>} {path==='/tasks'&&<TaskSectionNav active="tasks"/>} {path==='/tasks/recurring'&&<RecurringBau bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/tasks'&&(data||(narrowTaskTable&&reviewTableRead!==null))&&<TaskList key={taskFormScope} {...baseProps} data={data} refreshKey={reviewTableRead===null?lastSync:String(reviewTableRead)} loadAggregate={loadAggregate}/>} {path==='/projects'&&props&&<Projects {...props}/>} {path==='/outcomes'&&props&&<Outcomes {...props}/>} {path==='/portfolio'&&<Portfolio bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/project-review'&&<ProjectReview bootstrap={bootstrap} refreshKey={lastSync} refreshing={refreshing}/>} {path==='/fte'&&props&&<FteWorkspace {...props}/>} {path==='/reviews'&&props&&<Reviews {...props}/>} {path==='/governance'&&props&&<Governance {...props}/>} {path==='/kpi'&&<><KpiSectionNav active="current"/><Kpi dark={dark} language={language}/></>} {path==='/kpi/periods'&&<KpiPeriods bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/activity'&&props&&<ActivityLog {...props}/>} {path==='/issues'&&props&&<IssueLog key={taskFormScope} {...props}/>} {path==='/changelog'&&props&&<ChangeLog key={taskFormScope} {...props}/>} {path==='/settings'&&props&&<Settings {...props}/>} {!page&&<Empty title={tr("ไม่พบหน้านี้")} action={<Link href="/" className="button primary"><LayoutDashboard size={16}/>{tr("กลับภาพรวม")}</Link>}/>}
+    {path==='/'&&overview&&<Dashboard {...baseProps} detailTaskId={overviewRead?.taskId} overview={overview} actorScope={bootstrap.actorScope} teams={bootstrap.teams} loadData={loadAggregate}/>} {path==='/actions'&&<ActionCenter session={session} actorScope={bootstrap.actorScope} refreshKey={lastSync}/>} {path==='/mine'&&props&&<TaskList key="mine" {...props} mine/>} {path==='/tasks'&&<TaskSectionNav active="tasks"/>} {path==='/tasks/recurring'&&<RecurringBau bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/tasks'&&(data||(narrowTaskTable&&reviewTableRead!==null))&&<TaskList key={taskFormScope} {...baseProps} data={data} refreshKey={reviewTableRead===null?lastSync:String(reviewTableRead)} loadAggregate={loadAggregate}/>} {path==='/projects'&&props&&<Projects {...props}/>} {path==='/outcomes'&&props&&<Outcomes {...props}/>} {path==='/portfolio'&&<Portfolio bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/project-review'&&<ProjectReview bootstrap={bootstrap} refreshKey={lastSync} refreshing={refreshing}/>} {path==='/fte'&&props&&<FteWorkspace {...props}/>} {path==='/reviews'&&props&&<Reviews {...props}/>} {path==='/governance'&&props&&<Governance {...props}/>} {path==='/kpi'&&<><KpiSectionNav active="current"/><Kpi dark={dark} language={language}/></>} {path==='/kpi/periods'&&<KpiPeriods bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/activity'&&props&&<ActivityLog {...props}/>} {path==='/issues'&&props&&<IssueLog key={taskFormScope} {...props}/>} {path==='/changelog'&&props&&<ChangeLog key={taskFormScope} {...props}/>} {path==='/settings'&&props&&<Settings {...props}/>} {!page&&<Empty title={tr("ไม่พบหน้านี้")} action={<Link href="/" className="button primary"><LayoutDashboard size={16}/>{tr("กลับภาพรวม")}</Link>}/>}
     <footer className="workspace-footer"><span><span className="status-dot"/> {session.mode==='demo'?tr("ข้อมูลสาธิตในเครื่อง"):'Supabase'}{tr(" · รีเฟรชตามคำขอ")}</span><span>{lastSync?tr("อัปเดตล่าสุด {0} · เวลาไทย",{"0":thaiTimestamp(lastSync)}):''}</span></footer>
    </main>
   </div>{toast&&<div className="toast" role="status"><CheckCircle2 size={18}/>{tr(toast)}</div>}

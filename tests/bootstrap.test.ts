@@ -5,7 +5,17 @@ import {fixture} from './fixtures.ts';
 import {PostgresBootstrapReadRepository,publicBootstrapScope} from '../server/bootstrap.ts';
 import {PostgresTaskContextReadRepository} from '../server/task-context.ts';
 import {actorScope,type ActorScope} from '../src/domain/access.ts';
-import {workspaceFeatureEnabled} from '../src/domain/workspace-bootstrap.ts';
+import {canRetainWorkspaceReads,workspaceFeatureEnabled} from '../src/domain/workspace-bootstrap.ts';
+
+test('adding a workstream preserves the active import but losing or moving one invalidates old reads',()=>{
+ const previous={identity:'scope-a',workstreamTeams:new Map([['design','a'],['support','b']])};
+ const expanded={...previous,workstreamTeams:new Map([['launch','a'],...previous.workstreamTeams])};
+ assert.equal(canRetainWorkspaceReads(previous,expanded),true);
+ assert.equal(canRetainWorkspaceReads(expanded,previous),false);
+ assert.equal(canRetainWorkspaceReads(previous,{...expanded,identity:'scope-b'}),false);
+ assert.equal(canRetainWorkspaceReads(previous,{...expanded,workstreamTeams:new Map([['launch','a'],['support','b']])}),false);
+ assert.equal(canRetainWorkspaceReads(previous,{...expanded,workstreamTeams:new Map(expanded.workstreamTeams).set('design','b')}),false);
+});
 
 test('store-backed feature flags require an explicit boolean true',()=>{
  for(const feature of ['kpiPeriods','recurringBau'] as const){

@@ -51,10 +51,11 @@ export function ProjectReviewBrief({page,query,language,csrf,refresh,deny}:Brief
  const source=advice?t('คำถามแนะนำโดย ARSA','Question suggested by ARSA'):t('สรุปจากรายงาน','Local brief');
  // The owner filter narrows task counts. FTE still covers every permitted
  // task in the selected project and team, including in the copied brief.
- const current=page.query.ownerId?t('งานล่าสุดของผู้รับผิดชอบที่เลือก','Current tasks for the selected owner'):t('สถานะงานล่าสุด','Current tasks');
+ const current=page.query.ownerId?t('งานล่าสุดของผู้รับผิดชอบที่เลือก','Current tasks for the selected owner')
+  :page.query.teamId?t('งานล่าสุดของทีมที่เลือก','Current tasks for the selected team'):t('สถานะงานล่าสุด','Current tasks');
  const effortScope=page.query.teamId?t('ทุกงานที่ดูได้ในโปรเจกต์และทีมที่เลือก','All visible project tasks for this team')
   :t('ทุกงานที่ดูได้ในโปรเจกต์นี้','All visible tasks in this project');
- const week=t('สัปดาห์ FTE เริ่ม','FTE week of')+' '+page.weekStart+(page.query.ownerId?' · '+effortScope:'');
+ const week=t('สัปดาห์ FTE เริ่ม','FTE week of')+' '+page.weekStart+(page.query.ownerId||page.query.teamId?' · '+effortScope:'');
  const signals=content?.signals?content.signals+' '+t('(งานหนึ่งอาจอยู่หลายกลุ่ม)','(tasks may overlap)'):'';
  const copyBrief=async()=>{
   if(!content)return;

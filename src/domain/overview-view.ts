@@ -11,6 +11,8 @@ export interface OverviewMetrics {open:number;overdue:number;upcoming:number;rev
 export type OverviewTaskSummary=Pick<Task,'id'|'title'|'status'|'priority'|'dueDate'|'ownerId'|'projectId'|'workstream'|'requiresReview'>;
 export interface OverviewProjectFact {
  project:Pick<Project,'id'|'title'|'ownerId'|'startDate'|'dueDate'|'archived'>;
+ // Older snapshots without bindings cannot authorize a team-specific handoff.
+ reviewTeamIds?:string[];
  tracking:Omit<ReturnType<typeof projectTracking>,'nextTask'>&{nextTask:OverviewTaskSummary|null};
  effort:FteProjectEffort|null;
 }
@@ -46,6 +48,8 @@ export function overviewView(state:State,caller:ActorScope,query:OverviewQuery,n
  const summary=({id,title,status,priority,dueDate,ownerId,projectId,workstream,requiresReview}:Task):OverviewTaskSummary=>({id,title,status,priority,dueDate,ownerId:safeOwner(ownerId),projectId,workstream,requiresReview});
  const selectedWorkstreams=data.workstreams.filter(row=>!normalized.teamId||row.teamId===normalized.teamId);
  const workstreamIds=new Set(selectedWorkstreams.map(row=>row.id));
+ const reviewTeams=new Set(selectedWorkstreams.map(row=>row.teamId)
+  .filter(id=>!accessEnforced(state)||admin||scope.visibleTeamIds.has(id)));
  const tasks=data.tasks.filter(task=>workstreamIds.has(task.workstream)&&(!normalized.projectId||task.projectId===normalized.projectId));
  const selectedProjects=data.projects.filter(project=>(!project.archived||project.id===normalized.projectId)&&(!normalized.projectId||project.id===normalized.projectId)&&(!normalized.teamId||projectTeamIds(state,project.id).includes(normalized.teamId)));
  const metrics={open:tasks.filter(isOpen).length,overdue:tasks.filter(task=>isOverdue(task,now)).length,upcoming:tasks.filter(task=>isUpcoming(task,now)).length,review:tasks.filter(task=>task.status==='IN_REVIEW').length};
@@ -54,7 +58,8 @@ export function overviewView(state:State,caller:ActorScope,query:OverviewQuery,n
  const effort=new Map(fteAvailable?fteSummary(state,actor,normalized.weekStart,normalized.teamId?{teamId:normalized.teamId}:{},scope).projectEffort.map(row=>[row.projectId,row]):[]);
  const projects:OverviewProjectFact[]=selectedProjects.map(project=>{
   const {nextTask,...facts}=projectTracking(project.id,tasks,now);
-  return {project:{id:project.id,title:project.title,ownerId:safeOwner(project.ownerId),startDate:project.startDate,dueDate:project.dueDate,archived:project.archived},tracking:{...facts,nextTask:nextTask?summary(nextTask):null},effort:effort.get(project.id)??null};
+  const reviewTeamIds=projectTeamIds(state,project.id).filter(id=>reviewTeams.has(id));
+  return {reviewTeamIds,project:{id:project.id,title:project.title,ownerId:safeOwner(project.ownerId),startDate:project.startDate,dueDate:project.dueDate,archived:project.archived},tracking:{...facts,nextTask:nextTask?summary(nextTask):null},effort:effort.get(project.id)??null};
  });
  const workstreams=selectedWorkstreams.map((row:WorkstreamDefinition)=>{const rows=tasks.filter(task=>task.workstream===row.id);return {id:row.id,name:row.name,teamId:row.teamId,total:rows.length,open:rows.filter(isOpen).length,done:rows.filter(task=>task.status==='DONE').length,blocked:rows.filter(task=>task.status==='BLOCKED').length,progress:projectProgress(rows)};});
  const activeProjects=new Set(selectedProjects.filter(project=>!project.archived).map(project=>project.id));

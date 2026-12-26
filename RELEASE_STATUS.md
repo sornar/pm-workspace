@@ -1,5 +1,13 @@
 # SmartKPI Release Status
 
+## 26 ธันวาคม 2026 · 2.11.0 · PRODUCTION_VERIFIED
+
+[SmartKPI](https://smartkpi.vercel.app/) ให้บริการ [โต๊ะประชุมและโต๊ะ KPI](docs/releases/2.11.0.md) จาก [โค้ด 2.11.0](https://github.com/sornar/pm-workspace/commit/e558d588ad599288196e115e0505fdb69e5f7e32) แล้ว ผู้ใช้เปิด Weekly Project Review จากวาระที่เลือก ดูผล KPI ที่เผยแพร่ และติดตามงานที่เกี่ยวข้องได้ทั้งในสำนักงาน 3D และรายการ 2D
+
+[Primary](https://github.com/sornar/pm-workspace/actions/runs/51918168180/attempts/1) และ [Fallback](https://github.com/sornar/pm-workspace/actions/runs/51911796237/attempts/1) ผ่านการตรวจแยกตาม commit การตรวจ Protected Preview และ G1–G6 ผ่านครบทั้ง Stage 29/29, Promote 33/33 และ enforce 36/36 ไฟล์ที่ให้บริการจริงตรงกับแพ็กเกจทั้ง 5 ไฟล์ เก็บ 2.10.0 เป็นทางกู้คืนอย่างน้อย 14 วัน
+
+ช่วงสลับรุ่น ระบบหยุดรับงานเขียนประมาณ 95 นาที เนื่องจากคำสั่งเปิดเขียนหมดอายุก่อนรับคำยืนยัน ระบบตรวจสอบว่าทั้งสองคำสั่งเดิมไม่มีผล แล้วเปิดเขียนให้ 2.11.0 เฉพาะรุ่นเดียวโดยคงเส้นทางเดิม คืน Auto-assign และตรวจสุขภาพ ความพร้อม กับการปฏิเสธคำขอที่ยังไม่เข้าสู่ระบบผ่าน 6 ครั้งใน 614.44 วินาที ตรวจสิทธิ์เขียนซ้ำเมื่อจบช่วงเฝ้าระวังบันทึก Change Log และ[ตรวจพื้นที่หลังเผยแพร่](RESOURCE_BUDGET.md)
+
 ## 26 ธันวาคม 2026 · 2.10.0 · PRODUCTION_VERIFIED
 
 [SmartKPI](https://smartkpi.vercel.app/) ให้บริการ [2.10.0](docs/releases/2.10.0.md) จาก [`2a254e6`](https://github.com/sornar/pm-workspace/commit/2a254e6e07fcdacb6b63d3cf4b2a9afd7bf705bf) แล้ว สร้างและคัดลอกสรุปประชุมภาษาไทยหรืออังกฤษได้จาก Weekly Project Review ป้ายห้องในสำนักงาน 3D อ่านได้ชัดขึ้นในมุมที่กำหนด รุ่นนี้ใช้คำถามจากรายงานในระบบ
