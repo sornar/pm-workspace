@@ -60,10 +60,12 @@ test('meeting table and accessible list share scoped work and hand off to the sa
  await expect(failure).toBeVisible();
  await expect(agenda).toBeVisible();
  await expect(choice('BLOCKED')).toHaveAttribute('aria-pressed','true');
- await failure.getByRole('button',{name:'Dismiss'}).click();
+ const restored=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/tasks'&&response.ok());
+ await failure.getByRole('button',{name:'Dismiss'}).press('Enter');
  await expect(failure).toHaveCount(0);
  await expect(page).toHaveURL(h.origin+'/');
- await expect(blocked).toBeVisible();
+ await restored;
+ await expect(blocked).toBeFocused();
  await blocked.press('Enter');
  await expect(failure).toBeVisible();
  await expect(agenda).toBeVisible();
