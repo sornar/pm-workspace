@@ -1,5 +1,16 @@
-import {DataTexture,LinearFilter,RedFormat,UnsignedByteType} from 'three';
-import type {Room} from './office-layout.ts';
+import {DataTexture,LinearFilter,PlaneGeometry,RedFormat,UnsignedByteType} from 'three';
+import {locationOf,type Room} from './office-layout.ts';
+
+// Each rear window sees its own section of the skyline atlas. The reverse
+// bank looks the other way along the glass. No per-room texture copies.
+export function rearWindow(room:Room){
+ const geometry=new PlaneGeometry(7.39,3.68);
+ const uv=geometry.getAttribute('uv');
+ const {side,x}=locationOf(room);
+ const left=(x*side/6.8+1)*.16+(side===1?0:.08);
+ for(let i=0;i<uv.count;i++)uv.setX(i,left+.6*uv.getX(i));
+ return geometry;
+}
 
 export interface Surface {
  x:number;
@@ -19,6 +30,17 @@ export const desks:Record<Room,Surface>={
  Projects:counter,KPI:counter,Operations:{...counter,x:1.22,width:2.6}
 };
 export const floor={x:0,z:-3.4,width:6.805,depth:6.81};
+// Foliage and its floor contact use the same anchors. Keep each canopy
+// out of the sight lines to the wall and out of its neighbour's glass.
+type Planter=[x:number,z:number,height:number];
+export const planters:Record<Room,[Planter,Planter]>={
+ Team:[[-2.56,-5.71,1.89],[2.52,-5.22,1.34]],
+ Executive:[[-2.61,-5.56,1.35],[2.56,-5.76,1.97]],
+ Projects:[[-2.49,-5.37,1.74],[2.51,-5.31,1.81]],
+ Operations:[[-2.62,-5.72,1.38],[2.57,-5.64,1.88]],
+ KPI:[[-2.53,-5.44,1.61],[2.39,-5.52,1.99]],
+ Review:[[-2.62,-5.51,1.94],[2.57,-5.31,1.64]]
+};
 type Rectangle=Pick<Surface,'x'|'z'|'width'|'depth'>;
 
 // A one-channel contact map fits in 25 KiB. The albedo, grain and daylight
@@ -75,7 +97,7 @@ export function floorContacts(room:Room){
  if(room==='Operations')shade(-1.87,-4.21,1.28,.49,.83);
  if(room==='KPI')for(const x of [-1.43,1.43])chair(x,-3.1);
  if(room==='Projects')for(const x of [-1,0,1])chair(x,-3.1);
- for(const [px,pz] of [[-2.62,-5.51],[2.57,-5.31]]){
+ for(const [px,pz] of planters[room]){
   shade(px-.07,pz+.1,.68,.6,.64);shade(px,pz,.4,.38,.94);
  }
  shade(0,-6.08,2.57,.75,.78);

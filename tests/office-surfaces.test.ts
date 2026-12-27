@@ -3,7 +3,7 @@ import test from 'node:test';
 import {MeshStandardMaterial,Texture,Vector3} from 'three';
 import {rooms} from '../src/components/workspace/office-layout.ts';
 import {fitOut} from '../src/components/workspace/office-furniture.ts';
-import {deskContacts,desks,floor,floorContacts} from '../src/components/workspace/office-surfaces.ts';
+import {deskContacts,desks,floor,floorContacts,planters,rearWindow} from '../src/components/workspace/office-surfaces.ts';
 
 test('contact maps use linear one-channel storage, ground all six bays and align with tabletops',()=>{
  let bytes=0;
@@ -24,7 +24,8 @@ test('contact maps use linear one-channel storage, ground all six bays and align
     bytes+=data.byteLength;
    }
    const desk=desks[room];
-   assert.ok(sample(floor,ground,-2.62,-5.51)<50);
+   for(const [x,z] of planters[room])assert.ok(sample(floor,ground,x,z)<50);
+   if(room==='Review')assert.ok(sample(floor,ground,-2.62,-5.51)<50);
    assert.ok(sample(floor,ground,desk.x,desk.z)<140);
    assert.ok(sample(floor,ground,0,-.3)>235);
    if(room==='Review'){
@@ -35,6 +36,21 @@ test('contact maps use linear one-channel storage, ground all six bays and align
   }finally{ground.dispose();top.dispose()}
  }
  assert.ok(bytes<=240*1024,'Budget for all room-specific shadows');
+});
+
+test('each skyline crop stays inside the same atlas with upright glazing and no duplicate rear view',()=>{
+ const offsets=new Set<number>();
+ for(const room of rooms){
+  const window=rearWindow(room);
+  try{
+   const uv=window.getAttribute('uv');
+   const u=uv.getX(0);
+   offsets.add(u);
+   assert.ok(u>=0&&uv.getX(1)<=1&&Math.abs(uv.getX(1)-u-.6)<.00001);
+   assert.equal(uv.getY(0),1);assert.equal(uv.getY(2),0);
+  }finally{window.dispose()}
+ }
+ assert.equal(offsets.size,rooms.length);
 });
 
 test('soft furniture has indexed face grids with outward unit normals and unchanged bounds',()=>{

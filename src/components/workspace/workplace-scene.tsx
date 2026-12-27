@@ -1,13 +1,13 @@
 'use client';
 import {Component,useEffect,useMemo,useRef,useState,Suspense,type ReactNode} from 'react';
 import {Canvas,useFrame,useThree,useLoader} from '@react-three/fiber';
-import {Group,LoadingManager,TextureLoader,DoubleSide,type Texture} from 'three';
+import {Group,LoadingManager,TextureLoader,DoubleSide,type Mesh,type Texture} from 'three';
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type {WorkplaceWorker} from '@/domain/work-map';
 import {CameraRig,type Navigation} from './office-camera';
 import {consolePose,consoleSegment,locationOf,rooms,profiles,officeFrameBudget,signHeight,type Room,type Level,type Quality} from './office-layout';
 import {deskChair,fitOut} from './office-furniture';
-import {deskContacts,desks,floorContacts,floor as floorSize} from './office-surfaces';
+import {deskContacts,desks,floorContacts,floor as floorSize,rearWindow} from './office-surfaces';
 import {officeView,stationaryBounds,workstation,type OfficeView} from './office-visibility';
 import {consoleGlass,flooring,partition,skyline,grain,roomReflections,signage,upholstery,type Display} from './office-materials';
 import type {Choice} from './desk-filters';
@@ -81,10 +81,20 @@ function Representative({worker,onSelect,playing,fabric,viewState,shadows}:Sight
 function TableScreen({room,choices,note,onChoose}:NonNullable<Props['desk']>){
  const {width,height,y,z,tilt}=consolePose[room];
  const texture=useMemo(()=>consoleGlass(choices,note),[choices,note]);
+ // Move the highlight between segments without repainting the console
+ // texture on every pointer event or keeping a demand canvas awake.
+ const line=useRef<Mesh>(null),invalidate=useThree(state=>state.invalidate);
+ const highlight=(index:number|null)=>{
+  if(!line.current)return;
+  const x=index===null?0:(index-1)*width/3;
+  if(line.current.visible===(index!==null)&&line.current.position.x===x)return;
+  line.current.visible=index!==null;line.current.position.x=x;invalidate();
+ };
  useEffect(()=>()=>texture.dispose(),[texture]);
  return <mesh position={[0,y,z]} rotation={[tilt,0,0]}
   onPointerOver={e=>{e.stopPropagation();(e.nativeEvent.target as HTMLElement).style.cursor=note?'grab':'pointer'}}
-  onPointerOut={e=>{(e.nativeEvent.target as HTMLElement).style.cursor='grab'}}
+  onPointerMove={e=>{e.stopPropagation();highlight(!note&&e.uv?consoleSegment(e.uv.x):null)}}
+  onPointerOut={e=>{highlight(null);(e.nativeEvent.target as HTMLElement).style.cursor='grab'}}
   onClick={e=>{
    e.stopPropagation();
    if(note)return;
@@ -93,6 +103,9 @@ function TableScreen({room,choices,note,onChoose}:NonNullable<Props['desk']>){
    if(index!=null&&e.delta<6)onChoose(choices[index+1].active?0:index+1);
   }}>
   <planeGeometry args={[width,height]}/><meshBasicMaterial map={texture} toneMapped={false}/>
+  {!note&&<mesh ref={line} visible={false} position={[0,.019-height/2,.003]} raycast={()=>{}}>
+   <planeGeometry args={[width/3-.06,.019]}/><meshBasicMaterial color="#fff6c6" toneMapped={false}/>
+  </mesh>}
  </mesh>;
 }
 
@@ -104,9 +117,10 @@ function Bay({room,wood,fabric,sky,floor,glass,night,detail,shadows,display,onRo
  const {x,side}=locationOf(room);
  const outfit=useMemo(()=>fitOut(room,wood,night,detail,fabric),[room,wood,night,detail,fabric]);
  const panels=useRef<Group>(null);
+ const rear=useMemo(()=>rearWindow(room),[room]);
  const floorShadow=useMemo(()=>floorContacts(room),[room]);
  const tableShadow=useMemo(()=>deskContacts(room),[room]);
- useEffect(()=>()=>{floorShadow.dispose();tableShadow.dispose()},[floorShadow,tableShadow]);
+ useEffect(()=>()=>{floorShadow.dispose();tableShadow.dispose();rear.dispose()},[floorShadow,tableShadow,rear]);
  const surface=desks[room];
  const clip=useRef<{group:Group;revision:number;boxes:ReturnType<typeof stationaryBounds>;shadows:boolean}|null>(null);
  useFrame(()=>{
@@ -139,7 +153,7 @@ function Bay({room,wood,fabric,sky,floor,glass,night,detail,shadows,display,onRo
    {shadows?<meshStandardMaterial map={wood} aoMap={tableShadow} roughness={.39} polygonOffset polygonOffsetFactor={-1}/>
     :<meshBasicMaterial map={wood} aoMap={tableShadow} color={night?'#c89276':'#fff0de'} toneMapped={false} polygonOffset polygonOffsetFactor={-1}/>}
   </mesh>
-  <mesh position={[0,1.68,-6.87]}><planeGeometry args={[7.39,3.68]}/><meshBasicMaterial map={sky} toneMapped={false}/></mesh>
+  <mesh position={[0,1.68,-6.87]} geometry={rear}><meshBasicMaterial map={sky} toneMapped={false}/></mesh>
   <mesh position={[0,signHeight(room),-6.237]} onClick={e=>{e.stopPropagation();if(e.delta<6)onRoom(room)}}
    onPointerOver={e=>{e.stopPropagation();(e.nativeEvent.target as HTMLElement).style.cursor='pointer'}}
    onPointerOut={e=>{(e.nativeEvent.target as HTMLElement).style.cursor='grab'}}>
@@ -222,6 +236,11 @@ function AdaptiveOffice(props:Props){
  const [auto,setAuto]=useState<Level>(()=>window.innerWidth<768||navigator.hardwareConcurrency<4?'Low':'Medium');
  const level=props.quality==='Auto'?auto:props.quality;
  const profile=profiles[level],active=visible&&inView;
+ // WebGL fixes the sample count at context creation. Reserve smoothing
+ // for desktops with spare cores, retaining compact buffers on mobile.
+ const [smooth]=useState(()=>props.quality==='Auto'
+  ?window.innerWidth>=1024&&window.innerWidth<=1920&&navigator.hardwareConcurrency>=8
+  :Boolean(profile.samples));
  const limit=level==='Low'&&props.quality==='Auto'&&window.innerWidth>=768?.55:profile.dpr;
  const playing=props.playing&&active&&!!props.worker&&props.room==='Team';
  useEffect(()=>{
@@ -236,7 +255,7 @@ function AdaptiveOffice(props:Props){
   <SceneBoundary fallback={fallback}>{lost?fallback:
    <Canvas className="workplace-canvas" role="group" aria-label={props.th?'สำนักงาน 3D':'3D office'} frameloop={!active?'never':playing?'always':'demand'}
     dpr={Math.min(Math.max(1,window.devicePixelRatio||1)*(level==='Ultra'?1.5:1),limit)} shadows={profile.shadow?'percentage':false}
-    camera={{fov:54,near:.12,far:48}} gl={{antialias:props.quality!=='Auto'&&!!profile.samples,alpha:false,powerPreference:'default'}}>
+    camera={{fov:54,near:.12,far:48}} gl={{antialias:smooth,alpha:false,powerPreference:'default'}}>
     <ContextGuard th={props.th} lost={()=>setLost(true)}/>
     <Interior {...props} level={level} playing={playing} travelling={travelling}/>
     <FrameBudget level={level} active={active&&props.quality==='Auto'} playing={playing} travelling={travelling} lower={setAuto}/>

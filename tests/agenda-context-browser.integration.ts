@@ -75,7 +75,10 @@ test('NEXUS connects only the expanded task to project KPIs and scoped hours in 
   await expect(back).toBeFocused();
   await expect(map.locator('[data-room="Team"]')).toHaveAttribute('aria-pressed','true');
   await expect(map.locator('.office-member')).toContainText('alice [SIMULATED TEST]');
-  await expect(map.locator('.office-member .desk-summary')).toContainText(th?'ติดปัญหา 1':'Blocked 1');
+  // Team selection includes one visible task from an archived project.
+  // The desk describes the loaded team page. The project-only slice below has one blocker.
+  await expect(map.locator('.office-member .desk-summary')).toContainText(th?'ติดปัญหา 2':'Blocked 2');
+  await expect(map.locator('.office-member .workplace-assigned button')).toHaveCount(5);
   await expect(map.locator('.office-member .workplace-assigned button[aria-current="true"]')).toHaveCount(1);
   await expect(map.locator('.office-member')).not.toContainText(/PRIVATE|HIDDEN|hidden-task|bob/);
   await expect(connections).toHaveCount(0);
@@ -93,8 +96,13 @@ test('NEXUS connects only the expanded task to project KPIs and scoped hours in 
   }else{
    await page.setViewportSize({width:320,height:740});
    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+   await map.getByRole('combobox',{name:'Map project'}).selectOption('cross');
+   await expect(blocked).toHaveAttribute('aria-expanded','false');
+   await blocked.click();await expect(connections).toContainText('Visible KPI');
    await desk.click();
    await expect(back).toBeFocused();
+   await expect(map.locator('.office-member .desk-summary')).toContainText('Blocked 1');
+   await expect(map.locator('.office-member')).not.toContainText('Sample task');
    await map.locator('[data-room="Projects"]').click();
    await map.locator('[data-room="Team"]').click();
    await expect(back).toHaveCount(0);
