@@ -53,6 +53,16 @@
 .agenda-connections small {display:block;font-weight:400}
 .agenda-connections a+a {border-top:1px solid var(--line)}
 .agenda-project .agenda-connections button.text-link {background:none;width:auto;padding:0 .25rem}
+.agenda-project .agenda-connections .visit-desk,.return-agenda {
+ display:flex;align-items:center;justify-content:center;gap:.5rem;min-height:44px;
+ width:100%;margin:.25rem 0 .8rem;padding:.55rem .45rem;border:1px solid #94c6ba;
+ border-radius:.5rem;background:#e7f7f1;color:#084945;font-size:.85rem;font-weight:650;
+}
+.agenda-project .agenda-connections .visit-desk:hover,.return-agenda:hover {background:#d3efe7}
+.office-member .workplace-assigned .workmap-task[aria-current] {
+ border-inline-start:4px solid #167c74;background:#e7f7f1;color:#084945
+}
+.office-member .workplace-assigned .workmap-task[aria-current] small {color:#0e554f}
 @media(forced-colors:active){
  .agenda-connect[aria-expanded=true]{outline:2px solid Highlight}
  .owner-meter i {background:Highlight}

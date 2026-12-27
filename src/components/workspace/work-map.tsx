@@ -2,7 +2,7 @@
 import {useCallback,useEffect,useMemo,useRef,useState,useSyncExternalStore} from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import {RotateCcw,RotateCw,Layers3,List,ArrowUpRight,Pause,Play} from 'lucide-react';
+import {RotateCcw,RotateCw,Layers3,List,ArrowUpRight,ArrowLeft,Pause,Play} from 'lucide-react';
 import type {OverviewPage} from '@/domain/overview-view';
 import type {TeamDefinition} from '@/domain/model';
 import {groupWorkMap,workplaceWorkers} from '@/domain/work-map';
@@ -117,7 +117,13 @@ function WorkMapTasks({detailTaskId,quality,setQuality,weekly,reduced,query,over
  const agenda=useMemo(()=>room==='Review'&&data
   ?meetingAgenda(groups,overview.checkedAt,overview.query.weekStart,teamId):null,
   [room,data,groups,overview.checkedAt,overview.query.weekStart,teamId]);
- const selectTopic=(value:AgendaFilter)=>setTopic({scope,value});
+ // A desk visit is tied to the authorized page and topic. An ordinary room
+ // change, refresh or selection of another owner ends the round trip.
+ const [connection,setConnection]=useState<{page:TaskQueryPage;filter:AgendaFilter;id:string;desk?:string}>();
+ const current=connection&&connection.page===data&&connection.filter===filter
+  &&(connection.desk?room==='Team'&&chosen?.key===connection.desk:room==='Review')?connection:null;
+ if(connection&&!current)setConnection(undefined);
+ const selectTopic=(value:AgendaFilter)=>{setConnection(undefined);setTopic({scope,value})};
  const topics=useMemo(()=>agenda?agendaChoices(agenda,filter,th):null,[agenda,filter,th]);
  const returnToTopics=useRef(false);
  useEffect(()=>{
@@ -142,6 +148,18 @@ function WorkMapTasks({detailTaskId,quality,setQuality,weekly,reduced,query,over
   target?.focus({preventScroll:true});target?.scrollIntoView({block:'center'});
  };
  const enter=(next:Room)=>{setDestination(next);setRoom(next);onTurn(0);setVisit(n=>n+1)};
+ const visitOwner=()=>{
+  if(!current)return;
+  const worker=workers.find(w=>w.tasks.some(task=>task.id===current.id));
+  if(!worker?.name)return;
+  setConnection({...current,desk:worker.key});onSelect(worker.key);enter('Team');
+  requestAnimationFrame(()=>detail.current?.querySelector<HTMLButtonElement>('.return-agenda')?.focus());
+ };
+ const backToAgenda=()=>{
+  if(!current?.desk)return;
+  setConnection({...current,desk:undefined});enter('Review');
+  requestAnimationFrame(()=>detail.current?.querySelector<HTMLButtonElement>('.agenda-connect[aria-expanded="true"]')?.focus());
+ };
  const home=()=>{enter('Team');setWalk(false);onReset()};
  const toggleView=()=>{
   setExpanded(value=>!value);
@@ -159,6 +177,15 @@ function WorkMapTasks({detailTaskId,quality,setQuality,weekly,reduced,query,over
   });
  };
  const step=(dir:string)=>{const canvas=stage.current?.querySelector('canvas');canvas?.dispatchEvent(new CustomEvent('office-step',{detail:dir}));focusView()};
+ // The desk sign summarizes only this team's visible tasks for this person.
+ // The general team panel remains available below the focused work list.
+ const blocked=current?.desk&&chosen?chosen.tasks.filter(task=>task.status==='BLOCKED').length:0;
+ const deskDisplay=current?.desk&&chosen?{
+  title:th?'โต๊ะผู้รับผิดชอบ':'Owner’s desk',
+  stat:String(chosen.tasks.length),caption:th?'งานของคนนี้ในทีมที่โหลด':'Loaded tasks for this owner and team',
+  secondary:String(blocked),basis:th?'ติดปัญหา':'Blocked',alert:blocked>0
+ }:null;
+ const panel=<OfficePanel room={room} office={office} overview={overview} onOpenTask={onOpenTask} onReturn={returnToRoom}/>;
  if(error)return <div className="error-banner" role="alert"><span>{th?'ยังอ่านงานไม่ได้ กรุณาลองอีกครั้ง':'Work is unavailable. Please try again.'}</span><button type="button" className="button secondary" onClick={retry}>{th?'ลองอีกครั้ง':'Retry'}</button></div>;
  return <>
   {loading&&<p className="workmap-message" role="status">{th?'กำลังอ่านงานตามสิทธิ์…':'Loading accessible work…'}</p>}
@@ -196,7 +223,7 @@ function WorkMapTasks({detailTaskId,quality,setQuality,weekly,reduced,query,over
     </div>
     <div className="workplace-stage" ref={stage}>
      <WorkplaceScene worker={chosen} onSelect={()=>{enter('Team');requestAnimationFrame(()=>detail.current?.focus())}} playing={playing} turn={turn} resetId={resetId+visit} onFallback={openFallback} th={th}
-      displays={office.displays} destination={destination} walkPose={walkPose} onApproach={setRoom} room={room} onRoom={enter} walk={walk} reduced={reduced} night={night} quality={quality}
+      displays={deskDisplay?{...office.displays,Team:deskDisplay}:office.displays} destination={destination} walkPose={walkPose} onApproach={setRoom} room={room} onRoom={enter} walk={walk} reduced={reduced} night={night} quality={quality}
       desk={topics?{room:'Review',choices:topics,onChoose:focusDesk}
        :room==='KPI'?{room:'KPI',choices:office.choices,note:office.deskNote,onChoose:focusDesk}:undefined}/>
      {agenda&&<button type="button" className="agenda-launch" onClick={()=>focusDesk(0)}>
@@ -220,14 +247,19 @@ function WorkMapTasks({detailTaskId,quality,setQuality,weekly,reduced,query,over
    </div>
    <aside className="workplace-inspector" tabIndex={-1} ref={detail} aria-label={th?'รายละเอียดห้องและงาน':'Room and work details'} key={room}>
     {agenda&&topics&&<MeetingAgendaView agenda={agenda} choices={topics} filter={filter} onFilter={selectTopic} onReturn={returnToRoom}
+     selected={current?.id??null} onExpand={id=>setConnection(id&&data?{page:data,filter,id}:undefined)} onVisit={visitOwner}
      loaded={items.length} total={total} weekStart={overview.query.weekStart} workers={workers} teamId={teamId} weekly={weekly}
      includeAll={includeAll?()=>{returnToTopics.current=true;includeAll()}:undefined} onOpenTask={id=>openRow(id,true)}/>}
-    <OfficePanel room={room} office={office} overview={overview} onOpenTask={onOpenTask} onReturn={returnToRoom}/>
-    {!flat&&room==='Team'&&(chosen?<div className="office-member">
+    {current?.desk&&<button type="button" className="return-agenda" onClick={backToAgenda}>
+     <ArrowLeft size={17} aria-hidden="true"/>{th?'กลับไปยังงานในวาระ':'Back to agenda task'}
+    </button>}
+    {!current?.desk&&panel}
+    {(!flat||current?.desk)&&room==='Team'&&(chosen?<div className="office-member">
     <span className="workplace-avatar" aria-hidden="true">{(chosen?.name??'?').slice(0,1)}</span><h3>{chosen?.name??(th?'ไม่มีชื่อในขอบเขตนี้':'Name unavailable in this scope')}</h3><p className="muted">{chosen?.teamName}</p>
-    {chosen&&<StatusBadge status={chosen.status}/>}<h4>{th?'งานที่โหลดในหน้านี้':'Work loaded on this page'}</h4>
-    <div className="workplace-assigned">{chosen?.tasks.map(task=><button type="button" className="workmap-task" key={task.id} onClick={()=>onOpenTask(task.id)}><strong>{task.title}</strong><small>{chosen.projects.find(project=>project.id===(task.projectId||'__routine__'))?.name??(task.projectId?(th?'ไม่มีชื่อโปรเจกต์ในขอบเขตนี้':'Project name unavailable in this scope'):(th?'งานประจำ':'Routine work'))}</small><StatusBadge status={task.status}/><small>{formatDate(task.dueDate)}</small><span>{th?'เปิดรายละเอียดงาน':'Open task details'}<ArrowUpRight size={14}/></span></button>)}</div>
+    {deskDisplay?<p className="desk-summary" role="status">{deskDisplay.caption} · {deskDisplay.stat} · {deskDisplay.basis} {deskDisplay.secondary}</p>:<StatusBadge status={chosen.status}/>}<h4>{th?'งานที่โหลดในหน้านี้':'Work loaded on this page'}</h4>
+    <div className="workplace-assigned">{chosen?.tasks.map(task=><button type="button" className="workmap-task" key={task.id} aria-current={current?.id===task.id?true:undefined} onClick={()=>onOpenTask(task.id)}>{current?.id===task.id&&<small>{th?'จากวาระประชุม':'From meeting agenda'}</small>}<strong>{task.title}</strong><small>{chosen.projects.find(project=>project.id===(task.projectId||'__routine__'))?.name??(task.projectId?(th?'ไม่มีชื่อโปรเจกต์ในขอบเขตนี้':'Project name unavailable in this scope'):(th?'งานประจำ':'Routine work'))}</small><StatusBadge status={task.status}/><small>{formatDate(task.dueDate)}</small><span>{th?'เปิดรายละเอียดงาน':'Open task details'}<ArrowUpRight size={14}/></span></button>)}</div>
     </div>:<p>{th?'ไม่มีงานตรงกับตัวกรองนี้':'No work matches these filters'}</p>)}
+    {current?.desk&&panel}
    </aside>
    {!flat&&workers.length>0&&<>
    <div className="workplace-members" role="group" aria-label={th?'เลือกสมาชิก':'Select a member'}>{workers.map(worker=><button type="button" className="workplace-member" aria-pressed={chosen?.key===worker.key} key={worker.key} onClick={()=>{onSelect(worker.key);enter('Team')}}><span aria-hidden="true">{(worker.name??'?').slice(0,1)}</span>{worker.name??(th?'ไม่มีชื่อในขอบเขตนี้':'Name unavailable in this scope')}<small>{worker.tasks.length} {th?'งาน':'tasks'}</small></button>)}</div>

@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import {useCallback} from 'react';
-import {ArrowUpRight,UsersRound} from 'lucide-react';
+import {ArrowUpRight,Armchair,UsersRound} from 'lucide-react';
 import {linkedIndicators,ownerWeek,type AgendaContext} from '@/domain/agenda-context';
 import type {OutcomePortfolioPage} from '@/domain/outcome-view';
 import {api} from '@/lib/client';
@@ -14,6 +14,7 @@ interface Props {
  context:AgendaContext;
  weekStart:string;
  weekly:WeeklyFte;
+ onVisit:()=>void;
 }
 
 function OwnerHours({value,weekStart,filtered}:{value:NonNullable<ReturnType<typeof ownerWeek>>;weekStart:string;filtered:boolean}){
@@ -39,7 +40,7 @@ function OwnerHours({value,weekStart,filtered}:{value:NonNullable<ReturnType<typ
  </>;
 }
 
-export function AgendaConnections({context,weekStart,weekly}:Props){
+export function AgendaConnections({context,weekStart,weekly,onVisit}:Props){
  const {language}=useI18n(),th=language==='th';
  const {owner,teamFilter,taskId}=context;
  const filter=teamFilter?{team:teamFilter}:undefined;
@@ -69,6 +70,9 @@ export function AgendaConnections({context,weekStart,weekly}:Props){
    :hours.error?<div role="status">{th?'โหลดภาระงานไม่ได้':'Workload unavailable'} {retry(hours.retry)}</div>
    :value?<OwnerHours value={value} weekStart={weekStart} filtered={Boolean(teamFilter)}/>
    :<p>{th?'ไม่มีข้อมูล FTE สำหรับสัปดาห์นี้':'No FTE data for this week.'}</p>}
+  {owner&&outcomes.data&&hours.data&&<button type="button" className="visit-desk" onClick={onVisit}>
+   <Armchair size={17} aria-hidden="true"/>{th?'ไปที่โต๊ะผู้รับผิดชอบ':'Visit owner’s desk'}
+  </button>}
   <h5>{th?'KPI ที่เชื่อมโยง':'Linked KPIs'}</h5>
   {outcomes.loading?<p role="status">{pending}</p>
    :outcomes.error?<div role="status">{th?'โหลด KPI ไม่ได้':'KPIs unavailable'} {retry(outcomes.retry)}</div>

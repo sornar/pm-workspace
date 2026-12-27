@@ -67,6 +67,24 @@ test('NEXUS connects only the expanded task to project KPIs and scoped hours in 
   assert.equal(count('/api/fte/summary'),before+1);
   for(const url of reads.slice(-2))assert.equal(url.searchParams.get('team'),team);
   await expect(connections).toContainText(th?'ชั่วโมงของทีมที่เลือก':'Selected team hours');
+  const desk=connections.getByRole('button',{name:th?'ไปที่โต๊ะผู้รับผิดชอบ':'Visit owner’s desk'});
+  const back=map.getByRole('button',{name:th?'กลับไปยังงานในวาระ':'Back to agenda task'});
+  await agenda.locator('[data-agenda-filter="BLOCKED"]').click();
+  await blocked.click();await expect(connections).toContainText('Visible KPI');
+  if(th)await desk.tap();else await desk.press('Enter');
+  await expect(back).toBeFocused();
+  await expect(map.locator('[data-room="Team"]')).toHaveAttribute('aria-pressed','true');
+  await expect(map.locator('.office-member')).toContainText('alice [SIMULATED TEST]');
+  await expect(map.locator('.office-member .desk-summary')).toContainText(th?'ติดปัญหา 1':'Blocked 1');
+  await expect(map.locator('.office-member .workplace-assigned button[aria-current="true"]')).toHaveCount(1);
+  await expect(map.locator('.office-member')).not.toContainText(/PRIVATE|HIDDEN|hidden-task|bob/);
+  await expect(connections).toHaveCount(0);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+  if(th)await back.tap();else await back.press('Space');
+  await expect(blocked).toBeFocused();
+  await expect(agenda.locator('[data-agenda-filter="BLOCKED"]')).toHaveAttribute('aria-pressed','true');
+  await expect(connections).toContainText('Visible KPI');
+  await expect(report).toBeVisible();
   if(th){
    assert.equal(h.metrics.aggregateRequests,beforeNavigation,'No aggregate reads inside the map');
    await report.tap();
@@ -75,12 +93,18 @@ test('NEXUS connects only the expanded task to project KPIs and scoped hours in 
   }else{
    await page.setViewportSize({width:320,height:740});
    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
-   await blocked.click();
+   await desk.click();
+   await expect(back).toBeFocused();
+   await map.locator('[data-room="Projects"]').click();
+   await map.locator('[data-room="Team"]').click();
+   await expect(back).toHaveCount(0);
+   await map.locator('[data-room="Review"]').click();
    await expect(connections).toHaveCount(0);
+   await agenda.locator('[data-agenda-filter="ALL"]').click();
    const denied=()=>expect(connections).toContainText('Refresh the page to check access again.');
    await page.route('**/api/outcomes?*',route=>route.fulfill({status:403,json:{error:{code:'FORBIDDEN',message:'PRIVATE'}}}),{times:1});
    await blocked.click();await denied();
-   await expect(connections.locator('a,.owner-name,.owner-hours')).toHaveCount(0);
+   await expect(connections.locator('a,button,.owner-name,.owner-hours')).toHaveCount(0);
    await blocked.click();
    await page.route('**/api/fte/summary?*',route=>route.fulfill({status:401,json:{error:{code:'UNAUTHORIZED',message:'PRIVATE'}}}),{times:1});
    await blocked.click();await denied();
