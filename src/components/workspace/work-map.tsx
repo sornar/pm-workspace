@@ -148,12 +148,14 @@ function WorkMapTasks({detailTaskId,quality,setQuality,weekly,reduced,query,over
   target?.focus({preventScroll:true});target?.scrollIntoView({block:'center'});
  };
  const enter=(next:Room)=>{setDestination(next);setRoom(next);onTurn(0);setVisit(n=>n+1)};
+ // The access check completes asynchronously. Focus the actual mounted
+ // button, even if React schedules this transition after the next frame.
+ const focusReturn=useCallback((button:HTMLButtonElement|null)=>{button?.focus()},[]);
  const visitOwner=()=>{
   if(!current)return;
   const worker=workers.find(w=>w.tasks.some(task=>task.id===current.id));
   if(!worker?.name)return;
   setConnection({...current,desk:worker.key});onSelect(worker.key);enter('Team');
-  requestAnimationFrame(()=>detail.current?.querySelector<HTMLButtonElement>('.return-agenda')?.focus());
  };
  const backToAgenda=()=>{
   if(!current?.desk)return;
@@ -250,7 +252,7 @@ function WorkMapTasks({detailTaskId,quality,setQuality,weekly,reduced,query,over
      selected={current?.id??null} onExpand={id=>setConnection(id&&data?{page:data,filter,id}:undefined)} onVisit={visitOwner}
      loaded={items.length} total={total} weekStart={overview.query.weekStart} workers={workers} teamId={teamId} weekly={weekly}
      includeAll={includeAll?()=>{returnToTopics.current=true;includeAll()}:undefined} onOpenTask={id=>openRow(id,true)}/>}
-    {current?.desk&&<button type="button" className="return-agenda" onClick={backToAgenda}>
+    {current?.desk&&<button type="button" className="return-agenda" ref={focusReturn} onClick={backToAgenda}>
      <ArrowLeft size={17} aria-hidden="true"/>{th?'กลับไปยังงานในวาระ':'Back to agenda task'}
     </button>}
     {!current?.desk&&panel}
