@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import {useCallback,useEffect} from 'react';
+import {useCallback,useEffect,useState} from 'react';
 import {ArrowUpRight,Armchair,UsersRound} from 'lucide-react';
 import {linkedIndicators,ownerWeek,type AgendaContext} from '@/domain/agenda-context';
 import type {OutcomePortfolioPage} from '@/domain/outcome-view';
@@ -7,13 +7,13 @@ import {api} from '@/lib/client';
 import {useI18n} from '@/lib/i18n/provider';
 import {capacityLabel} from './capacity-label';
 import {useScopedRead} from './use-scoped-read';
-import type {WeeklyFte} from './weekly-fte';
+import type {AgendaReads} from './weekly-fte';
 import './agenda-connections.css';
 
 interface Props {
  context:AgendaContext;
  weekStart:string;
- weekly:WeeklyFte;
+ weekly:AgendaReads;
  onVisit:()=>void;
 }
 
@@ -51,30 +51,37 @@ export function AgendaConnections({context,weekStart,weekly,onVisit}:Props){
  // No extra reads on entering the office. Read independent sources in parallel only
  // for the expanded row. A new topic, page, team or refresh discards this component.
  const readHours=useCallback((signal:AbortSignal)=>
-  api<NonNullable<WeeklyFte['summary']>>('/api/fte/summary?'+hoursQuery,{signal}),[hoursQuery]);
+  api<NonNullable<AgendaReads['summary']>>('/api/fte/summary?'+hoursQuery,{signal}),[hoursQuery]);
  const readLinks=useCallback((signal:AbortSignal)=>
   api<OutcomePortfolioPage>('/api/outcomes?'+query+'&limit=8',{signal}),[query]);
  const outcomes=useScopedRead(query,readLinks,weekStart,'Outcomes');
  const readWeek=owner&&!shared&&!outcomes.denied&&!weekly.denied;
  const scoped=useScopedRead(hoursQuery,readWeek?readHours:null,weekStart,'FTE');
  const hours=shared?{...weekly,data:weekly.summary}:scoped;
- const denied=outcomes.denied||hours.denied||weekly.denied;
+ // Check after the responses arrive, and again before moving to the desk.
+ // An unchanged session can lose a team while a topic is open.
+ const [visiting,setVisiting]=useState(false);
+ const loaded=outcomes.data&&(!owner||hours.data);
+ const access=useScopedRead(visiting?'desk':'row',loaded?weekly.verifyReadScope:null,outcomes.data,'Access');
+ const denied=outcomes.denied||hours.denied||weekly.denied||access.denied||access.data===false;
+ useEffect(()=>{if(visiting&&access.data&&!denied)onVisit()},[visiting,access.data,denied,onVisit]);
  useEffect(()=>{if(denied)onAgendaDenied()},[denied,onAgendaDenied]);
  if(denied)return <p role="status">{th?'ตรวจสิทธิ์อีกครั้งโดยรีเฟรชหน้า':'Refresh the page to check access again.'}</p>;
  const value=ownerWeek(hours.data,context,weekStart);
  const indicators=linkedIndicators(outcomes.data?.items??[],context);
  const retry=(run:()=>void)=><button type="button" className="text-link" onClick={run}>{th?'ลองอีกครั้ง':'Try again'}</button>;
  // Keep both datasets concealed until their current reads succeed.
- if(outcomes.loading||owner&&hours.loading)return <p role="status">{th?'กำลังโหลด…':'Loading…'}</p>;
+ if(outcomes.loading||owner&&hours.loading||access.loading)return <p role="status">{th?'กำลังโหลด…':'Loading…'}</p>;
  if(outcomes.error)return <div role="status">{th?'โหลด KPI ไม่ได้':'KPIs unavailable'} {retry(outcomes.retry)}</div>;
  if(owner&&hours.error)return <div role="status">{th?'โหลดภาระงานไม่ได้':'Workload unavailable'} {retry(hours.retry)}</div>;
+ if(!access.data)return <div role="status">{th?'ตรวจสิทธิ์ไม่สำเร็จ':'Could not check access'} {retry(access.retry)}</div>;
  return <>
   <div className="owner-team"><UsersRound size={15} aria-hidden="true"/>{context.team}</div>
   {owner&&<strong className="owner-name">{owner.name}</strong>}
   {!owner?<p>{th?'ไม่มีชื่อผู้รับผิดชอบในขอบเขตนี้':'Owner unavailable in this selection.'}</p>
    :value?<OwnerHours value={value} weekStart={weekStart} filtered={Boolean(teamFilter)}/>
    :<p>{th?'ไม่มีข้อมูล FTE สำหรับสัปดาห์นี้':'No FTE data for this week.'}</p>}
-  {owner&&outcomes.data&&hours.data&&<button type="button" className="visit-desk" onClick={onVisit}>
+  {owner&&outcomes.data&&hours.data&&<button type="button" className="visit-desk" onClick={()=>setVisiting(true)}>
    <Armchair size={17} aria-hidden="true"/>{th?'ไปที่โต๊ะผู้รับผิดชอบ':'Visit owner’s desk'}
   </button>}
   <h5>{th?'KPI ที่เชื่อมโยง':'Linked KPIs'}</h5>

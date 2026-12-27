@@ -4,7 +4,7 @@ import dynamic from 'next/dynamic';
 import {DataTransfer} from './data-transfer';
 import {useI18n} from '@/lib/i18n/provider';
 import {activityDetail} from '@/lib/i18n/activity';
-import {useWeeklyFte} from './weekly-fte';
+import {useAgendaReads,type AgendaReads} from './weekly-fte';
 import Link from 'next/link';import {ArrowUpRight,Layers3,Clock3,CalendarDays,ShieldCheck,Database,ShoppingCart,GitBranch,Activity} from 'lucide-react';
 import {Avatar,Empty,PriorityBadge,StatusBadge,type ViewProps} from './shared';
 import type {WorkspaceData} from '@/domain/model';
@@ -21,12 +21,12 @@ function ScopedAttention({overview,onOpen}:{overview:OverviewPage;onOpen:(id:str
  return <div className="action-center-list">{overview.attention.map(task=><article className="panel action-center-item" key={task.id}><div className="action-center-content"><button className="task-title" onClick={()=>onOpen(task.id)}>{task.title}</button><div className="action-center-tags"><StatusBadge status={task.status}/><PriorityBadge priority={task.priority}/></div><p className="small muted">{member(task.ownerId)} · {stream(task.workstream)} · {formatDate(task.dueDate)}</p></div><button className="button secondary" onClick={()=>onOpen(task.id)}>{language==='th'?'เปิดรายการ':'Open'}</button></article>)}</div>;
 }
 
-type DashboardProps=Omit<ViewProps,'data'>&{detailTaskId?:string;overview:OverviewPage;actorScope:WorkspaceBootstrap['actorScope'];teams:WorkspaceBootstrap['teams'];loadData:()=>Promise<WorkspaceData>};
+type DashboardProps=Omit<ViewProps,'data'>&{verifyReadScope:AgendaReads['verifyReadScope'];detailTaskId?:string;overview:OverviewPage;actorScope:WorkspaceBootstrap['actorScope'];teams:WorkspaceBootstrap['teams'];loadData:()=>Promise<WorkspaceData>};
 export function Dashboard(props:DashboardProps){
  const [overviewMode,setOverviewMode]=useState<'summary'|'map'>('summary');
  const {session,onOpenTask,overview,actorScope,loadData}=props;const [importKind,setImportKind]=useState<'tasks'|'projects'>('tasks');
  const {tr,language,formatDate:thaiDate,formatTime:thaiTimestamp}=useI18n();
- const weekly=useWeeklyFte(JSON.stringify([session.workspaceId??session.mode,session.actor.id,actorScope,overview.checkedAt])),fteSummary=weekly.summary;
+ const weekly=useAgendaReads(JSON.stringify([session.workspaceId??session.mode,session.actor.id,actorScope,overview.checkedAt]),props.verifyReadScope),fteSummary=weekly.summary;
  const scopedOpen=overview.metrics.open,scopedOverdue=overview.metrics.overdue,scopedUpcoming=overview.metrics.upcoming,scopedReview=overview.metrics.review;
 
  const metrics=[{label:tr("งานที่ยังเปิดอยู่"),value:scopedOpen,note:tr("ทุกกลุ่มงานในทีม"),icon:Layers3,tone:'violet',queue:'open'},

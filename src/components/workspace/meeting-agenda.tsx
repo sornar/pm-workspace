@@ -2,7 +2,7 @@ import Link from 'next/link';
 import {ArrowUpRight,ChevronDown,GitFork,UsersRound} from 'lucide-react';
 import {useId} from 'react';
 import type {WorkplaceWorker} from '@/domain/work-map';
-import type {WeeklyFte} from './weekly-fte';
+import type {AgendaReads} from './weekly-fte';
 import {agendaContext} from '@/domain/agenda-context';
 import {AgendaConnections} from './agenda-connections';
 import {deskChoices,DeskFilters,ReturnToRoom,type Choice} from './desk-filters';
@@ -22,7 +22,7 @@ interface Props{
  weekStart:string;
  teamId:string;
  workers:WorkplaceWorker[];
- weekly:WeeklyFte;
+ weekly:AgendaReads;
  selected:string|null;
  onExpand:(id:string|null)=>void;
  onVisit:()=>void;

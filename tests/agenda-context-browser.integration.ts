@@ -177,6 +177,47 @@ test('NEXUS connects only the expanded task to project KPIs and scoped hours in 
   assert.equal(h.metrics.aggregateRequests,beforeNavigation+1,'One destination load');
   await ctx.close();
  }
+ // A narrower scope can legitimately return 200 with no visible links.
+ // Recheck before displaying cached hours and before moving to an owner's desk.
+ for(const step of ['expand','visit']){
+  const ctx=await browser.newContext({reducedMotion:'reduce',serviceWorkers:'block'});
+  await ctx.route('**/*',route=>{
+   const url=new URL(route.request().url());
+   if(!['blob:','data:'].includes(url.protocol)&&url.origin!==h.origin){outside.push(url.origin);return route.abort()}
+   return route.continue();
+  });
+  await ctx.addInitScript(()=>localStorage.setItem('pm-language','en'));
+  const page=await ctx.newPage();
+  page.on('pageerror',e=>errors.push(e.name));
+  await page.goto(h.origin+'/__test/session/alice');
+  await page.goto(h.origin+'/');
+  await page.getByRole('button',{name:'3D workspace',exact:true}).click();
+  const map=page.locator('.workmap'),agenda=map.locator('.meeting-agenda');
+  await map.locator('[data-room="Review"]').click();
+  await agenda.getByRole('button',{name:'Include all open statuses'}).click();
+  const expand=agenda.locator('[data-agenda-task="blocked"] + .agenda-connect');
+  const desk=agenda.getByRole('button',{name:'Visit owner’s desk'});
+  await expect(expand).toBeVisible();
+  if(step==='visit'){await expand.click();await expect(desk).toBeVisible()}
+  await h.memberTeamActive('alice',false);
+  try{
+   const narrowed=await page.request.get(h.origin+'/api/outcomes?task=blocked&limit=8');
+   assert.equal(narrowed.status(),200);
+   assert.deepEqual((await narrowed.json()).items,[]);
+   await (step==='visit'?desk:expand).click();
+   await expect(map).toHaveCount(0);
+   await expect(page.getByRole('button',{name:'3D workspace',exact:true})).toBeVisible();
+   await expect(page.locator('#main-content')).not.toContainText(/Blocked task|Review task|Visible KPI/);
+   await page.getByRole('button',{name:'3D workspace',exact:true}).click();
+   await map.locator('[data-room="Review"]').click();
+   await expect(agenda).toBeVisible();
+   await expect(map.locator('[data-agenda-task],.owner-hours,.visit-desk,.return-agenda')).toHaveCount(0);
+   await expect(map).not.toContainText(/Blocked task|Review task|Visible KPI/);
+  }finally{
+   await ctx.close();
+   await h.memberTeamActive('alice',true);
+  }
+ }
  assert.deepEqual(outside,[]);assert.deepEqual(errors,[]);
  assert.equal(h.metrics.browserMutations,0);
  assert.equal(h.metrics.aggregateRequests,2,'FTE and Outcomes destination pages');

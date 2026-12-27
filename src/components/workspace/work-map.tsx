@@ -8,7 +8,7 @@ import type {TeamDefinition} from '@/domain/model';
 import {groupWorkMap,workplaceWorkers} from '@/domain/work-map';
 import {meetingAgenda,type AgendaFilter} from '@/domain/meeting-agenda';
 import {agendaChoices,MeetingAgendaView} from './meeting-agenda';
-import type {WeeklyFte} from './weekly-fte';
+import type {AgendaReads} from './weekly-fte';
 import {useI18n} from '@/lib/i18n/provider';
 import type {TaskQueryPage} from '@/domain/task-query';
 import {api} from '@/lib/client';
@@ -30,7 +30,7 @@ const flatQuery='(max-width: 767px), (prefers-reduced-motion: reduce)';
 const subscribe=(notify:()=>void)=>{const media=window.matchMedia(flatQuery);media.addEventListener('change',notify);return()=>media.removeEventListener('change',notify);};
 const flatSnapshot=()=>window.matchMedia(flatQuery).matches;
 const serverFlatSnapshot=()=>true;
-interface Props {detailTaskId?:string;weekly:WeeklyFte;overview:OverviewPage;teams:Pick<TeamDefinition,'id'|'name'>[];onOpenTask:(id:string)=>void;}
+interface Props {detailTaskId?:string;weekly:AgendaReads;overview:OverviewPage;teams:Pick<TeamDefinition,'id'|'name'>[];onOpenTask:(id:string)=>void;}
 export function WorkMapOverview({detailTaskId,weekly,overview,teams,onOpenTask}:Props){
  const {language}=useI18n(),th=language==='th';
  const [team,setTeam]=useState(overview.query.teamId??''),[project,setProject]=useState(overview.query.projectId??''),[status,setStatus]=useState('IN_PROGRESS');

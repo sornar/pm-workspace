@@ -51,6 +51,14 @@ function Navigation({session,path,onLogout,actorScope,issueCount}:{issueCount:nu
 
  return <><div className="sidebar-upper"><Link href="/" className="brand-full sidebar-brand" aria-label="PM Workspace"><span className="brand-mark"/><span className="sidebar-reveal"><span className="scd-sidebar-title">PM Workspace<small>SUPPLY CHAIN DEVELOPMENT</small></span></span></Link><div className="sidebar-caption sidebar-reveal">TEAM WORKSPACE</div><nav aria-label={tr("หน้าของพื้นที่ทำงาน")} className="sidebar-nav">{[{title:language==='th'?'งานของฉัน':'My work',paths:['/','/actions','/mine']},{title:language==='th'?'งานของทีม':'Team delivery',paths:['/tasks','/issues','/projects','/outcomes','/portfolio','/fte','/kpi']},{title:language==='th'?'การจัดการ':'Management',paths:['/reviews','/governance','/activity','/changelog','/settings']}].map(group=><div className="nav-section" role="group" aria-label={group.title} key={group.title}><span className="nav-section-label sidebar-reveal">{group.title}</span>{group.paths.map(href=>{const item=NAV.find(n=>n.href===href)!;const Icon=item.icon;return <SidebarLink key={href} link={{href,label:tr(item.label),badge:href==='/issues'&&issueCount?String(issueCount):href==='/changelog'&&hasNew?'NEW':undefined,icon:<Icon size={20} strokeWidth={1.8}/>}} aria-current={path===href||(href==='/kpi'&&path==='/kpi/periods'||href==='/tasks'&&path==='/tasks/recurring')?'page':undefined}/>;})}</div>)}</nav><div className="sidebar-help sidebar-reveal"><details><summary>{language==='th'?'เริ่มใช้งาน':'Getting started'}</summary><p>{manager?(language==='th'?'ดูงานที่ต้องติดตามในภาพรวม ตรวจงานที่ส่งมา และจัดการสมาชิกในการตั้งค่า':'Start with follow-up work on Overview, review submitted work, and manage members in Settings.'):(language==='th'?'เปิดงานของฉันเพื่ออัปเดตความคืบหน้า ส่งตรวจเมื่อพร้อม และดูงานร่วมกันในงานของทีม':'Open My tasks to update progress, submit for review when ready, and find shared work in Team tasks.')}</p><Link className="text-link" href={manager?'/reviews':'/mine'}>{manager?tr('รอการตรวจ'):tr('งานของฉัน')}</Link></details></div></div><div className="sidebar-footer"><div className="sidebar-identity"><Avatar name={session.actor.name}/><div className="sidebar-reveal"><strong>{session.actor.name}</strong><small>{roleLabel}</small></div></div><button className="sidebar-item logout-button" title={tr("ออกจากระบบ")} onClick={onLogout}><LogOut size={19}/><span className="sidebar-reveal">{tr("ออกจากระบบ")}</span></button></div></>;
 }
+function workspaceReadScope(shell:WorkspaceBootstrap):WorkspaceReadScope{
+ const key=recoveryKey(shell.session.workspaceId??shell.session.mode,shell.session.actor.id);
+ return {
+  identity:JSON.stringify([key,shell.session.mode,shell.session.actor.role,shell.actorScope,shell.teams.map(t=>t.id)]),
+  workstreamTeams:new Map(shell.workstreams.map(w=>[w.id,w.teamId]))
+ };
+}
+
 export function WorkspaceApp(){
  const {tr,language,languageReady,formatTime:thaiTimestamp}=useI18n();
 
@@ -81,10 +89,7 @@ export function WorkspaceApp(){
   try{const shell=await getBootstrap(abort.signal);if(id!==generation.current)return;const key=recoveryKey(shell.session.workspaceId??shell.session.mode,shell.session.actor.id);journalOwner.current=key;let recovered:Envelope|null=null,blocked=false;
    // A new bootstrap may narrow access while its overview or detail read is
    // still pending. Never pair the new identity with the previous read models.
-   const scope:WorkspaceReadScope={
-    identity:JSON.stringify([key,shell.session.mode,shell.session.actor.role,shell.actorScope,shell.teams.map(t=>t.id)]),
-    workstreamTeams:new Map(shell.workstreams.map(w=>[w.id,w.teamId]))
-   };
+   const scope=workspaceReadScope(shell);
    if(readScope.current!==null&&!canRetainWorkspaceReads(readScope.current,scope)){
     setOverview(null);setScopedTaskDetail(null);setData(null);setReviewTableRead(null);
     setSelected(null);setEditor(null);setSearchOpen(false);setIssueCount(0);
@@ -124,6 +129,21 @@ export function WorkspaceApp(){
   }
   finally{if(id===generation.current){setBooting(false);setRefreshing(false);}}
  },[aggregateRequired,narrowTaskTable,overviewRequired,directTaskRequired,directTaskId,tr]);
+ // A filtered, empty 200 does not confirm access to the previously loaded page.
+ // Reuse refresh's scope rules before revealing a new view of retained work.
+ const verifyReadScope=useCallback(async(signal:AbortSignal)=>{
+  const previous=readScope.current;
+  try{
+   const next=await getBootstrap(signal);
+   if(signal.aborted)return false;
+   if(previous&&canRetainWorkspaceReads(previous,workspaceReadScope(next)))return true;
+  }catch(error){
+   if(signal.aborted||!(error instanceof ApiError)||![401,403].includes(error.status))throw error;
+  }
+  setOverview(null);
+  void refresh();
+  return false;
+ },[refresh]);
  const routeReadState=useRef<{path:string;mode:string;language:string}|null>(null);
  useEffect(()=>{
   // Restore the saved locale before the first bootstrap so hydration cannot cancel it.
@@ -265,7 +285,7 @@ export function WorkspaceApp(){
     {error&&<div className="error-banner global-error" role="alert"><AlertCircle size={18}/><span>{tr(error)}</span></div>}
     {uncertain&&<div className="warning-banner"><strong>{tr("ยังไม่ยืนยันผลคำขอเดิม")}</strong><p>{tr("คำขอเดิมถูกเก็บไว้ในเบราว์เซอร์แล้ว รีเฟรชและลองคำขอเดิมแทนการสร้างซ้ำ")}</p><button className="button secondary small-button" disabled={busy} onClick={()=>{if(pending.current)void mutate(pending.current.command).catch(()=>{});}}>{tr("ลองคำขอเดิมอีกครั้ง")}</button><code className="request-id">{pending.current?.requestId}</code></div>}
     <KpiPeriodPendingRecovery key={kpiPeriodRecoveryKey(session.workspaceId??session.mode,session.actor.id)} session={session}/>
-    {path==='/'&&overview&&<Dashboard {...baseProps} detailTaskId={overviewRead?.taskId} overview={overview} actorScope={bootstrap.actorScope} teams={bootstrap.teams} loadData={loadAggregate}/>} {path==='/actions'&&<ActionCenter session={session} actorScope={bootstrap.actorScope} refreshKey={lastSync}/>} {path==='/mine'&&props&&<TaskList key="mine" {...props} mine/>} {path==='/tasks'&&<TaskSectionNav active="tasks"/>} {path==='/tasks/recurring'&&<RecurringBau bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/tasks'&&(data||(narrowTaskTable&&reviewTableRead!==null))&&<TaskList key={taskFormScope} {...baseProps} data={data} refreshKey={reviewTableRead===null?lastSync:String(reviewTableRead)} loadAggregate={loadAggregate}/>} {path==='/projects'&&props&&<Projects {...props}/>} {path==='/outcomes'&&props&&<Outcomes {...props}/>} {path==='/portfolio'&&<Portfolio bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/project-review'&&<ProjectReview bootstrap={bootstrap} refreshKey={lastSync} refreshing={refreshing}/>} {path==='/fte'&&props&&<FteWorkspace {...props}/>} {path==='/reviews'&&props&&<Reviews {...props}/>} {path==='/governance'&&props&&<Governance {...props}/>} {path==='/kpi'&&<><KpiSectionNav active="current"/><Kpi dark={dark} language={language}/></>} {path==='/kpi/periods'&&<KpiPeriods bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/activity'&&props&&<ActivityLog {...props}/>} {path==='/issues'&&props&&<IssueLog key={taskFormScope} {...props}/>} {path==='/changelog'&&props&&<ChangeLog key={taskFormScope} {...props}/>} {path==='/settings'&&props&&<Settings {...props}/>} {!page&&<Empty title={tr("ไม่พบหน้านี้")} action={<Link href="/" className="button primary"><LayoutDashboard size={16}/>{tr("กลับภาพรวม")}</Link>}/>}
+    {path==='/'&&overview&&<Dashboard {...baseProps} verifyReadScope={verifyReadScope} detailTaskId={overviewRead?.taskId} overview={overview} actorScope={bootstrap.actorScope} teams={bootstrap.teams} loadData={loadAggregate}/>} {path==='/actions'&&<ActionCenter session={session} actorScope={bootstrap.actorScope} refreshKey={lastSync}/>} {path==='/mine'&&props&&<TaskList key="mine" {...props} mine/>} {path==='/tasks'&&<TaskSectionNav active="tasks"/>} {path==='/tasks/recurring'&&<RecurringBau bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/tasks'&&(data||(narrowTaskTable&&reviewTableRead!==null))&&<TaskList key={taskFormScope} {...baseProps} data={data} refreshKey={reviewTableRead===null?lastSync:String(reviewTableRead)} loadAggregate={loadAggregate}/>} {path==='/projects'&&props&&<Projects {...props}/>} {path==='/outcomes'&&props&&<Outcomes {...props}/>} {path==='/portfolio'&&<Portfolio bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/project-review'&&<ProjectReview bootstrap={bootstrap} refreshKey={lastSync} refreshing={refreshing}/>} {path==='/fte'&&props&&<FteWorkspace {...props}/>} {path==='/reviews'&&props&&<Reviews {...props}/>} {path==='/governance'&&props&&<Governance {...props}/>} {path==='/kpi'&&<><KpiSectionNav active="current"/><Kpi dark={dark} language={language}/></>} {path==='/kpi/periods'&&<KpiPeriods bootstrap={bootstrap} refreshKey={lastSync}/>} {path==='/activity'&&props&&<ActivityLog {...props}/>} {path==='/issues'&&props&&<IssueLog key={taskFormScope} {...props}/>} {path==='/changelog'&&props&&<ChangeLog key={taskFormScope} {...props}/>} {path==='/settings'&&props&&<Settings {...props}/>} {!page&&<Empty title={tr("ไม่พบหน้านี้")} action={<Link href="/" className="button primary"><LayoutDashboard size={16}/>{tr("กลับภาพรวม")}</Link>}/>}
     <footer className="workspace-footer"><span><span className="status-dot"/> {session.mode==='demo'?tr("ข้อมูลสาธิตในเครื่อง"):'Supabase'}{tr(" · รีเฟรชตามคำขอ")}</span><span>{lastSync?tr("อัปเดตล่าสุด {0} · เวลาไทย",{"0":thaiTimestamp(lastSync)}):''}</span></footer>
    </main>
   </div>{toast&&<div className="toast" role="status"><CheckCircle2 size={18}/>{tr(toast)}</div>}
