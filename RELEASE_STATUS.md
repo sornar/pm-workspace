@@ -1,5 +1,13 @@
 # SmartKPI Release Status
 
+## 27 ธันวาคม 2026 · 2.12.0 · PRODUCTION_VERIFIED
+
+[SmartKPI](https://smartkpi.vercel.app/) ให้บริการ [NEXUS 2.12.0](docs/releases/2.12.0.md) จาก [2187d76](https://github.com/sornar/pm-workspace/commit/2187d765243c3efa1750db11aacc4f7edb8af583) แล้ว [Primary](https://github.com/sornar/pm-workspace/actions/runs/52065377614/attempts/1) และ [Fallback](https://github.com/sornar/pm-workspace/actions/runs/52063008534/attempts/1) ผ่าน CI ของแต่ละ commit ตรวจ Protected Preview และ G1–G6 ผ่านครบทั้ง Stage 29/29, Promote 33/33 และ enforce 36/36 เก็บ 2.11.0 สำหรับกู้คืน
+
+ความพยายามก่อนหน้าหยุดก่อนปิดเขียน ระบบตรวจยืนยันว่าคำสั่งที่หมดอายุไม่มีผลและคืนค่าการกำหนดโดเมนอัตโนมัติก่อนเริ่มใหม่ รอบที่สำเร็จใช้เวลาประมาณ 12 นาทีระหว่างสั่งปิดและเปิดเขียน ตรวจเส้นทางและผู้เขียนใหม่ครบทั้งสามส่วน คืนค่าการกำหนดโดเมนแล้ว ฐานข้อมูลมีเหตุการณ์ยืนยันรุ่นตรงกับ commit หนึ่งรายการ
+
+ตรวจหลังเผยแพร่ 6 ครั้งในช่วง 626 วินาที ผ่านทั้ง 6 ครั้ง การตรวจเป็นรายจุด มีช่วงห่างนานสุดประมาณ 398 วินาที ตรวจพื้นที่หลังเผยแพร่เสร็จแล้ว ดู[งบทรัพยากร](RESOURCE_BUDGET.md) และ[งานลดเวลาหยุดเขียน](BACKLOG.md)
+
 ## 26 ธันวาคม 2026 · 2.11.0 · PRODUCTION_VERIFIED
 
 [SmartKPI](https://smartkpi.vercel.app/) ให้บริการ [โต๊ะประชุมและโต๊ะ KPI](docs/releases/2.11.0.md) จาก [โค้ด 2.11.0](https://github.com/sornar/pm-workspace/commit/e558d588ad599288196e115e0505fdb69e5f7e32) แล้ว ผู้ใช้เปิด Weekly Project Review จากวาระที่เลือก ดูผล KPI ที่เผยแพร่ และติดตามงานที่เกี่ยวข้องได้ทั้งในสำนักงาน 3D และรายการ 2D
