@@ -1,5 +1,5 @@
 import {CanvasTexture,CubeTexture,SRGBColorSpace,RepeatWrapping,type Texture} from 'three';
-import {rooms,type Room} from './office-layout';
+import type {Room} from './office-layout';
 import type {Choice} from './desk-filters';
 
 function paint(w:number,h:number,draw:(c:CanvasRenderingContext2D)=>void){
@@ -20,15 +20,28 @@ function randomSequence(){
 export function grain(){
  const rand=randomSequence();
  const map=surface(512,256,c=>{
-  c.fillStyle='#d29c6c';c.fillRect(0,0,512,256);
-  for(let i=0;i<2200;i++){
-   const y=rand()*256;
-   c.strokeStyle=rand()>.48?'rgba(71,34,11,.10)':'rgba(255,228,188,.13)';
-   c.lineWidth=rand()*1.8;c.beginPath();c.moveTo(0,y);
-   c.bezierCurveTo(175,y+rand()*5,370,y-rand()*5,512,y);c.stroke();
+  c.fillStyle='#c29974';c.fillRect(0,0,512,256);
+  // Long pore lines follow the veneer. Local swirls keep individual boards distinct.
+  for(let board=0;board<8;board++){
+   const top=board*32,knot=48+rand()*420;
+   c.fillStyle=board%2?'#4420080f':'#ffd6a816';c.fillRect(0,top,512,32);
+   c.fillStyle='#4e2b1642';c.fillRect(0,top,512,.65);
+   for(let line=0;line<90;line++){
+    const y=top+rand()*32;
+    const bend=(y-top-16)*.32;
+    c.strokeStyle=rand()>.5?'#572e1824':'#ffe3ba38';
+    c.lineWidth=.22+rand()*1.2;c.beginPath();c.moveTo(0,y);
+    c.bezierCurveTo(knot*.76,y+rand()*2,knot-26,y+bend,knot,y+bend);
+    c.bezierCurveTo(knot+32,y+bend,430,y-rand()*3,512,y);c.stroke();
+   }
+  }
+  for(let i=0;i<700;i++){
+   c.fillStyle=rand()>.6?'#ffd49c52':'#3e1c0e42';
+   c.fillRect(rand()*512,rand()*256,1+rand()*6,.54);
   }
  });
- map.wrapS=map.wrapT=RepeatWrapping;return map;
+ map.wrapS=map.wrapT=RepeatWrapping;map.anisotropy=4;
+ return map;
 }
 
 export function upholstery(){
@@ -81,111 +94,105 @@ export function roomReflections(sky:Texture,night:boolean){
 const floorSize=768;
 const rug={x:72,y:145,width:624,height:358};
 
-// Rasterize the seeded wood streaks and rug fibres once for both palettes.
-// Accumulate a premultiplied grey value and coverage until the final RGBA pass.
+// Rasterize once in a single pass. Sparse oak fibres follow each board and
+// alternating loops form a melange weave inside the rug. Leave the base visible.
 function floorGrain(rand:()=>number){
  return paint(floorSize,floorSize,c=>{
   const layer=c.createImageData(floorSize,floorSize),pixels=layer.data;
-  function mark(x:number,y:number,w:number,h:number,tone:number){
-   const right=Math.min(floorSize,x+w),bottom=Math.min(floorSize,y+h);
-   for(let row=Math.floor(y);row<bottom;row++){
-    const height=Math.min(row+1,bottom)-Math.max(row,y);
-    for(let col=Math.floor(x);col<right;col++){
-     const i=(row*floorSize+col)*4;
-     // Fractional pixel coverage times the original 0x11 / 255 opacity.
-     const alpha=height*(Math.min(col+1,right)-Math.max(col,x))/15;
-     pixels[i]+=(tone-pixels[i])*alpha;
-     pixels[i+3]+=(255-pixels[i+3])*alpha;
+  for(let y=0;y<floorSize;y++){
+   const carpet=y>=rug.y&&y<rug.y+rug.height;
+   let streak=0;
+   for(let x=0;x<floorSize;x++){
+    const i=(y*floorSize+x)*4;
+    if(carpet&&x>=rug.x&&x<rug.x+rug.width){
+     const speck=rand();
+     if(speck<.18)continue;
+     const weft=(y%4<2?x:x+y)%5<2;
+     const light=speck>(weft?.46:.68);
+     pixels[i]=light?209:12;pixels[i+1]=light?198:24;pixels[i+2]=light?181:29;
+     pixels[i+3]=8+rand()*(light?32:66);
+    }else{
+     if(x===0||rand()<.08)streak=rand()-.5;
+     if(Math.abs(streak)<.11)continue;
+     pixels[i]=streak>0?255:52;pixels[i+1]=streak>0?237:35;pixels[i+2]=streak>0?208:26;
+     pixels[i+3]=Math.abs(streak)*(24+rand()*32);
     }
    }
-  }
-  for(let i=0;i<24000;i++){
-   const tone=rand()>.5?255:0;
-   mark(rand()*floorSize,rand()*floorSize,rand()*55,.9,tone);
-  }
-  // The opaque rug covers the grain beneath it.
-  for(let y=rug.y;y<rug.y+rug.height;y++){
-   const start=(y*floorSize+rug.x)*4;
-   pixels.fill(0,start,start+rug.width*4);
-  }
-  for(let i=0;i<65000;i++){
-   const tone=rand()>.5?238:0;
-   mark(rug.x+rand()*(rug.width-3),rug.y+rand()*(rug.height-3),2,2.5,tone);
-  }
-  for(let i=0;i<pixels.length;i+=4){
-   const alpha=pixels[i+3];
-   if(!alpha)continue;
-   const grey=pixels[i]*255/alpha;
-   pixels[i]=grey;pixels[i+1]=grey;pixels[i+2]=grey;
   }
   c.putImageData(layer,0,0);
  });
 }
-function makeFloorPainter(night:boolean){
+
+export function flooring(night:boolean){
  const rand=randomSequence();
  const boards=paint(floorSize,floorSize,c=>{
-  c.fillStyle=night?'#7d7063':'#d9d2bf';c.fillRect(0,0,floorSize,floorSize);
+  c.fillStyle=night?'#887260':'#d3c3a9';c.fillRect(0,0,floorSize,floorSize);
   for(let y=0;y<floorSize;y+=32){
    for(let x=-Math.floor(rand()*275);x<floorSize;x+=275){
-    c.fillStyle='rgba(109,75,37,'+rand()*.16+')';c.fillRect(x,y,275,32);
-    c.strokeStyle='rgba(50,34,24,.18)';c.lineWidth=.8;c.strokeRect(x,y,275,32);
+    c.fillStyle='rgba(99,65,36,'+rand()*.19+')';c.fillRect(x,y,275,32);
+    c.strokeStyle='rgba(50,34,24,.26)';c.lineWidth=.9;c.strokeRect(x,y,275,32);
+    c.fillStyle='#fffbf230';c.fillRect(x+1,y+1,273,.7);
    }
   }
  });
  const grainLayer=floorGrain(rand);
- return (c:CanvasRenderingContext2D,team:boolean)=>{
-  c.drawImage(boards,0,0);
-  c.fillStyle=team?'#565e60':'#555251';c.fillRect(rug.x,rug.y,rug.width,rug.height);
-  c.drawImage(grainLayer,0,0);
-  // Bake sunlight and penumbra before contact occlusion. No extra GPU pass.
-  if(!night){
-   c.save();c.globalCompositeOperation='screen';
-   const light=c.createLinearGradient(0,0,0,680);
-   light.addColorStop(0,'rgba(255,220,158,.45)');light.addColorStop(1,'rgba(255,241,207,0)');
-   c.fillStyle=light;c.shadowColor='rgba(255,219,144,.42)';c.shadowBlur=13;
-   for(let i=0;i<3;i++){
-    const x=586+i*68;
-    c.beginPath();c.moveTo(x,0);c.lineTo(x+60,0);c.lineTo(x-276,680);c.lineTo(x-336,680);c.fill();
+ // Two shared full-resolution finishes. Small independent contact maps follow
+ // the exact furniture in each room and stay resident on palette changes.
+ function finish(team:boolean){
+  return surface(floorSize,floorSize,c=>{
+   c.drawImage(boards,0,0);
+   c.save();
+   c.shadowColor='#281d13a8';c.shadowBlur=6;c.shadowOffsetY=3;
+   c.fillStyle=team?'#4a6163':'#5c5754';
+   c.fillRect(rug.x,rug.y,rug.width,rug.height);c.restore();
+   for(const inset of [2,9,12]){
+    c.strokeStyle=inset===9?'#dbc59f73':'#191d1c7d';c.lineWidth=inset===2?4:1.3;
+    c.strokeRect(rug.x+inset,rug.y+inset,rug.width-inset*2,rug.height-inset*2);
+   }
+   c.drawImage(grainLayer,0,0);
+   const bounce=c.createLinearGradient(50,0,454,764);
+   bounce.addColorStop(0,'#5a38211f');bounce.addColorStop(.44,night?'#261c2b69':'#1417272d');
+   bounce.addColorStop(1,night?'#08142d98':'#25384b47');
+   c.fillStyle=bounce;c.fillRect(0,0,768,768);
+   c.save();
+   if(night){
+    const pool=c.createRadialGradient(384,290,36,384,290,393);
+    pool.addColorStop(0,'#ffa85e4d');pool.addColorStop(1,'#ffa85e00');
+    c.fillStyle=pool;c.fillRect(0,0,768,768);
+   }else{
+    c.globalCompositeOperation='screen';
+    const light=c.createLinearGradient(0,0,0,664);
+    light.addColorStop(0,'#ffdc9d96');light.addColorStop(.68,'#ffe7b33c');light.addColorStop(1,'#fff1cf00');
+    c.fillStyle=light;c.shadowColor='#ffde864f';c.shadowBlur=15;
+    for(let i=0;i<3;i++){
+     const x=578+i*69;
+     c.beginPath();c.moveTo(x,0);c.lineTo(x+61,0);c.lineTo(x-275,678);c.lineTo(x-336,678);c.fill();
+    }
    }
    c.restore();
-  }
- };
+  });
+ }
+ const team=finish(true),standard=finish(false);
+ return {team,standard,dispose(){team.dispose();standard.dispose()}};
 }
-// Five rooms share the same seeded boards, rug and sunlight. Copy the opaque pixels
-// before adding room-specific contact shadows. Only Team has a different rug.
-export function flooring(night:boolean){
- const pattern=makeFloorPainter(night);
- const standard=paint(floorSize,floorSize,c=>pattern(c,false));
- return rooms.map(room=>surface(floorSize,floorSize,c=>{
-  if(room==='Team')pattern(c,true);
-  else c.drawImage(standard,0,0);
-  const shade=(x:number,y:number,w:number,h:number,alpha:number)=>{
-   c.save();c.translate(x,y);c.scale(w,h);const g=c.createRadialGradient(0,0,0,0,0,1);
-   g.addColorStop(0,'rgba(20,12,9,'+alpha+')');g.addColorStop(1,'rgba(23,14,10,0)');
-   c.fillStyle=g;c.fillRect(-1,-1,2,2);c.restore();
-  };
-  shade(384,0,720,120,.86);shade(0,350,58,850,.65);shade(768,350,58,850,.65);
-  shade(384,318,350,186,.71);
-  const contact=(x:number,z:number,w:number,d:number)=>shade((x+3.4)*113,(6.8+z)*113,w,d,.9);
-  if(room==='Team'){
-   for(const x of [-.89,.89])contact(x,-4.43,64,47);
-   for(const x of [-1.66,1.66])contact(x,-3.64,24,84);
-  }else if(room==='Review'){
-   for(const x of [-1.17,0,1.17])contact(x,-5.11,58,57);
-   for(const x of [-1.76,1.76])contact(x,-2.86,65,57);
-   for(const x of [-1.37,1.37])contact(x,-3.96,57,92);
-  }else if(room==='Executive'){
-   for(const x of [-.57,.57])for(const z of [-4.9,-3.02])contact(x,z,58,57);
-  }else if(room==='Operations')contact(-1.87,-4.21,126,51);
-  else if(room==='KPI')for(const x of [-1.43,1.43])contact(x,-3.1,50,54);
-  else for(let x=-1;x<=1;x++)contact(x,-3.1,50,54);
-  for(const [x,z] of [[-2.62,-5.51],[2.57,-5.31]]){
-   contact(x,z,65,54);contact(x,z,35,31);
-  }
-  const half=room==='Executive'?1.07:room==='Review'?1.37:room==='Team'?1.66:room==='Operations'?1.14:1.44;
-  for(const side of [-1,1])contact((room==='Operations'?1.22:0)+side*half,room==='Team'?-3.64:-3.96,17,room==='Executive'||room==='Review'?86:65);
-  contact(0,-6.08,277,75);
- }));
+
+// A faint reflection of the window wall and a pair of etched safety lines.
+// One double-sided surface carries both. No extra scene or transmission pass.
+export function partition(sky:Texture,night:boolean){
+ const city=sky.image;
+ if(!(city instanceof HTMLCanvasElement))throw Error('Window view unavailable');
+ return surface(384,240,c=>{
+  c.save();c.globalAlpha=night?.19:.15;c.translate(384,0);c.scale(-1,1);
+  c.drawImage(city,205,0,946,512,0,0,384,240);c.restore();
+  const glint=c.createLinearGradient(0,0,384,75);
+  glint.addColorStop(0,'#85c0de46');glint.addColorStop(.3,'#bfe2f207');
+  glint.addColorStop(.57,'#e9faff30');glint.addColorStop(.61,'#e9faff08');
+  glint.addColorStop(1,'#6286902e');c.fillStyle=glint;c.fillRect(0,0,384,240);
+  c.fillStyle=night?'#edcda68d':'#fff8dfa6';
+  c.fillRect(19,16,343,1.75);c.fillRect(87,29,179,2.5);
+  c.fillStyle='#dcf2fdb7';
+  for(const y of [162,166])c.fillRect(0,y,384,1.35);
+ });
 }
 // A seeded window sheet keeps the cost proportional to buildings, not floors.
 // Each elevation samples a different crop. All glass and lights are procedural.
@@ -290,8 +297,8 @@ export function signage(room:Room,display:Display){
   if(display.secondary&&display.ratio===undefined){
    c.fillStyle='#b4efe811';c.beginPath();c.roundRect(486,66,250,191,22);c.fill();
   }
-  c.fillStyle='#91f7d8';c.font='600 24px system-ui';c.fillText('SmartKPI     /     '+room.toUpperCase(),42,57);
-  c.fillStyle='#f3fcfc';c.font='600 56px system-ui';c.fillText(display.title,40,146,429);
+  c.fillStyle='#a1ffdf';c.font='650 27px system-ui';c.fillText('NEXUS    /    '+room.toUpperCase(),42,56,415);
+  c.fillStyle='#f3fcfc';c.font='650 60px system-ui';c.fillText(display.title,40,149,429);
   c.fillStyle=display.alert?'#ffbd83':'#97ead0';c.font='600 104px system-ui';c.fillText(display.stat,42,260,420);
   if(display.ratio!==undefined){
    const arc=(to:number,color:string)=>{
@@ -306,6 +313,6 @@ export function signage(room:Room,display:Display){
    c.font='500 30px system-ui';c.fillStyle='#ddf8f4';c.textAlign='center';c.fillText(display.basis,614,display.ratio===undefined?234:279,240);
   }
   c.textAlign='left';
-  c.fillStyle='#e4f4f8';c.font='500 36px system-ui';c.fillText(display.caption,44,334,670);
+  c.fillStyle='#effcff';c.font='550 39px system-ui';c.fillText(display.caption,44,338,676);
  });
 }

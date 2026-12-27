@@ -11,6 +11,7 @@ export interface WeeklyFte {
  summary:(FteSummaryView&{projectEffort?:FteProjectEffort[]})|null;
  loading:boolean;
  error:string;
+ denied:boolean;
  retry:()=>void;
 }
 
@@ -18,6 +19,6 @@ export function useWeeklyFte(refreshKey:unknown):WeeklyFte {
  const weekStart=bangkokWeekStart(new Date());
  const read=useCallback((signal:AbortSignal)=>
   api<NonNullable<WeeklyFte['summary']>>('/api/fte/summary?weekStart='+weekStart,{signal}),[weekStart]);
- const {data:summary,loading,error,retry}=useScopedRead(weekStart,read,refreshKey,'Could not load weekly hours');
- return {weekStart,summary,loading,error,retry};
+ const {data:summary,loading,error,denied,retry}=useScopedRead(weekStart,read,refreshKey,'Could not load weekly hours');
+ return {weekStart,summary,loading,error,denied,retry};
 }

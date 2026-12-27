@@ -8,6 +8,7 @@ import type {TeamDefinition} from '@/domain/model';
 import {groupWorkMap,workplaceWorkers} from '@/domain/work-map';
 import {meetingAgenda,type AgendaFilter} from '@/domain/meeting-agenda';
 import {agendaChoices,MeetingAgendaView} from './meeting-agenda';
+import type {WeeklyFte} from './weekly-fte';
 import {useI18n} from '@/lib/i18n/provider';
 import type {TaskQueryPage} from '@/domain/task-query';
 import {api} from '@/lib/client';
@@ -29,8 +30,8 @@ const flatQuery='(max-width: 767px), (prefers-reduced-motion: reduce)';
 const subscribe=(notify:()=>void)=>{const media=window.matchMedia(flatQuery);media.addEventListener('change',notify);return()=>media.removeEventListener('change',notify);};
 const flatSnapshot=()=>window.matchMedia(flatQuery).matches;
 const serverFlatSnapshot=()=>true;
-interface Props {detailTaskId?:string;capacity?:number;overview:OverviewPage;teams:Pick<TeamDefinition,'id'|'name'>[];onOpenTask:(id:string)=>void;}
-export function WorkMapOverview({detailTaskId,capacity,overview,teams,onOpenTask}:Props){
+interface Props {detailTaskId?:string;weekly:WeeklyFte;overview:OverviewPage;teams:Pick<TeamDefinition,'id'|'name'>[];onOpenTask:(id:string)=>void;}
+export function WorkMapOverview({detailTaskId,weekly,overview,teams,onOpenTask}:Props){
  const {language}=useI18n(),th=language==='th';
  const [team,setTeam]=useState(overview.query.teamId??''),[project,setProject]=useState(overview.query.projectId??''),[status,setStatus]=useState('IN_PROGRESS');
  const visibleTeams=teams.filter(team=>overview.workstreams.some(stream=>stream.teamId===team.id));
@@ -48,13 +49,13 @@ export function WorkMapOverview({detailTaskId,capacity,overview,teams,onOpenTask
  const params=new URLSearchParams({queue:'open',limit:'100',sort:'due'});if(team)params.set('team',team);if(project)params.set('project',project);if(status)params.set('status',status);
  const query=params.toString();
  return <section className="workmap panel" aria-label={th?'ผังภาพรวมการทำงาน':'Work overview map'}>
-  <header className="workmap-heading"><div><span className="eyebrow">SmartKPI · {th?'สำนักงานเสมือน':'WORKSPACE'}</span><h2>{th?'สำนักงานของทีม':'Team workspace'}</h2></div><span className="count-pill">{th?'อัปเดตล่าสุด':'Last refreshed'} · {new Date(overview.checkedAt).toLocaleTimeString(th?'th-TH':'en-GB',{timeZone:'Asia/Bangkok',hour:'2-digit',minute:'2-digit'})} ICT</span></header>
+  <header className="workmap-heading"><div><span className="eyebrow">SmartKPI NEXUS · {th?'สำนักงานเสมือน':'WORKSPACE'}</span><h2>{th?'สำนักงานของทีม':'Team workspace'}</h2></div><span className="count-pill">{th?'อัปเดตล่าสุด':'Last refreshed'} · {new Date(overview.checkedAt).toLocaleTimeString(th?'th-TH':'en-GB',{timeZone:'Asia/Bangkok',hour:'2-digit',minute:'2-digit'})} ICT</span></header>
   <div className="workmap-filters">
    <label className="form-field"><span>{th?'ทีม':'Team'}</span><select aria-label={th?'ทีมในผัง':'Map team'} value={team} onChange={event=>{setTeam(event.target.value);setProject('');}}><option value="">{th?'ทุกทีมที่เข้าถึงได้':'All accessible teams'}</option>{visibleTeams.map(row=><option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
    <label className="form-field"><span>{th?'โปรเจกต์':'Project'}</span><select aria-label={th?'โปรเจกต์ในผัง':'Map project'} value={project} onChange={event=>setProject(event.target.value)}><option value="">{th?'ทุกโปรเจกต์และงานประจำ':'All projects and routine work'}</option>{overview.projects.map(row=><option key={row.project.id} value={row.project.id}>{row.project.title}</option>)}</select></label>
    <label className="form-field"><span>{th?'สถานะ':'Status'}</span><select aria-label={th?'สถานะในผัง':'Map status'} value={status} onChange={event=>setStatus(event.target.value)}><option value="">{th?'งานที่ยังเปิดทั้งหมด':'All open work'}</option><option value="IN_PROGRESS">{th?'กำลังทำ':'In progress'}</option><option value="BLOCKED">{th?'ติดปัญหา':'Blocked'}</option><option value="IN_REVIEW">{th?'รอตรวจ':'In review'}</option><option value="NOT_STARTED">{th?'ยังไม่เริ่ม':'Not started'}</option></select></label>
   </div>
-  <WorkMapTasks detailTaskId={detailTaskId} quality={quality} setQuality={setQuality} capacity={capacity} reduced={reduced} query={query} overview={overview} teams={teams} onOpenTask={onOpenTask} flat={flat} turn={turn} onFlat={setManualFlat} onTurn={setTurn} playing={playing} onPlaying={setManualPlaying} resetId={resetId} onReset={()=>{setTurn(0);setResetId(value=>value+1);}} selected={selected} onSelect={setSelected}
+  <WorkMapTasks detailTaskId={detailTaskId} quality={quality} setQuality={setQuality} weekly={weekly} reduced={reduced} query={query} overview={overview} teams={teams} onOpenTask={onOpenTask} flat={flat} turn={turn} onFlat={setManualFlat} onTurn={setTurn} playing={playing} onPlaying={setManualPlaying} resetId={resetId} onReset={()=>{setTurn(0);setResetId(value=>value+1);}} selected={selected} onSelect={setSelected}
    teamId={team} includeAll={status?()=>setStatus(''):undefined}/>
  </section>;
 }
@@ -63,7 +64,7 @@ interface MapProps extends Props{
  onFlat:(flat:boolean)=>void;onTurn:(turn:number)=>void;playing:boolean;onPlaying:(playing:boolean)=>void;
  resetId:number;onReset:()=>void;selected:string;onSelect:(key:string)=>void;teamId:string;includeAll?:()=>void;
 }
-function WorkMapTasks({detailTaskId,quality,setQuality,capacity,reduced,query,overview,teams,onOpenTask,flat,turn,onFlat,onTurn,playing,onPlaying,resetId,onReset,selected,onSelect,teamId,includeAll}:MapProps){
+function WorkMapTasks({detailTaskId,quality,setQuality,weekly,reduced,query,overview,teams,onOpenTask,flat,turn,onFlat,onTurn,playing,onPlaying,resetId,onReset,selected,onSelect,teamId,includeAll}:MapProps){
  const {language,formatDate}=useI18n(),th=language==='th';
  // Keep the renderer inside the actor-scoped dashboard. A new page or refresh
  // invalidates the previous rows synchronously, without recreating WebGL.
@@ -108,7 +109,7 @@ function WorkMapTasks({detailTaskId,quality,setQuality,capacity,reduced,query,ov
  // Keep only the local camera pose across quality changes and 2D fallback.
  const walkPose=useRef<WalkPose|null>(null);
  const stage=useRef<HTMLDivElement>(null),detail=useRef<HTMLElement>(null);
- const office=useOffice(overview,items,capacity,loading||error?'Team':room,th);
+ const office=useOffice(overview,items,weekly.summary?.signals.overCapacityMembers,loading||error?'Team':room,th);
  // Revisiting a filter starts a new selection, even if its URL is identical.
  const scope=useMemo(()=>({query}),[query]);
  const [topic,setTopic]=useState<{scope:typeof scope;value:AgendaFilter}>();
@@ -219,7 +220,7 @@ function WorkMapTasks({detailTaskId,quality,setQuality,capacity,reduced,query,ov
    </div>
    <aside className="workplace-inspector" tabIndex={-1} ref={detail} aria-label={th?'รายละเอียดห้องและงาน':'Room and work details'} key={room}>
     {agenda&&topics&&<MeetingAgendaView agenda={agenda} choices={topics} filter={filter} onFilter={selectTopic} onReturn={returnToRoom}
-     loaded={items.length} total={total} weekStart={overview.query.weekStart}
+     loaded={items.length} total={total} weekStart={overview.query.weekStart} workers={workers} teamId={teamId} weekly={weekly}
      includeAll={includeAll?()=>{returnToTopics.current=true;includeAll()}:undefined} onOpenTask={id=>openRow(id,true)}/>}
     <OfficePanel room={room} office={office} overview={overview} onOpenTask={onOpenTask} onReturn={returnToRoom}/>
     {!flat&&room==='Team'&&(chosen?<div className="office-member">
