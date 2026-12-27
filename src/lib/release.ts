@@ -38,6 +38,21 @@ const current:ReleaseNote={
  version:manifest.version,
  date:null,
  th:[
+  'SmartKPI NEXUS เปิดภาระงานและ KPI จากวาระประชุมทั้งในสำนักงาน 3D และรายการ 2D ดูทีม ผู้รับผิดชอบ แผน เวลาที่ใช้จริง และความจุรายสัปดาห์ แล้วเปิด FTE ตามทีมและสัปดาห์เดิม',
+  'แยก KPI ที่ผูกกับงานโดยตรงออกจากรายการที่เชื่อมผ่านโปรเจกต์ แสดงเฉพาะรายการที่มีสิทธิ์ดู',
+  'พื้นไม้ พรม กระจก และเงาใต้เฟอร์นิเจอร์มีรายละเอียดมากขึ้น ห้องต่าง ๆ ใช้พื้นผิวร่วมกัน และหยุดคำนวณท่าทางเมื่อพนักงานอยู่นอกมุมกล้องในโหมดที่ไม่ใช้เงาแบบเรียลไทม์',
+ ],
+ en:[
+  'Open Workload and KPIs from the SmartKPI NEXUS meeting agenda in 3D or 2D. See the team, owner, planned and actual hours, and weekly capacity. Open the FTE report for the same team and week.',
+  'See which KPIs link directly to a task and which come through its project. Only links you can access appear.',
+  'Oak, rugs, glass and contact shadows add depth to the office. Rooms share surface textures. When live shadows are off, the worker skips pose calculations outside the camera view.',
+ ],
+};
+
+const meetingStudio:ReleaseNote={
+ version:'2.11.0',
+ date:'2026-12-26',
+ th:[
   'เลือกวาระจากโต๊ะประชุม 3D หรือรายการ 2D ดูงานติดปัญหา เกินกำหนด และรอตรวจในหน้าที่โหลด ยอดรวมไม่นับงานซ้ำ แล้วเปิด Weekly Project Review ตามโปรเจกต์ ทีม และสัปดาห์ที่เลือก',
   'กรองผล KPI ที่ประกาศแล้วตามกลุ่มต่ำกว่าเป้า ถึงเป้า และไม่มีคะแนน ดูผลต่างเมื่อมีงวดที่เทียบกันได้ แล้วเปิดงานที่เชื่อมโยง',
   'ย้ายมุมกล้องผ่านทางเดิน จัดปุ่มให้พ้นจอบนโต๊ะในแนวตั้ง และเพิ่มรายละเอียดแสง เงา กระจก และเฟอร์นิเจอร์',
@@ -201,5 +216,5 @@ export const releaseMetadata:ReleaseMetadata={
  summary:'Multi-team Platform',
  releasedAt:current.date,
  commit:process.env.NEXT_PUBLIC_BUILD_SHA||'local',
- releases:[current,meetingBrief,officeWalk,issueCenter,officeFocus,officeGpu,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
+ releases:[current,meetingStudio,meetingBrief,officeWalk,issueCenter,officeFocus,officeGpu,officeDaylight,officeStartup,officeFilters,immersiveOffice,savedLanguage,weeklyTaskList,weeklyCounts,weeklyOpenDone,operationalReads,weeklyCsv,weeklyUndated,weeklyAssignee,weeklyQueues,operationalHotfix,platform,...history]
 };

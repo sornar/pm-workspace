@@ -190,6 +190,34 @@ test('Office rooms reuse authorized reads, support direct navigation in 2D and r
  await expect(map.locator('.office-quality')).toHaveText('LOW',{timeout:45000});
  await expect(canvas).toHaveAttribute('data-test-current','yes');
  await canvas.evaluate(()=>document.documentElement.removeAttribute('data-test-slow'));
+ // A playing but offscreen worker must not pin a demand scene to the refresh
+ // rate. Count real instanced draws from this canvas alone, then reverse yaw.
+ await button('Walk').click();
+ await canvas.scrollIntoViewIfNeeded();
+ const counter=await canvas.evaluateHandle(el=>{
+  const proto=WebGL2RenderingContext.prototype,draw=proto.drawElementsInstanced;
+  let calls=0;
+  proto.drawElementsInstanced=function(...args){
+   if(this.canvas===el)calls++;
+   return draw.apply(this,args);
+  };
+  return {calls:()=>calls,restore:()=>{proto.drawElementsInstanced=draw}};
+ });
+ const draws=()=>counter.evaluate(value=>value.calls());
+ try{
+  const start=await draws();
+  await expect.poll(draws).toBeGreaterThan(start+50);
+  for(let i=0;i<12;i++)await button('Turn right').click();
+  await expect(zone('Team')).toHaveAttribute('aria-pressed','true');
+  await canvas.scrollIntoViewIfNeeded();
+  await expect.poll(async()=>{
+   const before=await draws();await page.waitForTimeout(450);
+   return await draws()-before;
+  },{timeout:6000}).toBe(0);
+  for(let i=0;i<12;i++)await button('Turn left').click();
+  const resume=await draws();
+  await expect.poll(draws).toBeGreaterThan(resume+50);
+ }finally{await counter.evaluate(value=>value.restore());await counter.dispose()}
  await button('Pause animation').click();
  const axe=await new AxeBuilder({page}).include('.workmap').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
  assert.deepEqual(axe.violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),[]);

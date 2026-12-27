@@ -1,5 +1,6 @@
 'use client';
 import {AlertTriangle} from 'lucide-react';
+import {capacityLabel} from './capacity-label';
 import {useI18n} from '@/lib/i18n/provider';
 
 export interface FteTotals {BAU:number;PROJECT:number;ADHOC:number;total:number;}
@@ -15,7 +16,7 @@ const pct=(value:number|null)=>value===null?'—':`${Math.round(value*100)}%`;
 
 export function FteCapacityBoard({summary,onMember,canOpenMember}:{summary:FteSummaryView;onMember?:(memberId:string)=>void;canOpenMember?:(memberId:string)=>boolean}){
  const {language}=useI18n(),t=(th:string,en:string)=>language==='th'?th:en;
- const statusLabel=(status:FteCapacityRow['status'])=>status?({AVAILABLE:t('พร้อมรับงาน','Available'),BALANCED:t('สมดุล','Balanced'),NEAR_CAPACITY:t('ใกล้เต็มความจุ','Near capacity'),OVER_CAPACITY:t('เกินความจุ','Over capacity')}[status]):t('ไม่พร้อมคำนวณ','Capacity unavailable');
+ const statusLabel=(status:FteCapacityRow['status'])=>capacityLabel(status,language==='th');
  const remaining=(row:FteCapacityRow)=>{if(row.capacityHours===null)return '—';const value=row.capacityHours-row.plan.total;return value>=0?t(`${hours(value)} คงเหลือ`,`${hours(value)} left`):t(`${hours(Math.abs(value))} เกิน`,`${hours(Math.abs(value))} over`);};
  return <section className="panel fte-board-panel">
   <div className="panel-heading"><div><h2>{t('ความจุสมาชิก','Member Capacity')}</h2><p>{t('ใช้จริง = Actual · จัดสรรแล้ว = Plan · เทียบกับความจุรายสัปดาห์','Used = credited Actual · Allocated = Plan · against weekly effective capacity.')}</p>{summary.filteredUtilization&&<p className="fte-filter-context" role="status">{t('เฉพาะงานที่ตรงตัวกรอง โดยยังใช้ความจุเต็มสัปดาห์เป็นฐาน ค่าคงเหลือในมุมมองนี้ไม่ใช่เวลาว่างรวมของสมาชิก','Matching work only; the denominator is full weekly capacity. Remaining capacity in this view is not the member’s total free capacity.')}</p>}</div><span className="count-pill">{summary.rows.length} {t('คน','members')}</span></div>

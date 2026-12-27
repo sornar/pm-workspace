@@ -5,7 +5,7 @@ import lock from '../package-lock.json' with {type:'json'};
 import {releaseMetadata} from '../src/lib/release.ts';
 
 test('release metadata uses package semantic version and local build fallback',()=>{
- assert.equal(manifest.version,'2.11.0');
+ assert.equal(manifest.version,'2.12.0');
  assert.equal(lock.version,manifest.version);
  assert.equal(lock.packages[''].version,manifest.version);
  assert.equal(releaseMetadata.version,manifest.version);
@@ -19,17 +19,26 @@ function noteFor(version:string){
  return note;
 }
 
-test('the two interactive desks lead the bilingual release history without claiming live delivery',()=>{
- const [current]=releaseMetadata.releases;
+test('NEXUS leads the bilingual release history and the last verified meeting studio retains its date',()=>{
+ const [current,previous]=releaseMetadata.releases;
  assert.equal(current.version,manifest.version);
  assert.equal(current.date,null);
  assert.equal(releaseMetadata.releasedAt,null);
  assert.equal(current.en.length,current.th.length);
- for(const copy of [current.en,current.th])assert.match(copy.join(' '),/3D.*2D.*Weekly Project Review.*KPI/);
- assert.match(current.th.join(' '),/วาระ.*ไม่.*ซ้ำ.*ประกาศ/);
- assert.match(current.en.join(' '),/agenda.*once.*published/i);
- assert.deepEqual(releaseMetadata.releases.slice(0,10).map(n=>n.version),[
-  '2.11.0','2.10.0','2.9.1','2.9.0','2.8.2','2.8.1','2.8.0','2.7.2','2.7.1','2.7.0',
+ for(const copy of [current.en,current.th]){
+  assert.match(copy.join(' '),/NEXUS/);
+  assert.match(copy.join(' '),/3D.*2D.*FTE.*KPI/);
+ }
+ assert.match(current.th.join(' '),/ภาระงาน.*ผู้รับผิดชอบ.*ผ่านโปรเจกต์/);
+ assert.match(current.en.join(' '),/Workload.*owner.*through its project/);
+ assert.equal(previous.version,'2.11.0');
+ assert.equal(previous.date,'2026-12-26');
+ assert.equal(previous.en.length,previous.th.length);
+ for(const copy of [previous.en,previous.th])assert.match(copy.join(' '),/3D.*2D.*Weekly Project Review.*KPI/);
+ assert.match(previous.th.join(' '),/วาระ.*ไม่.*ซ้ำ.*ประกาศ/);
+ assert.match(previous.en.join(' '),/agenda.*once.*published/i);
+ assert.deepEqual(releaseMetadata.releases.slice(0,11).map(n=>n.version),[
+  '2.12.0','2.11.0','2.10.0','2.9.1','2.9.0','2.8.2','2.8.1','2.8.0','2.7.2','2.7.1','2.7.0',
  ]);
 });
 

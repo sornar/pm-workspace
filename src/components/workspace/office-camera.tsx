@@ -2,6 +2,7 @@ import {useEffect,useLayoutEffect,useRef} from 'react';
 import {useFrame,useThree} from '@react-three/fiber';
 import {Vector3,MathUtils} from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import type {OfficeView} from './office-visibility';
 import {galleryPosition,locationOf,officeZoom,overviewEye,roomAt,step,type Room} from './office-layout';
 
 export interface WalkPose {
@@ -12,7 +13,7 @@ export interface Navigation {
  walkPose:{current:WalkPose|null};
  destination:Room;onApproach:(room:Room)=>void;walk:boolean;turn:number;resetId:number;reduced:boolean;
 }
-export function CameraRig({destination:room,onApproach,walk,walkPose,turn,resetId,reduced,travelling}:Navigation&{travelling:{current:boolean}}){
+export function CameraRig({destination:room,onApproach,walk,walkPose,turn,resetId,reduced,travelling,viewState}:Navigation&{travelling:{current:boolean};viewState:OfficeView}){
  const {camera,gl,size,invalidate}=useThree();
  const animate=useRef<(delta:number)=>void>(()=>{});
  const previous=useRef('');
@@ -24,7 +25,8 @@ export function CameraRig({destination:room,onApproach,walk,walkPose,turn,resetI
   invalidate();
  },[camera,zoom,invalidate]);
  const aspect=walk?1:size.height/Math.max(1,size.width);
- useFrame((_,dt)=>animate.current(dt));
+ // Publish one projection after motion and before any bay or actor is tested.
+ useFrame((_,dt)=>{animate.current(dt);viewState.update(camera)},-1);
  useEffect(()=>{
   const surface=gl.domElement;
   // OrbitControls points at its own default target during construction.
