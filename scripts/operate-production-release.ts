@@ -212,9 +212,13 @@ export function inspectRoute(cli:Cli,host:Host,plan:RouteScope,desiredAssignment
   need(readCanonical().id===aliasId,'PRODUCTION_HOST_CANONICAL_ALIAS_CHANGED_DURING_REFUSAL_CHECK');
   requireTerminalPromotion();
  }
+ if(host.firstCloseCleanup)need(expectedStages.length===2,'PRODUCTION_HOST_STAGE_RESUME_PROVIDER_STAGE_INVENTORY_MISMATCH');
  for(const {deployment,nonce} of expectedStages){
   const stages=deployments.filter(row=>row.meta?.smartkpiObservation===nonce);
-  need(stages.length===1&&(stages[0].uid??stages[0].id)===deployment,
+  const [stage]=stages;
+  need(stages.length===1&&(stage.uid??stage.id)===deployment&&(!host.firstCloseCleanup||(
+   (stage.readyState??stage.state)==='READY'&&(stage.state===undefined||stage.state==='READY')&&
+   (stage.id===undefined||stage.id===deployment)&&(stage.target===undefined||stage.target==='production'))),
    'PRODUCTION_HOST_STAGE_RESUME_PROVIDER_STAGE_INVENTORY_MISMATCH');
  }
  need(!prior||!deployments.some(withinWindow),'PRODUCTION_HOST_OTHER_DEPLOYMENT_IN_ACTIVE_WINDOW');
@@ -554,10 +558,15 @@ async function requestScopedStageProbe(stage:{id:string;url:string},provider:Pro
  }catch{return false;}
 }
 
-export async function verifyProtectedStage(cli:Cli,host:Host,plan:Permit,journal:Journal,candidateId:string|undefined,expectedHost?:string,request=publicFetch){
+export function verifyStageIdentity(cli:Cli,host:Host,plan:Permit,journal:Journal,candidateId:string|undefined,expectedHost?:string){
  need(candidateId&&deploymentId.test(candidateId),'PRODUCTION_HOST_PROVIDER_STAGE_IDENTITY_INVALID');
  const {id,url}=checkedStagedDeployment(api(cli,'/v13/deployments/'+candidateId,host),plan,journal);
  need(id===candidateId&&(!expectedHost||url===expectedHost),'PRODUCTION_HOST_PROVIDER_STAGE_IDENTITY_INVALID');
+ return {id,url};
+}
+
+export async function verifyProtectedStage(cli:Cli,host:Host,plan:Permit,journal:Journal,candidateId:string|undefined,expectedHost?:string,request=publicFetch){
+ const {id,url}=verifyStageIdentity(cli,host,plan,journal,candidateId,expectedHost);
  const anonymous=await request('https://'+url+'/api/health');
  const sso=new URL(anonymous.headers.get('location')??'/','https://'+url);
  await anonymous.body?.cancel();

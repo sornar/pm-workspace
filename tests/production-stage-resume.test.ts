@@ -326,6 +326,10 @@ test('single cleanup CLI restores only Auto-assign and reconciles a lost reply w
   const metadata=write('package.json',{version:'0.0.1',type:'module'});
   const inventory=slots.map(slot=>({uid:staged[slot].deployment,projectId:provider.project,readyState:'READY',
     createdAt:Date.parse(f.timestamp(-20)),meta:{smartkpiObservation:sha256('nonce-'+slot)}}));
+  const details=slots.map((slot,i)=>({...inventory[i],id:staged[slot].deployment,url:slot+'.vercel.app',
+    target:'production',regions:[provider.region],meta:{...inventory[i].meta,smartkpiPairSlot:slot,
+      smartkpiCandidate:pair[slot],smartkpiArchiveSha256:sha256('archive-'+slot),
+      smartkpiNormalizedInputSha256:sha256('input-'+slot),smartkpiPackagingRun:String(12+i),smartkpiPackagingArtifact:String(42+i)}}));
   const project={id:provider.project,name:provider.projectName,accountId:provider.teamId,link:null,
     autoAssignCustomDomains:false,ssoProtection:{deploymentType:'all_except_custom_domains'}};
   const live={id:predecessor.deployment,projectId:provider.project,target:'production',readyState:'READY',
@@ -354,7 +358,11 @@ test('single cleanup CLI restores only Auto-assign and reconciles a lost reply w
       process.exit(1);
     }else{
       const answer={'/v9/projects/prj_fixture':cfg.project,'/v6/deployments':{deployments:cfg.inventory,pagination:{next:null}},
-        '/v4/aliases/fixture.vercel.app':cfg.alias,'/v13/deployments/dpl_Incumbent':cfg.live}[path];
+        '/v4/aliases/fixture.vercel.app':cfg.alias,'/v13/deployments/dpl_Incumbent':cfg.live}[path]??
+        cfg.details.find(item=>path==='/v13/deployments/'+item.id);
+      if(answer?.meta?.smartkpiPairSlot){
+        appendFileSync('stage-reads.log',answer.meta.smartkpiPairSlot+':'+cfg.project.autoAssignCustomDomains+'\\n');
+      }
       if(!answer)process.exit(5);
       console.log(JSON.stringify(answer));
     }`);
@@ -373,16 +381,24 @@ test('single cleanup CLI restores only Auto-assign and reconciles a lost reply w
     assert.ok(message);
     return JSON.parse(message);
   }
-  write('settings.json',{project,inventory:inventory.slice(1),alias,live});
+  write('settings.json',{project,inventory:inventory.slice(1),alias,live,details});
   assert.match(run('apply',1).code,/PROVIDER_STAGE_INVENTORY_MISMATCH/);
+  write('settings.json',{project,inventory:[{...inventory[0],readyState:'ERROR'},inventory[1]],alias,live,details});
+  assert.match(run('apply',1).code,/PROVIDER_STAGE_INVENTORY_MISMATCH/);
+  write('settings.json',{project,inventory,alias,live,details:[details[0],{...details[1],
+    meta:{...details[1].meta,smartkpiArchiveSha256:sha256('unrelated')}}]});
+  assert.match(run('apply',1).code,/PROVIDER_STAGE_IDENTITY_INVALID/);
   assert.equal(readFileSync(requests,'utf8'),'');
   assert.equal(readWindow(directory)?.status,'OPEN');
-  write('settings.json',{project,inventory,alias,live});
+  writeFileSync(join(directory,'stage-reads.log'),'');
+  write('settings.json',{project,inventory,alias,live,details});
   assert.equal(run('apply',0).status,'RESTORED');
+  const checked=readFileSync(join(directory,'stage-reads.log'),'utf8').split('\n');
+  for(const slot of slots)for(const on of [true,false])assert.ok(checked.includes(slot+':'+on));
   assert.equal(run('reconcile',0).status,'RESTORED');
   assert.deepEqual(JSON.parse(readFileSync(requests,'utf8')),['/v9/projects/prj_fixture','PATCH',{autoAssignCustomDomains:true}]);
   const final=JSON.parse(readFileSync(settings,'utf8'));
-  assert.deepEqual(final,{project:{...project,autoAssignCustomDomains:true},inventory,alias,live});
+  assert.deepEqual(final,{project:{...project,autoAssignCustomDomains:true},inventory,alias,live,details});
   assert.deepEqual(readWindow(directory)?.target,predecessor);
 });
 
@@ -433,7 +449,7 @@ test('the first cleanup rejects changed native or Stage evidence even when its f
 test('the first cleanup rechecks the ninth writer, idle state, bindings and current lease against the fresh witness',t=>{
   const f=firstCleanupFixture(t);
   const {expectedReadback,expectedStages}=f.target();
-  assert.deepEqual(expectedStages,slots.map(slot=>({deployment:staged[slot].deployment,nonce:sha256('nonce-'+slot)})));
+  assert.deepEqual(expectedStages.map(({deployment,nonce})=>({deployment,nonce})),slots.map(slot=>({deployment:staged[slot].deployment,nonce:sha256('nonce-'+slot)})));
   const check=(w:unknown,at=f.now)=>validateStageCleanupWitness(f.cleanup,w,at,expectedReadback);
   check(f.witness);
   assert.throws(()=>check({...f.witness,standbyBindings:1}),/FRESH_ROSTER/);
@@ -453,12 +469,33 @@ test('the first cleanup rechecks the ninth writer, idle state, bindings and curr
     Date.parse(expired)),/FRESH_ROSTER/);
 });
 
+test('first cleanup refuses dispatch when its fresh witness expires during the journal save',async t=>{
+  const f=firstCleanupFixture(t);
+  const start=f.target();
+  const until=validateStageCleanupWitness(f.cleanup,f.witness,f.now,start.expectedReadback);
+  assert.equal(until,f.timestamp(67));
+  const shorter={...f.cleanup,lease:{...f.cleanup.lease,expiresAt:f.timestamp(64)}};
+  assert.equal(validateStageCleanupWitness(shorter,f.witness,f.now,start.expectedReadback),f.timestamp(64));
+  preserveCleanupTarget(start.archive,start.originalBytes);
+  const calls:boolean[]=[];
+  const end=Date.parse(until);
+  let reads=0;
+  const clock=t.mock.method(Date,'now',()=>++reads===1 ? end-1 : end);
+  try {
+    await assert.rejects(sendWindowChange(f.directory,f.request,until,enabled=>{calls.push(enabled)},async()=>true),
+      /LEASE_EXPIRED_BEFORE_ASSIGNMENT/);
+  } finally {clock.mock.restore();}
+  assert.deepEqual(calls,[]);
+  assert.equal(readWindow(f.directory)?.status,'REQUESTED');
+});
+
 test('extra close attempts, recovery state, unexpected checkpoints or routing block every first cleanup command',t=>{
   const f=firstCleanupFixture(t);
   const start=f.target();
   for(const name of [releaseId+'-native-close-primary-intent.json.before-retry',releaseId+'-native-close-primary.json',
     releaseId+'-after-not-applied-native-close-primary-intent.json',releaseId+'-routed-reopen.json',
     releaseId+'-stage-retirement.json',
+    releaseId+'-recover-native-reopen-primary-intent.json',releaseId+'-recover-prior-window.json',releaseId+'-recover-prior-route.json',
     releaseId+'-pipeline-other.json',releaseId+'-pipeline-resumed-'+sha256('other')+'-resume-window.json',
     releaseId+'-promote.json',releaseId+'-rollback.json','production-assignment-window-'+releaseId+'-resumed-after-not-applied.json']){
     saveWindow(f.directory,f.open);

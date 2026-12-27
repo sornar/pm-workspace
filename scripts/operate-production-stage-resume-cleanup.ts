@@ -3,7 +3,7 @@ import {fileURLToPath} from 'node:url';
 import {need, sha256, type EvidenceFile} from '../server/production-host.ts';
 import {preserveCleanupTarget, readStageCleanupTarget, readStageResumeCleanupPermit, validateStageCleanupWitness} from '../server/production-stage-resume-cleanup.ts';
 import {observeWindow, saveWindow, sendWindowChange, windowRetryOf, type WindowRecord} from '../server/production-window.ts';
-import {checkedFile, cliFor, external, historicalStageAuthorities, hostConfig, inspectRoute, json, probeHealth, verifyServing, withProductionHostLock} from './operate-production-release.ts';
+import {checkedFile, cliFor, external, historicalStageAuthorities, hostConfig, inspectRoute, json, probeHealth, verifyServing, verifyStageIdentity, withProductionHostLock} from './operate-production-release.ts';
 
 async function cleanupStageResume(command: string, envelope: string) {
   need(command === 'apply' || command === 'reconcile' || command === 'retry', 'PRODUCTION_HOST_STAGE_CLEANUP_COMMAND_INVALID');
@@ -33,6 +33,9 @@ async function cleanupStageResume(command: string, envelope: string) {
       return route.autoAssignCustomDomains;
     }
     async function observe(before = verifyRoute()) {
+      for (const stage of target.expectedStages) {
+        verifyStageIdentity(cli,host,stage.permit,stage.journal,stage.deployment,stage.host);
+      }
       need(await probeHealth(host),'PRODUCTION_HOST_CANONICAL_SMOKE_FAILED');
       need(verifyRoute() === before,'PRODUCTION_HOST_STAGE_CLEANUP_ASSIGNMENT_CHANGED');
       return before;
@@ -43,7 +46,7 @@ async function cleanupStageResume(command: string, envelope: string) {
     await observe(before);
     const confirmed=inspect();
     need(Date.now() < Date.parse(plan.lease.expiresAt),'PRODUCTION_HOST_LEASE_EXPIRED_BEFORE_ASSIGNMENT');
-    validateStageCleanupWitness(plan,readEvidence(plan.databaseWitness),Date.now(),confirmed.expectedReadback);
+    const expiresAt=validateStageCleanupWitness(plan,readEvidence(plan.databaseWitness),Date.now(),confirmed.expectedReadback);
     preserveCleanupTarget(target.archive,target.originalBytes);
     const request: WindowRecord = {releaseId:plan.releaseId,project:host.provider.project,pair:plan.pair,leaseReference:plan.lease.reference,
       initial:plan.predecessor,target:plan.predecessor,action:'cleanup',status:'REQUESTED',requestedAt:new Date().toISOString(),resumedFrom:target.history,
@@ -54,7 +57,7 @@ async function cleanupStageResume(command: string, envelope: string) {
       return observeWindow(directory,request,true);
     }
     const path = '/v9/projects/' + host.provider.project + '?' + new URLSearchParams({teamId:host.provider.teamId});
-    return sendWindowChange(directory,request,plan.lease.expiresAt,enabled => {
+    return sendWindowChange(directory,request,expiresAt,enabled => {
       need(enabled,'PRODUCTION_HOST_STAGE_CLEANUP_ASSIGNMENT_ON_REQUIRED');
       cli(['api',path,'--method','PATCH','--input','-','--raw'],{input:JSON.stringify({autoAssignCustomDomains:true})});
     },observe);

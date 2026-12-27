@@ -240,7 +240,7 @@ export function verifyCleanupHistory(directory:string, previous:WindowRecord, pr
   assertNoIncompatibleStageResumeCheckpoints(directory,id);
   const files=readdirSync(directory);
   const prohibited=[id+'-promote',id+'-rollback'];
-  if (first) prohibited.push(id+'-after-not-applied-',id+'-routed-',id+'-stage-retirement',
+  if (first) prohibited.push(id+'-after-not-applied-',id+'-routed-',id+'-recover-',id+'-stage-retirement',
     'production-assignment-window-'+id+'-resumed-after-not-applied');
   need(!files.some(name=>prohibited.some(prefix=>name.toLowerCase().startsWith(prefix))),
     'PRODUCTION_HOST_STAGE_RESUME_FOLLOW_ON_INTENT_EXISTS');
@@ -294,7 +294,10 @@ export function verifyCleanupHistory(directory:string, previous:WindowRecord, pr
   need(before.cutoff==null && before.writers.every(writer=>row.cohorts.find(group=>group.name===writer.slot)?.writers.some(actual=>
     actual.store===writer.store && actual.oid===writer.oid && actual.identitySha256===writer.identitySha256 &&
     actual.passwordExpiresAt===writer.passwordExpiresAt)),'PRODUCTION_HOST_UNAPPLIED_DATABASE_MISMATCH');
-  const expectedStages=first ? slots.map(slot=>({deployment:resume.staged[slot].deployment,nonce:original[slot].journal.nonce!})) : [];
+  const expectedStages=first ? slots.map(slot=>{
+    const {permit,journal,binding}=original[slot];
+    return {deployment:binding.deployment,nonce:journal.nonce!,host:binding.host!,permit,journal};
+  }) : [];
   return {row,expectedStages};
 }
 

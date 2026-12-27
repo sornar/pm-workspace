@@ -198,4 +198,7 @@ export function validateStageCleanupWitness(plan: StageResumeCleanupPermit, inpu
         Date.parse(writer.passwordExpiresAt)>=Date.parse(plan.lease.expiresAt))),
     'PRODUCTION_HOST_CLEANUP_FRESH_ROSTER_REQUIRED');
   }
+  // sendWindowChange rechecks this deadline after the durable journal flush.
+  return plan.firstUnappliedClose===undefined ? plan.lease.expiresAt :
+    new Date(Math.min(Date.parse(plan.lease.expiresAt),Date.parse(row.observedAt)+5*60_000)).toISOString();
 }
