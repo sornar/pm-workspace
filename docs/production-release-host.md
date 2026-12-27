@@ -188,7 +188,7 @@ node --experimental-strip-types scripts/operate-production-stage-resume.ts recon
 
 ### คืน Auto-assign เมื่อ resumed window ค้างก่อน cutover
 
-หาก lease ของ resumed window หมดอายุขณะ Auto-assign ยัง OFF หรือบัญชี standby ถูกปิดจน `abort` ปกติใช้ไม่ได้ ให้ใช้สิทธิ์ `cleanup-stage-resume` ที่ PM อนุมัติแยก เริ่ม lease ใหม่ไม่เกิน 30 นาที ผูกกับ `releaseId`, `provider`, `pair`, `predecessor`, `baseEpoch`, `verification`, `databaseWitness` และ `approvalReference` ใน schema `smartkpi.production-stage-resume-cleanup.v1` ใส่ `previousResumeLease` และ `previousResumePermitSha256` จาก `resumedFrom` และคำนวณ `previousWindowSha256` จากไบต์ของ window journal ปัจจุบัน ขั้นตอนปกติใช้ได้ก่อนมี route หรือ native intent ของรอบนี้เท่านั้น กรณีคำสั่งปิด writer สองครั้งหมดอายุโดยไม่มีผล ให้ใช้เงื่อนไขเฉพาะด้านล่าง
+หาก lease ของ resumed window หมดอายุขณะ Auto-assign ยัง OFF หรือบัญชี standby ถูกปิดจน `abort` ปกติใช้ไม่ได้ ให้ใช้สิทธิ์ `cleanup-stage-resume` ที่ PM อนุมัติแยก เริ่ม lease ใหม่ไม่เกิน 30 นาที ผูกกับ `releaseId`, `provider`, `pair`, `predecessor`, `baseEpoch`, `verification`, `databaseWitness` และ `approvalReference` ใน schema `smartkpi.production-stage-resume-cleanup.v1` ใส่ `previousResumeLease` และ `previousResumePermitSha256` จาก `resumedFrom` และคำนวณ `previousWindowSha256` จากไบต์ของ window journal ปัจจุบัน ขั้นตอนปกติใช้ได้ก่อนมี route หรือ native intent ของรอบนี้เท่านั้น กรณีคำสั่งปิด writer หมดอายุโดยไม่มีผลหนึ่งหรือสองครั้ง ให้ใช้เงื่อนไขเฉพาะด้านล่าง
 
 อ่าน witness จาก Supabase SQL Editor ของ Production project ที่ได้รับอนุมัติ แทน `<release-id>` และ `<project-ref>` ด้วยค่าจากขอบเขต PM เก็บ JSON object ในคอลัมน์ `cleanup_witness` เป็นไฟล์ และอ้าง SHA-256 ของไฟล์นั้นใน `databaseWitness`
 
@@ -214,6 +214,16 @@ node --experimental-strip-types scripts/operate-production-stage-resume-cleanup.
 ```
 
 Controller ตรวจว่า Production ยังเสิร์ฟ incumbent ที่ healthy และ PostgreSQL ยัง open ใน epoch เดิมโดยมี `cutoff: null` ใช้ witness อายุไม่เกินห้านาที และตรวจ inventory ตั้งแต่เริ่ม resumed lease ก่อนคืน Auto-assign เป็น ON หากอ่านพบ ON อยู่แล้วจะบันทึกผลจาก readback จาก `REQUEST_NOT_APPLIED` ใช้ `retry` ได้หนึ่งครั้งภายใน lease และอายุ witness เดิม ไฟล์ `production-assignment-window-<release-id>-before-cleanup-<sha256>.json` เก็บไบต์ journal ที่ลงนามไว้เพื่อใช้ตรวจครั้งต่อไป
+
+### คืน Auto-assign เมื่อปิด writer ครั้งเดียวและได้ `NOT_APPLIED`
+
+ใช้ได้เฉพาะรอบที่ PM อนุมัติให้คืน Auto-assign แยก หลัง lease ของ `resume / OPEN` แรกหมดอายุ โดยมีคำสั่งปิด Primary เพียงครั้งเดียวและผลอ่านที่ผู้สังเกตอิสระลงนามหลังคำสั่งหมดเวลา ต้องมี Stage และประวัติเปิดรอบที่ตรวจได้ครบ ห้ามมี retry, cutoff, route หรือการกู้อื่น เก็บหลักฐานต้นฉบับไว้ทั้งหมด ขั้นตอนนี้ไม่มีสิทธิ์ปิดหรือเปิด writer เปลี่ยน alias ออก permit เพื่อ Promote หรือเปิดรอบเดิมซ้ำ
+
+1. ใช้โปรไฟล์แยกบน host ที่เชื่อถือ ให้ผู้ลงนามปัจจุบันรายเดียวถือเฉพาะ `cleanup-stage-resume` และ `cleanup-after-first-unapplied-close` ใช้กุญแจคนละชุดกับประวัติทั้งหมด คง `stageHistoryAuthorities` สำหรับตรวจ Stage ทั้งคู่ ห้ามรวม `unappliedHistory` หรือ `routedReopen` ในโปรไฟล์นี้
+2. สร้าง permit cleanup ตามหัวข้อก่อนหน้าด้วยคำอนุมัติใหม่และ lease ใหม่ไม่เกิน 30 นาที ใส่เฉพาะ `firstUnappliedClose` สำหรับหลักฐานการปิดครั้งแรก มี `resumePermit` และ `closePermit` เป็นคู่ `file` กับ `sha256` ของซองเดิม รวมถึง `intentSha256` และ `signedReadbackSha256` ของไฟล์เดิม ห้ามใส่ `unappliedClose`, `releaseCenter` หรือ `assignmentWindow` ใน permit นี้
+3. ใช้ผลอ่านสดจาก SQL Editor ด้วยวิธีและส่วน SELECT ในหัวข้อถัดไป โดยใช้สำเนา **readback ของการปิดครั้งแรกเท่านั้น** ตรวจทุกค่าของเก้าบัญชีเทียบกับผลลงนามครั้งนั้น ยกเว้นเวลาอ่าน ต้องเปิดเขียนที่ incumbent และ epoch เดิม ไม่มี cutoff, งานค้างหรือ binding ของ standby ผลอ่านต้องอยู่ใน lease ใหม่และมีอายุไม่เกินห้านาทีเมื่อเขียนค่า
+4. ผูก `firstCloseCleanup` ในโปรไฟล์ที่ป้องกันไว้กับ `releaseId`, `baseEpoch`, `approvalReference`, `permitSha256` ของข้อความ payload ที่ลงนามหลังรวม digest ผลอ่านสด, `checkpointSha256` ของไฟล์เปิดรอบเดิม และ `rosterSha256` จาก `nativeRosterDigest` ของคำสั่งปิดเดิม กำหนด `authorities` ย้อนหลังสองรายการ ผู้ลงนามเดิมตรวจได้เฉพาะ `resume-stage-window` กับ `native-close-primary` และผู้สังเกตเดิมตรวจได้เฉพาะ `native-sql-editor-observe`
+5. ใช้คำสั่ง cleanup และกติกา reconcile กับ retry เดิม ตรวจ nonce ของ deployment ทั้งคู่ การให้บริการรุ่นเดิมและสุขภาพก่อนและหลังคืน Auto-assign เป็น ON หากมีหลักฐานขัดกัน ให้หยุดและเก็บสถานะไว้ เมื่อสำเร็จจะได้ `cleanup / RESTORED` ซึ่งปิดรอบนี้ถาวร ห้ามนำไปแทนบันทึก `abort` เพื่อขอเปิดรอบซ้ำ
 
 ### คืน Auto-assign เมื่อคำสั่งปิด writer ทั้งสองครั้งเป็น `NOT_APPLIED`
 

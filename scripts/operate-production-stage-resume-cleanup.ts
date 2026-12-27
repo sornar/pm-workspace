@@ -21,12 +21,13 @@ async function cleanupStageResume(command: string, envelope: string) {
       need(bytes.length>0 && bytes.length<=1024*1024 && sha256(bytes)===ref.sha256,'PRODUCTION_HOST_EVIDENCE_DIGEST_MISMATCH');
       return JSON.parse(bytes.toString('utf8')) as unknown;
     }
-    const context=plan.unappliedClose ? {issuer,stageAuthorities:historicalStageAuthorities(host),readEvidence} : undefined;
+    const context=plan.unappliedClose || plan.firstUnappliedClose || host.firstCloseCleanup
+      ? {issuer,stageAuthorities:historicalStageAuthorities(host),readEvidence,firstCloseCleanup:host.firstCloseCleanup} : undefined;
     const inspect=()=>readStageCleanupTarget(directory,plan,permitSha256,command,host.unappliedHistory,context);
     const target=inspect();
     const routeScope = {...plan,lease:target.history.lease};
     function verifyRoute() {
-      const route = inspectRoute(cli,host,routeScope,null);
+      const route = inspectRoute(cli,host,routeScope,null,target.expectedStages);
       need(route.deployments.length === 0,'PRODUCTION_HOST_STAGE_CLEANUP_PROVIDER_INVENTORY_CHANGED');
       verifyServing(cli,host,route,plan.predecessor);
       return route.autoAssignCustomDomains;

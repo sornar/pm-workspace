@@ -164,8 +164,9 @@ function verifyExpiredClose(plan:StageResumePermit, auth:ReturnType<typeof readN
 // Historical evidence only. This function never issues a handoff or makes a window reusable.
 export function verifyCleanupClose(directory:string, resume:StageResumePermit, proof:CleanupCloseProof,
   authorities:readonly Authority[], readEvidence:(ref:EvidenceFile)=>unknown, at:number,
-  expected:{rosterSha256:string; selection:string; openedAt:number}) {
-  const {handoff,observation}=readClosePacket(directory,resume.releaseId,proof,true);
+  expected:{kind:'first'|'second'; rosterSha256:string; selection:string; openedAt:number}) {
+  need((expected.kind==='second')===!!resume.afterNotApplied,'PRODUCTION_HOST_CLEANUP_RESUME_MISMATCH');
+  const {handoff,observation}=readClosePacket(directory,resume.releaseId,proof,expected.kind==='second');
   const input=readEvidence(proof.closePermit) as {keyId:string};
   const auth=readNativePermit(input,resume.provider,authorities,at,true);
   const close=auth.plan;

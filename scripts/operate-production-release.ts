@@ -2,7 +2,7 @@ import {assertRecoveryTarget,verifyRecovery,type TerminalRecovery,type RecoveryP
 import {readIssueGate,releaseSelection,type CenterScope} from '../server/release-issue-gate.ts';
 import {assertActiveWindow,readWindow,windowArchivePath,type WindowRecord} from '../server/production-window.ts';
 import type {UnappliedPolicy} from '../server/production-unapplied.ts';
-import {requireUnappliedWitness} from '../server/production-stage-resume.ts';
+import {requireUnappliedWitness,type FirstCloseCleanupPolicy} from '../server/production-stage-resume.ts';
 import {checkRoutedHistory,checkRoutedOpening,requireRoutedAuthorities,requireRoutedFollowup,type ReopenPolicy} from '../server/production-routed-reopen.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {assertDistinctStageRetirementAuthority,makeStageRetirementReceipt,publishStageRetirementReceipt,readOriginalPartialStage,readStageRetirementPermit,readStageRetirementReceipt,stageRetirementReceiptPath,validateStageRetirementWitness} from '../server/production-stage-retirement.ts';
@@ -22,7 +22,7 @@ const hex64=/^[a-f0-9]{64}$/;
 const hex40=/^[a-f0-9]{40}$/;
 const privateFile=/(?:^|\/)(?:\.env(?:\.[^/]*)?|\.npmrc|id_rsa|id_ed25519|credentials\.json)$|\.(?:pem|key|pfx|p12|dpapi)$/i;
 const routed=['ROUTE_VERIFIED','PRODUCTION_VERIFIED','ROLLBACK_VERIFIED'];
-export type Host={schema:string;provider:Provider;authorities:Authority[];stageHistoryAuthorities?:Authority[];unappliedHistory?:UnappliedPolicy;routedReopen?:ReopenPolicy;stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
+export type Host={schema:string;provider:Provider;authorities:Authority[];stageHistoryAuthorities?:Authority[];unappliedHistory?:UnappliedPolicy;firstCloseCleanup?:FirstCloseCleanupPolicy;routedReopen?:ReopenPolicy;stateDirectory:string;vercelPackageDirectory:string;vercelEntrySha256:string;vercelPackageSha256:string;releaseTrustFile:string;packagingWorkflow:string;useExistingProjectStageCredential?:boolean};
 type StagingJournal=Journal&{host?:string;binding?:Binding;probeAccepted?:boolean};
 export type Remote={autoAssignCustomDomains:boolean;alias:{alias:string;projectId:string;deploymentId?:string;deployment?:{id:string}};deployments:Array<{uid?:string;id?:string;projectId:string;createdAt?:number;created?:number;target?:string|null;readyState?:string;state?:string;meta?:Record<string,string>}>};
 type ListedDeployment=Remote['deployments'][number];
@@ -61,6 +61,12 @@ export function hostConfig():Host{
   /^\.github\/workflows\/[a-zA-Z0-9_-]+\.ya?ml$/.test(settings.packagingWorkflow)&&
   (settings.useExistingProjectStageCredential===undefined||typeof settings.useExistingProjectStageCredential==='boolean'),
  'PRODUCTION_HOST_CONFIG_SCOPE_INVALID');
+ if(settings.firstCloseCleanup!==undefined||settings.authorities.some(a=>a.operations.includes('cleanup-after-first-unapplied-close'))){
+  const [issuer]=settings.authorities;
+  need(settings.firstCloseCleanup&&!settings.unappliedHistory&&!settings.routedReopen&&settings.authorities.length===1&&
+   Array.isArray(issuer.operations)&&issuer.operations.length===2&&issuer.operations.includes('cleanup-stage-resume')&&
+   issuer.operations.includes('cleanup-after-first-unapplied-close'),'PRODUCTION_HOST_FIRST_CLEANUP_PROFILE_REQUIRED');
+ }
  if(settings.routedReopen)requireRoutedAuthorities(settings.authorities,settings.routedReopen.authorities);
  else need(!settings.authorities.some(a=>a.operations.includes('recover-routed-primary')),'PRODUCTION_HOST_ROUTED_APPROVAL_REQUIRED');
  return settings;

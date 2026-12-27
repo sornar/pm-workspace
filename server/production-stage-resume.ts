@@ -4,7 +4,7 @@ import {nativeLanes} from './production-native.ts';
 import type {EditorReadback} from './production-native-editor.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {readProtectedRecord, readUnappliedHistory, requireUnappliedScope, verifyCloseRefresh, verifyCleanupClose, verifyUnappliedClose, type CleanupCloseProof, type UnappliedPolicy, type UnappliedProof} from './production-unapplied.ts';
-import {releaseSelection} from './release-issue-gate.ts';
+import {releaseSelection, type CenterScope} from './release-issue-gate.ts';
 import {
   checkedPackaging, deploymentHost, deploymentId, freshDatabaseWitness, need, readAuthorizedPayload, readPermit, requirePermitScope, sha256, utc,
   type Authority, type Binding, type EvidenceFile, type Immutable, type Journal, type Permit, type PermitScope, type Provider, type Slot,
@@ -138,15 +138,32 @@ export function readRoutedStageHistory(directory:string, plan:StageResumePermit,
   return result.original;
 }
 
+function originalHistory(plan:StageResumePermit, permitSha256:string):StageResumeWindow {
+  return {permitSha256, archiveSha256:plan.originalWindowSha256, lease:plan.lease, baseEpoch:plan.baseEpoch,
+    journalSha256:{fallback:plan.originalStages.fallback.journalSha256, primary:plan.originalStages.primary.journalSha256}};
+}
+
 function readStageHistory(directory:string, plan:StageResumePermit, permitSha256:string,
   authorities:readonly Authority[], readEvidence:(ref:EvidenceFile)=>unknown, at:number, policy?:UnappliedPolicy, routed?:'routed'|'delivered') {
-  const history: StageResumeWindow = {permitSha256, archiveSha256:plan.originalWindowSha256, lease:plan.lease, baseEpoch:plan.baseEpoch,
-    journalSha256:{fallback:plan.originalStages.fallback.journalSha256, primary:plan.originalStages.primary.journalSha256}};
+  const history=originalHistory(plan,permitSha256);
   assertStageResumeHistory(directory, plan.releaseId, history);
   if (!plan.afterNotApplied) {
     need(existsSync(windowArchivePath(directory, plan.releaseId, true))===(routed==='delivered'), 'PRODUCTION_HOST_STAGE_RESUME_FOLLOW_ON_INTENT_EXISTS');
     if (!routed) assertNoReleaseFollowOnIntent(directory, plan.releaseId);
   }
+  const {archived,original}=readStageArtifacts(directory,plan,authorities,readEvidence,at);
+  if (plan.afterNotApplied) {
+    const result=readAbortedResume(directory,plan,plan.afterNotApplied,original,history,readEvidence,at,policy);
+    need(Date.parse(archived.observedAt!)<=Date.parse(result.archived.resumedFrom!.lease.startsAt),
+      'PRODUCTION_HOST_UNAPPLIED_HISTORY_ORDER');
+    return result;
+  }
+  return {archived, history, original};
+}
+
+// Verify the immutable stages independently of any permission to start a window.
+function readStageArtifacts(directory:string, plan:StageResumePermit, authorities:readonly Authority[],
+  readEvidence:(ref:EvidenceFile)=>unknown, at:number) {
   const archived = JSON.parse(readFileSync(windowArchivePath(directory, plan.releaseId), 'utf8')) as WindowRecord;
   need(archived.releaseId === plan.releaseId && archived.project === plan.provider.project && !archived.resumedFrom && archived.action === 'abort' &&
     archived.status === 'RESTORED' && archived.leaseReference !== plan.lease.reference && archived.pair.primary === plan.pair.primary &&
@@ -194,56 +211,91 @@ function readStageHistory(directory:string, plan:StageResumePermit, permitSha256
     new Set(slots.flatMap(slot => original[slot].binding.writers.map(writer => writer.identitySha256))).size === 6 &&
     Object.entries(original.primary.writerOids).every(([identity, oid]) => original.fallback.writerOids[identity] === oid),
   'PRODUCTION_HOST_ORIGINAL_STAGE_PAIR_CONFLICT');
-  if (plan.afterNotApplied) {
-    const result=readAbortedResume(directory,plan,plan.afterNotApplied,original,history,readEvidence,at,policy);
-    need(Date.parse(archived.observedAt!)<=Date.parse(result.archived.resumedFrom!.lease.startsAt),
-      'PRODUCTION_HOST_UNAPPLIED_HISTORY_ORDER');
-    return result;
-  }
-  return {archived, history, original};
+  return {archived,original};
 }
 
+export type FirstCloseCleanupPolicy = {
+  releaseId:string;
+  baseEpoch:number;
+  approvalReference:string;
+  permitSha256:string;
+  checkpointSha256:string;
+  rosterSha256:string;
+  authorities:Authority[];
+};
+type CleanupHistorySource = {kind:'first'; policy:FirstCloseCleanupPolicy} | {kind:'second'; policy:UnappliedPolicy};
+
 export function verifyCleanupHistory(directory:string, previous:WindowRecord, proof:CleanupCloseProof,
-  policy:UnappliedPolicy, stageAuthorities:readonly Authority[], readEvidence:(ref:EvidenceFile)=>unknown,
+  source:CleanupHistorySource, stageAuthorities:readonly Authority[], readEvidence:(ref:EvidenceFile)=>unknown,
   provider:Provider, verification:PermitScope['verification'], at:number) {
   const {releaseId:id, resumedFrom:history}=previous;
-  const pinned=policy.cleanupOnly;
-  need(pinned && history?.afterNotApplied && previous.action==='resume' && previous.status==='OPEN' &&
+  const first=source.kind==='first';
+  const pinned=first ? source.policy : source.policy.cleanupOnly;
+  need(pinned && history && (first ? history.afterNotApplied===undefined : !!history.afterNotApplied) &&
+    previous.action==='resume' && previous.status==='OPEN' && !previous.routedReopen &&
     !previous.cleanup && !previous.retryOf && !previous.recoverySha256 && utc(previous.observedAt) &&
     Date.parse(history.lease.startsAt)<=Date.parse(previous.requestedAt) &&
     Date.parse(previous.requestedAt)<=Date.parse(previous.observedAt!) &&
     Date.parse(previous.observedAt!)<Date.parse(history.lease.expiresAt),'PRODUCTION_HOST_CLEANUP_OPEN_WINDOW_REQUIRED');
   assertNoIncompatibleStageResumeCheckpoints(directory,id);
-  need(!readdirSync(directory).some(name=>[id+'-promote',id+'-rollback'].some(prefix=>name.toLowerCase().startsWith(prefix))),
+  const files=readdirSync(directory);
+  const prohibited=[id+'-promote',id+'-rollback'];
+  if (first) prohibited.push(id+'-after-not-applied-',id+'-routed-',id+'-stage-retirement',
+    'production-assignment-window-'+id+'-resumed-after-not-applied');
+  need(!files.some(name=>prohibited.some(prefix=>name.toLowerCase().startsWith(prefix))),
     'PRODUCTION_HOST_STAGE_RESUME_FOLLOW_ON_INTENT_EXISTS');
 
   const {plan:resume,permitSha256}=readStageResumePermit(readEvidence(proof.resumePermit),provider,pinned.authorities,at,true);
-  need(resume.afterNotApplied && matchesWindow(previous,resume) && sameDeployment(resume.predecessor,previous.initial) &&
+  need((first ? resume.afterNotApplied===undefined : !!resume.afterNotApplied) &&
+    matchesWindow(previous,resume) && sameDeployment(resume.predecessor,previous.initial) &&
     isDeepStrictEqual(resume.verification,verification) && permitSha256===history.permitSha256,
   'PRODUCTION_HOST_CLEANUP_RESUME_MISMATCH');
-  const record=JSON.parse(readProtectedRecord(directory,stageResumeCheckpointPrefix(resume)+'-resume-window.json'));
+  const checkpoint=stageResumeCheckpointPrefix(resume)+'-resume-window.json';
+  const record=JSON.parse(readProtectedRecord(directory,checkpoint,first ? source.policy.checkpointSha256 : undefined));
   need(record.round===id && record.project===previous.project && record.step==='resume-window' &&
     record.status==='OPEN' && record.resumePermitSha256===permitSha256 && record.recoverySha256===undefined,
   'PRODUCTION_HOST_UNAPPLIED_CHECKPOINT_MISMATCH');
-  const verified=readStageHistory(directory,resume,permitSha256,stageAuthorities,readEvidence,at,policy);
-  const priorLease=verified.archived.resumedFrom?.lease;
-  need(priorLease,'PRODUCTION_HOST_UNAPPLIED_HISTORY_REQUIRED');
-  const allowed=[priorLease,resume.lease].map(lease=>stageResumeCheckpointPrefix({releaseId:id,lease})+'-resume-window.json');
-  const resumed=readdirSync(directory).filter(name=>name.toLowerCase().startsWith(id+'-pipeline-resumed-'));
-  need(resumed.length===2 && allowed.every(name=>resumed.includes(name)),'PRODUCTION_HOST_STAGE_RESUME_INCOMPATIBLE_CHECKPOINT');
-  const selection=verified.original.primary.journal.releaseCenterSha256;
-  need(selection && isDeepStrictEqual(verified.history,history),'PRODUCTION_HOST_CLEANUP_RESUME_MISMATCH');
-  const before=validateStageResumeDatabase(resume,readEvidence(resume.databaseWitness),verified.original,Date.parse(previous.requestedAt));
+
+  let original:Record<Slot,OriginalStage>, rosterSha256:string;
+  const allowed=[checkpoint];
+  if (first) {
+    need(source.policy.approvalReference.trim()!==resume.approvalReference.trim(),'PRODUCTION_HOST_FIRST_CLEANUP_APPROVAL_REQUIRED');
+    need(isDeepStrictEqual(originalHistory(resume,permitSha256),history),'PRODUCTION_HOST_CLEANUP_RESUME_MISMATCH');
+    assertStageResumeHistory(directory,id,history);
+    original=readStageArtifacts(directory,resume,stageAuthorities,readEvidence,at).original;
+    rosterSha256=source.policy.rosterSha256;
+  } else {
+    const verified=readStageHistory(directory,resume,permitSha256,stageAuthorities,readEvidence,at,source.policy);
+    const priorLease=verified.archived.resumedFrom?.lease;
+    need(priorLease && history.afterNotApplied,'PRODUCTION_HOST_UNAPPLIED_HISTORY_REQUIRED');
+    need(isDeepStrictEqual(verified.history,history),'PRODUCTION_HOST_CLEANUP_RESUME_MISMATCH');
+    allowed.push(stageResumeCheckpointPrefix({releaseId:id,lease:priorLease})+'-resume-window.json');
+    original=verified.original;
+    rosterSha256=history.afterNotApplied.rosterSha256;
+  }
+  const resumed=files.filter(name=>name.toLowerCase().startsWith(id+(first ? '-pipeline-' : '-pipeline-resumed-')));
+  need(resumed.length===allowed.length && allowed.every(name=>resumed.includes(name)),'PRODUCTION_HOST_STAGE_RESUME_INCOMPATIBLE_CHECKPOINT');
+  const selection=original.primary.journal.releaseCenterSha256;
+  need(selection && original.fallback.journal.releaseCenterSha256===selection,'PRODUCTION_HOST_CLEANUP_RESUME_MISMATCH');
+  if (first) {
+    const plans:((Permit|StageResumePermit)&{releaseCenter?:CenterScope})[]=[resume,original.fallback.permit,original.primary.permit];
+    need(plans.every(plan=>plan.releaseCenter && !plan.releaseCenter.recovery &&
+      releaseSelection(plan,plan.releaseCenter.version).digest===selection),'PRODUCTION_HOST_FIRST_CLEANUP_SELECTION_CHANGED');
+  }
+  const before=validateStageResumeDatabase(resume,readEvidence(resume.databaseWitness),original,Date.parse(previous.requestedAt));
   const row=verifyCleanupClose(directory,resume,proof,pinned.authorities,readEvidence,at,{
-    rosterSha256:history.afterNotApplied.rosterSha256,selection,openedAt:Date.parse(previous.observedAt!),
+    kind:source.kind, rosterSha256,selection,openedAt:Date.parse(previous.observedAt!),
   });
-  const first=readUnappliedHistory(directory,id,history.afterNotApplied);
-  const originalRow=JSON.parse(first.observation.payload).readback as EditorReadback;
-  need(isDeepStrictEqual(originalRow.cohorts,row.cohorts),'PRODUCTION_HOST_CLEANUP_ROSTER_CHANGED');
-  need(before.writers.every(writer=>row.cohorts.find(group=>group.name===writer.slot)?.writers.some(actual=>
+  if (!first && history.afterNotApplied) {
+    const initial=readUnappliedHistory(directory,id,history.afterNotApplied);
+    const originalRow=JSON.parse(initial.observation.payload).readback as EditorReadback;
+    need(isDeepStrictEqual(originalRow.cohorts,row.cohorts),'PRODUCTION_HOST_CLEANUP_ROSTER_CHANGED');
+  }
+  need(before.cutoff==null && before.writers.every(writer=>row.cohorts.find(group=>group.name===writer.slot)?.writers.some(actual=>
     actual.store===writer.store && actual.oid===writer.oid && actual.identitySha256===writer.identitySha256 &&
     actual.passwordExpiresAt===writer.passwordExpiresAt)),'PRODUCTION_HOST_UNAPPLIED_DATABASE_MISMATCH');
-  return row;
+  const expectedStages=first ? slots.map(slot=>({deployment:resume.staged[slot].deployment,nonce:original[slot].journal.nonce!})) : [];
+  return {row,expectedStages};
 }
 
 export function requireStageResumeWindow(command: StageResumeCommand, current: WindowRecord | undefined, archived: WindowRecord,
