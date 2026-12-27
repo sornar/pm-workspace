@@ -44,13 +44,17 @@ function Person({worker,seed,playing,aisleDirection,chair,viewState,shadows}:Sig
  // In demand mode, camera moves do not need to rebuild a resting skeleton.
  const posed=useRef<{rig:SkinnedWorkerRig;status:WorkplaceWorker['status']}|null>(null);
  useEffect(()=>()=>rig.dispose(),[rig]);
- useFrame((_,delta)=>{
-  if(playing)time.current+=Math.min(delta,.05);
-  // Keep the animation clock, but skip rig solves and skinning outside the
+ // Restart on play or re-entry. Once hidden, only a camera, scene or
+ // visibility change needs to wake the canvas again.
+ const wake=useThree(state=>state.invalidate);
+ useEffect(()=>{if(playing)wake()},[playing,wake,rig]);
+ useFrame(({invalidate},delta)=>{
+  // Freeze the visible pose and skip rig solves and skinning outside the
   // entire workstation envelope. Shadow profiles still need off-screen casters.
   const visible=shadows||viewState.frustum.intersectsBox(workstation);
   if(root.current)root.current.visible=visible;
   if(!visible){posed.current=null;return}
+  if(playing){time.current+=Math.min(delta,.05);invalidate()}
   const same=posed.current?.rig===rig&&posed.current.status===worker.status;
   if(!playing&&same)return;
   if(!same)posed.current={rig,status:worker.status};
@@ -253,7 +257,7 @@ function AdaptiveOffice(props:Props){
  const fallback=<div className="workplace-unavailable" role="status"><p>{props.th?'ไม่สามารถแสดงสำนักงาน 3D ได้':'The 3D scene is unavailable on this device.'}</p><button className="button secondary" onClick={props.onFallback}>{props.th?'เปิดรายการ 2D':'Open 2D list'}</button></div>;
  return <div className="office-renderer" ref={node}>
   <SceneBoundary fallback={fallback}>{lost?fallback:
-   <Canvas className="workplace-canvas" role="group" aria-label={props.th?'สำนักงาน 3D':'3D office'} frameloop={!active?'never':playing?'always':'demand'}
+   <Canvas className="workplace-canvas" role="group" aria-label={props.th?'สำนักงาน 3D':'3D office'} frameloop={active?'demand':'never'}
     dpr={Math.min(Math.max(1,window.devicePixelRatio||1)*(level==='Ultra'?1.5:1),limit)} shadows={profile.shadow?'percentage':false}
     camera={{fov:54,near:.12,far:48}} gl={{antialias:smooth,alpha:false,powerPreference:'default'}}>
     <ContextGuard th={props.th} lost={()=>setLost(true)}/>

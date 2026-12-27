@@ -47,6 +47,20 @@ test('owner context keeps a measured zero and the FTE basis, and never treats mi
  assert.equal(ownerWeek(unfiltered,all,week)?.href,'/fte?week=2026-12-21&member=m');
 });
 
+test('identical owners across two teams cannot exchange hours, even over a year boundary',()=>{
+ const samePerson=workplaceWorkers([group,{...group,id:'B',name:'Research',projects:[
+  {...group.projects[0],tasks:[{...task,id:'other'}]}
+ ]}],members);
+ const fromA=agendaContext(samePerson,'t','A')!,fromB=agendaContext(samePerson,'other','B')!;
+ assert.equal(fromB.team,'Research');
+ assert.equal(agendaContext(samePerson,'other','A'),null);
+ const monday='2026-12-28',endOfYear={...summary,weekStart:monday};
+ assert.equal(ownerWeek(endOfYear,fromB,monday),null);
+ assert.equal(ownerWeek(endOfYear,fromA,'2027-01-04'),null);
+ assert.equal(ownerWeek(endOfYear,fromA,monday)?.href,'/fte?week=2026-12-28&member=m&team=A');
+ assert.equal(ownerWeek({...endOfYear,filters:{teamId:'B'}},fromB,monday)?.href,'/fte?week=2026-12-28&member=m&team=B');
+});
+
 const edge=(kind:'task'|'project',id:string)=>({target:{kind,id},link:{targetKind:kind,targetId:id}});
 const metric=(id:number,team='A')=>({kpiId:id,kpi:{id,teamId:team,name:'Delivery '+id},availability:'AVAILABLE' as const,links:[edge('project','p')]});
 test('linked KPIs distinguish direct and project coverage, ignore sibling tasks, hidden links and other teams',()=>{

@@ -62,7 +62,8 @@
 .office-member .workplace-assigned .workmap-task[aria-current] {
  border-inline-start:4px solid #167c74;background:#e7f7f1;color:#084945
 }
-.office-member .workplace-assigned .workmap-task[aria-current] small {color:#0e554f}
+.office-member .workplace-assigned .workmap-task[aria-current] small,
+.office-member .workplace-assigned .workmap-task[aria-current] > span:last-child {color:#0e554f}
 @media(forced-colors:active){
  .agenda-connect[aria-expanded=true]{outline:2px solid Highlight}
  .owner-meter i {background:Highlight}

@@ -14,7 +14,7 @@ test('NEXUS connects only the expanded task to project KPIs and scoped hours in 
  const outside:string[]=[],errors:string[]=[];
  for(const th of [false,true]){
   const ctx=await browser.newContext({viewport:th?{width:390,height:844}:{width:1280,height:900},
-   hasTouch:th,reducedMotion:'reduce',serviceWorkers:'block'});
+   hasTouch:th,colorScheme:th?'light':'dark',reducedMotion:'reduce',serviceWorkers:'block'});
   const reads:URL[]=[];
   const beforeNavigation=h.metrics.aggregateRequests;
   await ctx.route('**/*',route=>{
@@ -79,6 +79,8 @@ test('NEXUS connects only the expanded task to project KPIs and scoped hours in 
   // The desk describes the loaded team page. The project-only slice below has one blocker.
   await expect(map.locator('.office-member .desk-summary')).toContainText(th?'ติดปัญหา 2':'Blocked 2');
   await expect(map.locator('.office-member .workplace-assigned button')).toHaveCount(5);
+  const deskAxe=await new AxeBuilder({page}).include('.office-member').withTags(['wcag2a','wcag2aa','wcag21aa']).analyze();
+  assert.deepEqual(deskAxe.violations.map(v=>[v.id,v.nodes.map(n=>n.target)]),[]);
   await expect(map.locator('.office-member .workplace-assigned button[aria-current="true"]')).toHaveCount(1);
   await expect(map.locator('.office-member')).not.toContainText(/PRIVATE|HIDDEN|hidden-task|bob/);
   await expect(connections).toHaveCount(0);
@@ -94,6 +96,30 @@ test('NEXUS connects only the expanded task to project KPIs and scoped hours in 
    await expect(page).toHaveURL(selected.toString());
    await expect(page.locator('.fte-board-panel')).toContainText('alice [SIMULATED TEST]');
   }else{
+   // A previous denial outlives the expanded row, room and filter.
+   const filter=map.getByRole('combobox',{name:'Map team'});
+   await filter.selectOption('');
+   await expect(blocked).toHaveAttribute('aria-expanded','false');
+   await page.route('**/api/outcomes?*',route=>route.fulfill({status:403,json:{error:{code:'FORBIDDEN',message:'PRIVATE'}}}),{times:1});
+   await blocked.click();
+   await expect(connections).toContainText('Refresh the page to check access again.');
+   await blocked.click();
+   await map.locator('[data-room="Team"]').click();
+   await map.locator('[data-room="Review"]').click();
+   let allow!:()=>void;
+   const held=new Promise<void>(resolve=>{allow=resolve});
+   await page.route('**/api/outcomes?*',async route=>{await held;await route.continue()},{times:1});
+   const check=page.waitForRequest('**/api/outcomes?*');
+   const initialHours=count('/api/fte/summary');
+   try{
+    await blocked.click();await check;
+    await expect(connections).toContainText('Loading');
+    await expect(connections.locator('a,button,.owner-name,.owner-team,.owner-hours')).toHaveCount(0);
+    await expect.poll(()=>count('/api/fte/summary')).toBe(initialHours+1);
+   }finally{allow()}
+   await expect(report).toBeVisible();
+   await filter.selectOption(team);
+   await expect(blocked).toHaveAttribute('aria-expanded','false');
    await page.setViewportSize({width:320,height:740});
    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
    await map.getByRole('combobox',{name:'Map project'}).selectOption('cross');
@@ -102,7 +128,10 @@ test('NEXUS connects only the expanded task to project KPIs and scoped hours in 
    await desk.click();
    await expect(back).toBeFocused();
    await expect(map.locator('.office-member .desk-summary')).toContainText('Blocked 1');
-   await expect(map.locator('.office-member')).not.toContainText('Sample task');
+   // Both "undated" and "archived-task" use the same fixture title.
+   // Check the actual attribution of all four remaining tasks.
+   await expect(map.locator('.office-member .workplace-assigned button strong + small'))
+    .toHaveText(['cross','cross','cross','cross']);
    await map.locator('[data-room="Projects"]').click();
    await map.locator('[data-room="Team"]').click();
    await expect(back).toHaveCount(0);

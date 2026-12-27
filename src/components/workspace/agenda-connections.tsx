@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import {useCallback} from 'react';
+import {useCallback,useEffect} from 'react';
 import {ArrowUpRight,Armchair,UsersRound} from 'lucide-react';
 import {linkedIndicators,ownerWeek,type AgendaContext} from '@/domain/agenda-context';
 import type {OutcomePortfolioPage} from '@/domain/outcome-view';
@@ -46,37 +46,39 @@ export function AgendaConnections({context,weekStart,weekly,onVisit}:Props){
  const filter=teamFilter?{team:teamFilter}:undefined;
  const query=new URLSearchParams({task:taskId,...filter}).toString();
  const hoursQuery=new URLSearchParams({weekStart,...filter}).toString();
- const shared=!teamFilter&&weekStart===weekly.weekStart;
+ const {onAgendaDenied,agendaNeedsFreshRead}=weekly;
+ const shared=!teamFilter&&!agendaNeedsFreshRead&&weekStart===weekly.weekStart;
  // No extra reads on entering the office. Read independent sources in parallel only
  // for the expanded row. A new topic, page, team or refresh discards this component.
  const readHours=useCallback((signal:AbortSignal)=>
   api<NonNullable<WeeklyFte['summary']>>('/api/fte/summary?'+hoursQuery,{signal}),[hoursQuery]);
  const readLinks=useCallback((signal:AbortSignal)=>
   api<OutcomePortfolioPage>('/api/outcomes?'+query+'&limit=8',{signal}),[query]);
- const scoped=useScopedRead(hoursQuery,owner&&!shared?readHours:null,weekStart,'FTE');
  const outcomes=useScopedRead(query,readLinks,weekStart,'Outcomes');
+ const readWeek=owner&&!shared&&!outcomes.denied&&!weekly.denied;
+ const scoped=useScopedRead(hoursQuery,readWeek?readHours:null,weekStart,'FTE');
  const hours=shared?{...weekly,data:weekly.summary}:scoped;
- const denied=outcomes.denied||hours.denied;
+ const denied=outcomes.denied||hours.denied||weekly.denied;
+ useEffect(()=>{if(denied)onAgendaDenied()},[denied,onAgendaDenied]);
  if(denied)return <p role="status">{th?'ตรวจสิทธิ์อีกครั้งโดยรีเฟรชหน้า':'Refresh the page to check access again.'}</p>;
  const value=ownerWeek(hours.data,context,weekStart);
  const indicators=linkedIndicators(outcomes.data?.items??[],context);
  const retry=(run:()=>void)=><button type="button" className="text-link" onClick={run}>{th?'ลองอีกครั้ง':'Try again'}</button>;
- const pending=th?'กำลังโหลด…':'Loading…';
+ // Keep both datasets concealed until their current reads succeed.
+ if(outcomes.loading||owner&&hours.loading)return <p role="status">{th?'กำลังโหลด…':'Loading…'}</p>;
+ if(outcomes.error)return <div role="status">{th?'โหลด KPI ไม่ได้':'KPIs unavailable'} {retry(outcomes.retry)}</div>;
+ if(owner&&hours.error)return <div role="status">{th?'โหลดภาระงานไม่ได้':'Workload unavailable'} {retry(hours.retry)}</div>;
  return <>
   <div className="owner-team"><UsersRound size={15} aria-hidden="true"/>{context.team}</div>
   {owner&&<strong className="owner-name">{owner.name}</strong>}
   {!owner?<p>{th?'ไม่มีชื่อผู้รับผิดชอบในขอบเขตนี้':'Owner unavailable in this selection.'}</p>
-   :hours.loading?<p role="status">{pending}</p>
-   :hours.error?<div role="status">{th?'โหลดภาระงานไม่ได้':'Workload unavailable'} {retry(hours.retry)}</div>
    :value?<OwnerHours value={value} weekStart={weekStart} filtered={Boolean(teamFilter)}/>
    :<p>{th?'ไม่มีข้อมูล FTE สำหรับสัปดาห์นี้':'No FTE data for this week.'}</p>}
   {owner&&outcomes.data&&hours.data&&<button type="button" className="visit-desk" onClick={onVisit}>
    <Armchair size={17} aria-hidden="true"/>{th?'ไปที่โต๊ะผู้รับผิดชอบ':'Visit owner’s desk'}
   </button>}
   <h5>{th?'KPI ที่เชื่อมโยง':'Linked KPIs'}</h5>
-  {outcomes.loading?<p role="status">{pending}</p>
-   :outcomes.error?<div role="status">{th?'โหลด KPI ไม่ได้':'KPIs unavailable'} {retry(outcomes.retry)}</div>
-   :<>
+
     {indicators.length===0&&<p>{th?'ไม่พบ KPI ที่เชื่อมโยงในรายการนี้':'No visible links on this page.'}</p>}
     {indicators.map(item=><Link key={item.id} href={'/outcomes?kpi='+item.id} prefetch={false}>
      <span>{item.name}<small>{item.via==='task'?(th?'ผูกกับงานนี้':'Linked to task'):(th?'ผ่านโปรเจกต์':'Via project')}</small></span>
@@ -85,6 +87,5 @@ export function AgendaConnections({context,weekStart,weekly,onVisit}:Props){
     {outcomes.data?.nextCursor&&<Link href={'/outcomes?'+query} prefetch={false}>
      {th?'ดูรายการที่เชื่อมโยงทั้งหมด':'View all links'}<ArrowUpRight size={15} aria-hidden="true"/>
     </Link>}
-   </>}
  </>;
 }
